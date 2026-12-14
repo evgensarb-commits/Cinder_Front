@@ -111,6 +111,10 @@ func set_camera(cam: Camera3D) -> void:
 
 
 func _process(delta: float) -> void:
+	# CPU-GPU-SPLIT: dev no-op per-frame логики (CINDER_NO_LOGIC / CINDER_NO_HUD_LOGIC).
+	# HUD остаётся отрисованным на месте; обновление FPS/маркера миникарты не идёт.
+	if DevFlags.no_logic() or DevFlags.no_hud_logic():
+		return
 	_fps_acc += delta
 	if _fps_acc >= 0.25:
 		_fps_acc = 0.0

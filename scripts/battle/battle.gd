@@ -68,6 +68,21 @@ func _ready() -> void:
 		# Камера боя живёт в WorldViewport (не в root viewport) — передаём явно.
 		hud.set_camera(camera)
 
+	# CPU-GPU-SPLIT: аддитивные dev-флаги диагностики (дефолт — ничего не делает).
+	_apply_dev_flags()
+
+
+## CPU-GPU-SPLIT: изоляция GPU-нагрузки. CINDER_NO_WORLD — мир не рендерится
+## (PostRect блитит последний кадр, HUD и презентация целы); CINDER_NO_HUD —
+## HUD скрыт (мир и пост целы). CINDER_NO_LOGIC инициализацию не трогает:
+## камера уже стоит на месте (place_focus выше в _ready), no-op только в
+## per-frame методах узлов (HUD/_process, FreeCameraRig/_process/_physics_process).
+func _apply_dev_flags() -> void:
+	if DevFlags.no_world() and world_viewport != null:
+		world_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if DevFlags.no_hud() and hud != null:
+		hud.visible = false
+
 
 func _exit_tree() -> void:
 	# Возвращаем экранный пост меню (автолоад), если мы его прятали.

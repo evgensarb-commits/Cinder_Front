@@ -126,6 +126,10 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	# CPU-GPU-SPLIT: dev no-op per-frame логики (CINDER_NO_LOGIC / CINDER_NO_CAM_LOGIC).
+	# Камера остаётся на стартовой позиции (place_focus вызван из battle.gd в _ready).
+	if DevFlags.no_logic() or DevFlags.no_cam_logic():
+		return
 	_update_pan(delta)
 	_update_height(delta)
 	if not is_equal_approx(_distance, _target_distance):
@@ -135,6 +139,9 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	# CPU-GPU-SPLIT: dev no-op физики камеры (CINDER_NO_LOGIC / CINDER_NO_CAM_LOGIC).
+	if DevFlags.no_logic() or DevFlags.no_cam_logic():
+		return
 	_update_collision_cache()
 
 
