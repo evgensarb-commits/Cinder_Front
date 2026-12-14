@@ -66,6 +66,19 @@ func apply() -> void:
 	var viewport := get_viewport()
 	if viewport != null:
 		viewport.scaling_3d_scale = render_scale
+	# Автолоад PostProcess может инициализироваться позже — применяем отложенно.
+	_apply_post_process.call_deferred()
+
+
+func _apply_post_process() -> void:
+	var post_process := get_node_or_null("/root/PostProcess")
+	if post_process == null:
+		return
+	var target: Node = post_process
+	if not target.has_method("apply_from_settings"):
+		target = post_process.get_node_or_null("PostProcessRect")
+	if target != null and target.has_method("apply_from_settings"):
+		target.apply_from_settings(self)
 
 
 func apply_preset(preset_name: String) -> bool:

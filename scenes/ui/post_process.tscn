@@ -1,0 +1,24 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Shader" path="res://assets/shaders/post_process.gdshader" id="1_shader"]
+[ext_resource type="Script" path="res://scripts/core/post_process.gd" id="2_script"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_post"]
+shader = ExtResource("1_shader")
+shader_parameter/vignette = 0.0
+shader_parameter/scanlines = 0.0
+shader_parameter/chromatic = 0.0
+
+[node name="PostProcess" type="CanvasLayer"]
+layer = 100
+
+[node name="PostProcessRect" type="ColorRect" parent="."]
+material = SubResource("ShaderMaterial_post")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 1)
+script = ExtResource("2_script")

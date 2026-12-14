@@ -19,6 +19,7 @@ run/max_fps=60
 [autoload]
 
 Settings="*res://scripts/core/settings.gd"
+PostProcess="*res://scenes/ui/post_process.tscn"
 
 [display]
 
