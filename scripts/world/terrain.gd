@@ -68,17 +68,14 @@ func _clear() -> void:
 
 func _build_material() -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
-	var albedo_path := map_dir.path_join(ALBEDO_FILE)
-	if FileAccess.file_exists(albedo_path):
-		var img := Image.new()
-		if img.load(albedo_path) == OK:
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-	var normal_path := map_dir.path_join(NORMAL_FILE)
-	if FileAccess.file_exists(normal_path):
-		var nimg := Image.new()
-		if nimg.load(normal_path) == OK:
-			mat.normal_enabled = true
-			mat.normal_texture = ImageTexture.create_from_image(nimg)
+	# Загружаем текстуры через ResourceLoader (импортированные .res)
+	var albedo_res := ResourceLoader.load(map_dir.path_join(ALBEDO_FILE))
+	if albedo_res is Texture2D:
+		mat.albedo_texture = albedo_res
+	var normal_res := ResourceLoader.load(map_dir.path_join(NORMAL_FILE))
+	if normal_res is Texture2D:
+		mat.normal_enabled = true
+		mat.normal_texture = normal_res
 	mat.roughness = 1.0
 	mat.metallic = 0.0
 	mat.cull_mode = BaseMaterial3D.CULL_BACK
@@ -213,12 +210,14 @@ func _update_chunk_visibility() -> void:
 		var node: MeshInstance3D = entry["node"]
 		if not is_instance_valid(node):
 			continue
-		var center: Vector3 = entry["center"]
+		# Используем глобальный центр AABB через трансформацию узла
+		var global_center: Vector3 = node.global_transform * entry["center"]
 		var half: Vector3 = entry["half"]
+		var radius: float = float(entry["radius"])
 		var keep := true
-		if center.distance_to(cam_pos) - float(entry["radius"]) > CULL_DISTANCE:
+		if global_center.distance_to(cam_pos) - radius > CULL_DISTANCE:
 			keep = false
-		elif not _aabb_visible(AABB(center - half, half * 2.0), planes):
+		elif not _aabb_visible(AABB(global_center - half, half * 2.0), planes):
 			keep = false
 		node.visible = keep
 

@@ -1,3 +1,4 @@
+class_name RTSCamera
 extends Camera3D
 ## Минимальная свободная RTS-камера: pan (WASD/стрелки) + zoom колесом.
 ## Не завязана на боевую сетку.
