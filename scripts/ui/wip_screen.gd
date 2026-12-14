@@ -8,6 +8,7 @@ var _pending_title := ""
 
 
 func _ready() -> void:
+	UISkin.decorate(self)
 	if _pending_title != "":
 		title_label.text = _pending_title
 	back_button.pressed.connect(_on_back_pressed)

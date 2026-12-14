@@ -20,6 +20,7 @@ const CUSTOM_PRESET_TITLE := "custom"
 
 
 func _ready() -> void:
+	UISkin.decorate(self)
 	for i in TAB_TITLES.size():
 		tabs.set_tab_title(i, TAB_TITLES[i])
 

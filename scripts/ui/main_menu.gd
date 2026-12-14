@@ -16,6 +16,7 @@ const SAVE_SLOT_PATH := "user://save_slot_1"
 
 
 func _ready() -> void:
+	UISkin.decorate(self)
 	continue_button.disabled = not FileAccess.file_exists(SAVE_SLOT_PATH)
 	continue_button.pressed.connect(_on_continue_pressed)
 	campaign_button.pressed.connect(_open_wip.bind("ДИНАМИЧЕСКАЯ КАМПАНИЯ"))

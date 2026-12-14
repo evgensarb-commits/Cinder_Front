@@ -1,0 +1,71 @@
+class_name UISkin
+extends RefCounted
+## Единый визуальный скин Cinder Front: автоподхват ProFont RUS и угловые скобки рамок.
+
+const THEME_PATH := "res://assets/theme/cinder_theme.tres"
+const CORNER_SCRIPT_PATH := "res://scripts/ui/ui_corner.gd"
+const FONT_CANDIDATES := [
+	"res://assets/fonts/profont_rus.ttf",
+	"res://assets/fonts/profont_rus.otf",
+	"res://assets/fonts/ProFontRUS.ttf",
+	"res://assets/fonts/ProFontRUS.otf",
+]
+const TOOLTIP_BG := Color(0.023529, 0.137255, 0.058824, 1.0) # #06230f
+const TOOLTIP_BORDER := Color(0.4, 1.0, 0.6, 1.0) # #66ff99
+
+
+static func apply_font(theme: Theme) -> void:
+	if theme == null:
+		return
+	for font_path in FONT_CANDIDATES:
+		if not FileAccess.file_exists(font_path):
+			continue
+		var font = load(font_path)
+		if font is Font:
+			theme.default_font = font
+			break
+	theme.default_font_size = 16
+	theme.set_font_size("font_size", "Button", 18)
+
+
+static func decorate(root: Control) -> void:
+	if root == null:
+		return
+	if root.theme == null:
+		root.theme = load(THEME_PATH)
+	apply_font(root.theme)
+	_ensure_tooltip_style(root.theme)
+	_decorate_panels(root)
+
+
+static func _ensure_tooltip_style(theme: Theme) -> void:
+	if theme == null:
+		return
+	if theme.has_stylebox("panel", "TooltipPanel"):
+		return
+	var style := StyleBoxFlat.new()
+	style.bg_color = TOOLTIP_BG
+	style.border_color = TOOLTIP_BORDER
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(0)
+	style.content_margin_left = 8.0
+	style.content_margin_top = 6.0
+	style.content_margin_right = 8.0
+	style.content_margin_bottom = 6.0
+	theme.set_stylebox("panel", "TooltipPanel", style)
+
+
+static func _decorate_panels(node: Node) -> void:
+	if node is Panel or node is PanelContainer:
+		_decorate_panel(node as Control)
+	for child in node.get_children():
+		_decorate_panels(child)
+
+
+static func _decorate_panel(panel: Control) -> void:
+	if panel.get_script() == null:
+		var corner_script = load(CORNER_SCRIPT_PATH)
+		if corner_script != null:
+			panel.set_script(corner_script)
+	if panel.has_method("setup_corners"):
+		panel.setup_corners()
