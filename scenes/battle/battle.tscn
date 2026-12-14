@@ -1,9 +1,9 @@
-[gd_scene load_steps=12 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://scripts/battle/battle.gd" id="1_battle"]
 [ext_resource type="Script" path="res://scripts/world/terrain.gd" id="2_terrain"]
 [ext_resource type="Script" path="res://scripts/camera/free_camera.gd" id="3_camera"]
-[ext_resource type="Script" path="res://scripts/battle/battle_hud.gd" id="4_hud"]
+[ext_resource type="PackedScene" path="res://scenes/ui/battle_hud.tscn" id="4_hud"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMaterial_dunes"]
 sky_top_color = Color(0.34, 0.36, 0.38, 1)
@@ -31,7 +31,6 @@ fog_enabled = false
 
 [node name="Battle" type="Node3D"]
 script = ExtResource("1_battle")
-process_mode = 2
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_dunes")
@@ -60,7 +59,4 @@ map_rect = Rect2(0, 0, 2000, 2000)
 collision_enabled = false
 script = ExtResource("3_camera")
 
-[node name="HUD" type="CanvasLayer" parent="."]
-layer = 10
-process_mode = 1
-script = ExtResource("4_hud")
+[node name="HUD" parent="." instance=ExtResource("4_hud")]
