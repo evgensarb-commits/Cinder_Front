@@ -30,6 +30,11 @@ var vignette: bool = false
 var scanlines: bool = false
 var chromatic: bool = false
 var vertex_snap: bool = false
+## PERF-4: WORLD_THROTTLE по умолчанию ВКЛ — мир (WorldViewport) перерисовывается
+## только при движении камеры (в покое FPS ~40 вместо ~28). Тумблер — в настройках
+## («Оптимизация мира (throttle)»). Dev-флаг CINDER_NO_THROTTLE / --no-throttle
+## принудительно выключает throttle для замеров (см. battle.gd).
+var world_throttle: bool = true
 
 
 func _ready() -> void:
@@ -52,6 +57,7 @@ func load_settings() -> void:
 	scanlines = bool(cfg.get_value("video", "scanlines", false))
 	chromatic = bool(cfg.get_value("video", "chromatic", false))
 	vertex_snap = bool(cfg.get_value("video", "vertex_snap", false))
+	world_throttle = bool(cfg.get_value("video", "world_throttle", true))
 
 
 func save_settings() -> void:
@@ -63,6 +69,7 @@ func save_settings() -> void:
 	cfg.set_value("video", "scanlines", scanlines)
 	cfg.set_value("video", "chromatic", chromatic)
 	cfg.set_value("video", "vertex_snap", vertex_snap)
+	cfg.set_value("video", "world_throttle", world_throttle)
 	cfg.save(CONFIG_PATH)
 
 

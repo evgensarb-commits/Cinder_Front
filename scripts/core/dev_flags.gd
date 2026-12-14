@@ -23,10 +23,9 @@ extends RefCounted
 ##   CINDER_LIGHTS_OFF / --lights-off      — Sun/FillLight visible=false;
 ##   CINDER_TERRAIN_TEX_OFF / --terrain-tex-off — albedo_texture=null;
 ##   CINDER_TERRAIN_OFF / --terrain-off    — Terrain.visible=false;
-##   CINDER_WORLD_THROTTLE / --world-throttle — прототип: мир обновляется только
-##                                           при движении камеры (UPDATE_ONCE + redraw);
-##   CINDER_SKY_BAKE / --sky-bake          — прототип: дешёвый градиент неба
-##                                           (sky_bake.gdshader) вместо sky_dunes.
+##   CINDER_NO_THROTTLE / --no-throttle    — принудительно ВЫКЛЮЧИТЬ WORLD_THROTTLE
+##                                           (throttle по умолчанию ON из Settings.world_throttle;
+##                                           флаг — force-off для замеров/отладки).
 ##
 ## Только чтение флагов; никакой логики рендера/симуляции здесь нет.
 
@@ -46,8 +45,7 @@ const FLAGS := {
 	"lights_off": ["CINDER_LIGHTS_OFF", "--lights-off"],
 	"terrain_tex_off": ["CINDER_TERRAIN_TEX_OFF", "--terrain-tex-off"],
 	"terrain_off": ["CINDER_TERRAIN_OFF", "--terrain-off"],
-	"world_throttle": ["CINDER_WORLD_THROTTLE", "--world-throttle"],
-	"sky_bake": ["CINDER_SKY_BAKE", "--sky-bake"],
+	"no_throttle": ["CINDER_NO_THROTTLE", "--no-throttle"],
 }
 
 static var _cache: Dictionary = {}
@@ -140,14 +138,10 @@ static func terrain_off() -> bool:
 	return flag("terrain_off")
 
 
-## Прототип: мир обновляется только при движении камеры (дефолт OFF).
-static func world_throttle() -> bool:
-	return flag("world_throttle")
-
-
-## Прототип: дешёвый градиент неба вместо sky_dunes (дефолт OFF).
-static func sky_bake() -> bool:
-	return flag("sky_bake")
+## PERF-4: принудительное ВЫКЛЮЧЕНИЕ WORLD_THROTTLE для замеров/отладки.
+## Сам throttle по умолчанию ON из Settings.world_throttle (см. battle.gd).
+static func no_throttle() -> bool:
+	return flag("no_throttle")
 
 
 ## Сброс кэша (для тестов/перечитывания в одном процессе).

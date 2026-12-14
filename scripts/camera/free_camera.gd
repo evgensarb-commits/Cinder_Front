@@ -134,11 +134,11 @@ func _process(delta: float) -> void:
 	# Камера остаётся на стартовой позиции (place_focus вызван из battle.gd в _ready).
 	if DevFlags.no_logic() or DevFlags.no_cam_logic():
 		return
-	# PERF-60-AUDIT: отслеживаем фактическое изменение вида (порог 2 см / 0.03°),
-	# чтобы прототип WORLD_THROTTLE не перерисовывал мир в покое и не терял
-	# хвост сглаживания при движении. При выключенном флаге трансформ не
-	# читается вовсе — дефолтный путь идентичен c08900d.
-	var throttled := DevFlags.world_throttle()
+	# PERF-4: отслеживаем фактическое изменение вида (порог 2 см / 0.03°),
+	# чтобы WORLD_THROTTLE (дефолт ON) не перерисовывал мир в покое и не терял
+	# хвост сглаживания при движении. При выключенном throttle (настройка/флаг)
+	# трансформ не читается вовсе — путь идентичен c08900d.
+	var throttled := _throttle_active()
 	var before_transform := global_transform if throttled else Transform3D.IDENTITY
 	_update_pan(delta)
 	_update_height(delta)
@@ -150,7 +150,19 @@ func _process(delta: float) -> void:
 		var moved := before_transform.origin.distance_to(global_transform.origin) > 0.02
 		var turned := before_transform.basis.z.dot(global_transform.basis.z) < 0.999999
 		if moved or turned:
+			# TODO(world-animation): throttle триггерится ТОЛЬКО движением камеры. При появлении world-animation (дым/огонь/юниты/частицы/анимированные текстуры) расширить триггер — перерисовывать WorldViewport и при активности анимации, иначе анимация замрёт в покое камеры. Сейчас world-animation нет (юнитов нет), дефолт-ON безопасен.
 			view_changed.emit()
+
+
+## PERF-4: throttle активен, если Settings.world_throttle (дефолт true) и не
+## задан force-off dev-флаг CINDER_NO_THROTTLE / --no-throttle.
+func _throttle_active() -> bool:
+	if DevFlags.no_throttle():
+		return false
+	var settings := get_node_or_null("/root/Settings")
+	if settings != null:
+		return bool(settings.world_throttle)
+	return true
 
 
 func _physics_process(_delta: float) -> void:

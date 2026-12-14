@@ -20,6 +20,8 @@ const SHADOW_ITEMS := ["low", "high", "off"]
 @onready var vertex_snap_check: CheckBox = %VertexSnapCheck
 @onready var apply_button: Button = %ApplyButton
 @onready var back_button: Button = %BackButton
+## PERF-4: тумблер WORLD_THROTTLE (создаётся кодом, чтобы не менять .tscn).
+var world_throttle_check: CheckBox = null
 
 
 func _ready() -> void:
@@ -35,6 +37,7 @@ func _ready() -> void:
 	shadows_option.add_item("high")
 	shadows_option.add_item("off")
 
+	_build_world_throttle_check()
 	_sync_from_settings()
 
 	preset_option.item_selected.connect(_on_preset_selected)
@@ -44,8 +47,24 @@ func _ready() -> void:
 	scanlines_check.toggled.connect(_on_scanlines_toggled)
 	chromatic_check.toggled.connect(_on_chromatic_toggled)
 	vertex_snap_check.toggled.connect(_on_vertex_snap_toggled)
+	if world_throttle_check != null:
+		world_throttle_check.toggled.connect(_on_world_throttle_toggled)
 	apply_button.pressed.connect(_on_apply_pressed)
 	back_button.pressed.connect(_on_back_pressed)
+
+
+## PERF-4: тумблер «Оптимизация мира (throttle)» в «Графике» (после Vertex snap).
+## Создаётся кодом, чтобы PERF-4 не правил settings_window.tscn.
+func _build_world_throttle_check() -> void:
+	var graphics_tab := tabs.get_node_or_null("GraphicsTab") as VBoxContainer
+	if graphics_tab == null:
+		return
+	world_throttle_check = CheckBox.new()
+	world_throttle_check.name = "WorldThrottleCheck"
+	world_throttle_check.text = "Оптимизация мира (throttle)"
+	world_throttle_check.tooltip_text = "Мир перерисовывается только при движении камеры (в покое FPS выше)."
+	graphics_tab.add_child(world_throttle_check)
+	graphics_tab.move_child(world_throttle_check, vertex_snap_check.get_index() + 1)
 
 
 func _sync_from_settings() -> void:
@@ -57,6 +76,8 @@ func _sync_from_settings() -> void:
 	scanlines_check.set_pressed_no_signal(Settings.scanlines)
 	chromatic_check.set_pressed_no_signal(Settings.chromatic)
 	vertex_snap_check.set_pressed_no_signal(Settings.vertex_snap)
+	if world_throttle_check != null:
+		world_throttle_check.set_pressed_no_signal(Settings.world_throttle)
 	_refresh_preset_selection()
 
 
@@ -111,6 +132,11 @@ func _on_chromatic_toggled(pressed: bool) -> void:
 
 func _on_vertex_snap_toggled(pressed: bool) -> void:
 	Settings.vertex_snap = pressed
+
+
+## PERF-4: применяется сразу, как остальные опции (боёвка читает при старте).
+func _on_world_throttle_toggled(pressed: bool) -> void:
+	Settings.world_throttle = pressed
 
 
 func _on_apply_pressed() -> void:

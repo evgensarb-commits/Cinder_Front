@@ -72,10 +72,10 @@ func _ready() -> void:
 	_apply_dev_flags()
 
 
-## CPU-GPU-SPLIT + PERF-60-AUDIT: аддитивные dev-флаги диагностики.
-## Дефолт (ни одного флага) — поведение HEAD c08900d, ничего не меняется.
-## Все действия выполняются ПОСЛЕ place_focus и привязки поста; камера стоит
-## на стартовой позиции. Никакой оптимизации по умолчанию не включается.
+## CPU-GPU-SPLIT + PERF-60-AUDIT + PERF-4: аддитивные dev-флаги диагностики.
+## Дефолт: WORLD_THROTTLE включён (Settings.world_throttle=true), остальные
+## флаги выключены — поведение = c08900d + throttle. Все действия выполняются
+## ПОСЛЕ place_focus и привязки поста; камера стоит на стартовой позиции.
 func _apply_dev_flags() -> void:
 	# --- CPU-GPU-SPLIT (существующие) ---
 	if DevFlags.no_world() and world_viewport != null:
@@ -125,27 +125,17 @@ func _apply_dev_flags() -> void:
 		if world_env != null:
 			world_env.environment = null
 			applied.append("environment=null")
-	else:
-		if env != null and (DevFlags.sky_bake() or DevFlags.sky_off()):
-			# Копия Environment, чтобы не мутировать общий sub_resource сцены
-			# (и не терять ссылку на исходный Sky при teardown).
-			env = env.duplicate()
-			world_env.environment = env
-		if env != null and DevFlags.sky_bake():
-			# Прототип: дешёвый градиент неба (sky_bake.gdshader), sky_dunes не удалён.
-			var bake_mat := ShaderMaterial.new()
-			bake_mat.shader = load("res://assets/shaders/sky_bake.gdshader")
-			var bake_sky := Sky.new()
-			bake_sky.sky_material = bake_mat
-			env.sky = bake_sky
-			applied.append("sky=sky_bake.gdshader")
-		if env != null and DevFlags.sky_off():
-			env.sky = null
-			env.background_mode = Environment.BG_CLEAR_COLOR
-			env.background_color = Color(0.68, 0.65, 0.57, 1.0)
-			env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
-			env.glow_enabled = false
-			applied.append("sky=null,BG_CLEAR_COLOR,ambient=DISABLED")
+	elif env != null and DevFlags.sky_off():
+		# Копия Environment, чтобы не мутировать общий sub_resource сцены
+		# (и не терять ссылку на исходный Sky при teardown).
+		env = env.duplicate()
+		world_env.environment = env
+		env.sky = null
+		env.background_mode = Environment.BG_CLEAR_COLOR
+		env.background_color = Color(0.68, 0.65, 0.57, 1.0)
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+		env.glow_enabled = false
+		applied.append("sky=null,BG_CLEAR_COLOR,ambient=DISABLED")
 	if DevFlags.lights_off():
 		if sun != null:
 			sun.visible = false
@@ -167,13 +157,24 @@ func _apply_dev_flags() -> void:
 		else:
 			skipped.append("terrain.albedo_texture(нет материала)")
 
-	# --- PERF-60-AUDIT: прототип WORLD_THROTTLE ---
-	if DevFlags.world_throttle() and not DevFlags.no_world():
-		if _camera_rig != null and not _camera_rig.view_changed.is_connected(_on_camera_view_changed):
-			_camera_rig.view_changed.connect(_on_camera_view_changed)
-		if world_viewport != null:
-			world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		applied.append("world_throttle=ON(UPDATE_ONCE)")
+	# --- PERF-4: WORLD_THROTTLE по умолчанию ON (Settings.world_throttle) ---
+	# Мир (WorldViewport) перерисовывается только при движении камеры
+	# (сигнал FreeCameraRig.view_changed, порог 2 см / 0.03°). В покое FPS ~40
+	# вместо ~28. Dev-флаг CINDER_NO_THROTTLE / --no-throttle принудительно
+	# выключает throttle (UPDATE_ALWAYS, поведение c08900d) для замеров.
+	if world_viewport != null and not DevFlags.no_world():
+		if _throttle_enabled():
+			if _camera_rig != null and not _camera_rig.view_changed.is_connected(_on_camera_view_changed):
+				_camera_rig.view_changed.connect(_on_camera_view_changed)
+			# Стартовый кадр: UPDATE_ALWAYS на первый кадр, затем UPDATE_ONCE.
+			# Так пост-блит гарантированно читает уже отрендеренную текстуру
+			# (иначе возможен чёрный стартовый кадр).
+			world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			_arm_throttle_after_first_frame()
+			applied.append("world_throttle=ON(UPDATE_ONCE)")
+		else:
+			world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			applied.append("world_throttle=OFF(UPDATE_ALWAYS)")
 
 	print("P60_FLAGS applied=%s skipped=%s window_mode=%d vsync=%d max_fps=%d win=%s content_scale=%s/%d" % [
 		str(applied), str(skipped), win.mode if win != null else -1,
@@ -194,11 +195,35 @@ func _try_set(obj: Object, prop: String, value: Variant) -> bool:
 	return false
 
 
-## PERF-60-AUDIT: прототип WORLD_THROTTLE — мир перерисовывается только при
-## изменении вида камеры (сигнал FreeCameraRig.view_changed). В покое
+## PERF-4: WORLD_THROTTLE — мир перерисовывается только при изменении вида
+## камеры (сигнал FreeCameraRig.view_changed, порог 2 см / 0.03°). В покое
 ## WorldViewport не рендерится, но кадр остаётся видимым (последний).
 func _on_camera_view_changed() -> void:
-	if DevFlags.world_throttle() and not DevFlags.no_world() and world_viewport != null:
+	if _throttle_enabled() and not DevFlags.no_world() and world_viewport != null:
+		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+## PERF-4: throttle включён, если Settings.world_throttle (дефолт true) и не
+## задан force-off dev-флаг CINDER_NO_THROTTLE / --no-throttle.
+func _throttle_enabled() -> bool:
+	if DevFlags.no_throttle():
+		return false
+	var settings := get_node_or_null("/root/Settings")
+	if settings != null:
+		return bool(settings.world_throttle)
+	return true
+
+
+## PERF-4: стартовый кадр рисуем в UPDATE_ALWAYS (мир гарантированно виден
+## в первом кадре — не чёрный старт), затем переводим WorldViewport в
+## UPDATE_ONCE (throttle). Вызывается из _apply_dev_flags() в _ready.
+## Ждём process_frame (а не frame_post_draw): сигнал process_frame работает
+## и в headless, поэтому режим ONCE выставляется в любом запуске.
+func _arm_throttle_after_first_frame() -> void:
+	await get_tree().process_frame
+	if not is_inside_tree() or world_viewport == null:
+		return
+	if _throttle_enabled() and not DevFlags.no_world():
 		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
