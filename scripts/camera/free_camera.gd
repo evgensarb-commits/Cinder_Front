@@ -94,7 +94,7 @@ func _ready() -> void:
 	# кадр даст рывок от 0 к start_distance.
 	_smoothed_boom = start_distance
 	_clamp_focus()
-	_apply_transform()
+	apply_transform()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -131,7 +131,7 @@ func _process(delta: float) -> void:
 	if not is_equal_approx(_distance, _target_distance):
 		_distance = lerpf(_distance, _target_distance, 1.0 - exp(-zoom_smoothing * delta))
 	_clamp_focus()
-	_apply_transform()
+	apply_transform()
 
 
 func _physics_process(_delta: float) -> void:
@@ -193,7 +193,7 @@ func _boom_direction() -> Vector3:
 	)
 
 
-func _apply_transform() -> void:
+func apply_transform() -> void:
 	var direction := _boom_direction()
 	# Плавное сглаживание штанги: резкое укорачивание от случайного препятствия
 	# выглядело как телепорт камеры. Сглаживаем в _process (по delta рендера).
@@ -218,6 +218,22 @@ func _apply_transform() -> void:
 		Basis.looking_at(look_direction.normalized(), Vector3.UP),
 		desired
 	)
+
+
+## Публичная инициализация позиции риги (CLEAN-1): фокус, дистанция, yaw/pitch.
+## Заменяет внешнюю запись приватных полей и вызов _apply_transform().
+## После установки сразу применяет трансформ, чтобы камера не «дёрнулась»
+## на первом кадре.
+func place_focus(focus: Vector3, distance: float, yaw_deg: float = 0.0, pitch_deg: float = 50.0) -> void:
+	_focus = focus
+	_distance = distance
+	_target_distance = distance
+	_yaw = deg_to_rad(yaw_deg)
+	_pitch = deg_to_rad(pitch_deg)
+	_max_boom_length = distance
+	_smoothed_boom = distance
+	_clamp_focus()
+	apply_transform()
 
 
 ## Служебный raycast камеры (MECHANICS §2e): если геометрия между фокусом и камерой

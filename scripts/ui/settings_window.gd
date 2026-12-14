@@ -5,6 +5,9 @@ extends Control
 
 const TAB_TITLES := ["Графика", "Звук", "Управление"]
 const CUSTOM_PRESET_TITLE := "custom"
+## CLEAN-1: значения теней в порядке пунктов OptionButton. "off" — из
+## Settings.SHADOWS_OFF / пресета potato; раньше молча маппился в "low".
+const SHADOW_ITEMS := ["low", "high", "off"]
 
 @onready var tabs: TabContainer = %Tabs
 @onready var preset_option: OptionButton = %PresetOption
@@ -30,6 +33,7 @@ func _ready() -> void:
 
 	shadows_option.add_item("low")
 	shadows_option.add_item("high")
+	shadows_option.add_item("off")
 
 	_sync_from_settings()
 
@@ -47,7 +51,8 @@ func _ready() -> void:
 func _sync_from_settings() -> void:
 	scale_slider.set_value_no_signal(Settings.render_scale)
 	_update_scale_label()
-	shadows_option.select(1 if Settings.shadows == "high" else 0)
+	var shadow_index := SHADOW_ITEMS.find(Settings.shadows)
+	shadows_option.select(shadow_index if shadow_index >= 0 else 0)
 	vignette_check.set_pressed_no_signal(Settings.vignette)
 	scanlines_check.set_pressed_no_signal(Settings.scanlines)
 	chromatic_check.set_pressed_no_signal(Settings.chromatic)
@@ -86,7 +91,9 @@ func _on_scale_changed(value: float) -> void:
 
 
 func _on_shadows_selected(index: int) -> void:
-	Settings.shadows = "high" if index == 1 else "low"
+	if index < 0 or index >= SHADOW_ITEMS.size():
+		return
+	Settings.shadows = SHADOW_ITEMS[index]
 	_refresh_preset_selection()
 
 

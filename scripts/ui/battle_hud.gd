@@ -3,17 +3,21 @@ extends CanvasLayer
 ## Боевой HUD «Командный центр» (UI-2, README §5, стиль Peripetia).
 ##
 ## Сцена: res://scenes/ui/battle_hud.tscn. Панели строятся кодом, чтобы
-## геометрия была адаптивной (низ = 1/5 экрана, боковые = 2/5 высоты).
-## Состав:
-##   верх-лево  — миникарта всей карты + кнопки ЖУРНАЛ / МЕНЮ + служебная
+## геометрия была адаптивной.
+## Состав (CLEAN-1, README §5.3):
+##   верх-лево  — миникарта всей карты + кнопки МЕНЮ / ЖУРНАЛ + служебная
 ##                строка FPS / frame-time / proc-ms / draw-calls (видны ВСЕГДА);
-##   низ        — панель отряда (WIP): 10 плиток бойцов, 3 блока оружия, БК;
-##   лево       — портрет командира (SubViewport 256x256, 3D-заглушка) + шкалы;
-##   право      — таблица действий отряда (WIP-кнопки);
+##   низ        — панель отряда (WIP): 10 плиток бойцов, 3 блока оружия, БК
+##                (скрыта до выбора отряда, README §5.2);
 ##   Esc / МЕНЮ — внутреннее меню паузы; ЖУРНАЛ — окно условий сценария.
 ##
-## README §5.2: панель отряда (низ + блоки командира/действий) скрыта до
-## выбора отряда; на старте боя виден только блок 5.1. Показ — set_squad_selected().
+## README §5.3: боковых панелей командира и действий больше НЕТ — всё должно
+## быть внутри нижней полосы 1/5. В CLEAN-1 боковые панели не строятся
+## (содержимое переносится в полосу в UI-3); их билдеры оставлены как задел.
+## README §5.2: панель отряда скрыта до выбора; показ — set_squad_selected().
+##
+## Внешний API (CLEAN-1): setup(map_name, map_size, map_dir), set_camera(cam).
+## Камера боя живёт в WorldViewport — HUD получает её явно, не из root viewport.
 ##
 ## Числа бойцов/оружия/БК здесь — плейсхолдеры WIP-заглушки (геймплей не в этой задаче).
 
@@ -79,25 +83,31 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_layout)
 
 
-## Вызывается из battle.gd после загрузки рельефа.
-func setup(map_name: String, terrain: Node) -> void:
+## Вызывается из battle.gd после загрузки карты (CLEAN-1/FLAT-1):
+## map_size — размер карты (у Terrain есть только map_size, без size_m/map_dir);
+## map_dir — путь карты (нужен для thumb.png миникарты).
+func setup(map_name: String, map_size: float, map_dir: String = "") -> void:
 	_map_name = map_name
+	_map_size = maxf(map_size, 1.0)
 	if _map_label != null:
 		_map_label.text = "КАРТА: " + map_name.to_upper()
-	if terrain == null:
+	if _minimap == null or map_dir == "":
 		return
-	_map_size = float(terrain.get("size_m"))
-	var map_dir := String(terrain.get("map_dir"))
 	var thumb_path := map_dir.path_join("thumb.png")
-	if _minimap != null and thumb_path != "":
-		if ResourceLoader.exists(thumb_path):
-			var tex = load(thumb_path)
-			if tex is Texture2D:
-				_minimap.texture = tex
-		elif FileAccess.file_exists(thumb_path):
-			var img := Image.new()
-			if img.load(thumb_path) == OK:
-				_minimap.texture = ImageTexture.create_from_image(img)
+	if ResourceLoader.exists(thumb_path):
+		var tex = load(thumb_path)
+		if tex is Texture2D:
+			_minimap.texture = tex
+	elif FileAccess.file_exists(thumb_path):
+		var img := Image.new()
+		if img.load(thumb_path) == OK:
+			_minimap.texture = ImageTexture.create_from_image(img)
+
+
+## Камера боя живёт в WorldViewport, а не в root viewport, поэтому HUD
+## получает её явно из battle.gd (CLEAN-1, 6.4 B4).
+func set_camera(cam: Camera3D) -> void:
+	_camera = cam
 
 
 func _process(delta: float) -> void:
@@ -110,9 +120,7 @@ func _process(delta: float) -> void:
 			var proc_ms := Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 			var calls := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 			_readout_label.text = "FPS %d · %.1f МС · PROC %.1f · CALLS %d" % [fps, ms, proc_ms, calls]
-	if _camera == null or not is_instance_valid(_camera):
-		_camera = get_viewport().get_camera_3d()
-	if _camera != null and _minimap_marker != null and _minimap != null:
+	if _camera != null and is_instance_valid(_camera) and _minimap_marker != null and _minimap != null:
 		var focus: Vector3 = _camera.global_position
 		if _camera.has_method("get_focus_position"):
 			var f = _camera.call("get_focus_position")
@@ -146,8 +154,11 @@ func _build() -> void:
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_apply_theme()
 	_build_top_left()
-	_build_commander_panel()
-	_build_actions_panel()
+	# README §5.3 (CLEAN-1): боковых панелей командира и действий НЕТ — всё
+	# должно быть внутри нижней полосы 1/5. Содержимое переносится в полосу
+	# в UI-3, поэтому билдеры ниже не вызываются (оставлены как задел).
+	# _build_commander_panel()
+	# _build_actions_panel()
 	_build_squad_panel()
 	# README §5.2: панель отряда видна ТОЛЬКО при выбранном отряде.
 	# Выбора отряда пока нет — на старте боя скрыта (виден только блок 5.1).
@@ -261,6 +272,8 @@ func _build_top_left() -> void:
 
 
 # --- лево: командир и шкалы (README §5.3) ----------------------------------
+# CLEAN-1: НЕ вызывается из _build() — README §5.3 убрал боковые панели;
+# содержимое (портрет + шкалы) переносится в нижнюю полосу в UI-3.
 
 func _build_commander_panel() -> void:
 	_commander_panel = _make_panel("CommanderPanel")
@@ -427,7 +440,9 @@ func _add_sphere(parent: Node3D, radius: float, height: float, pos: Vector3, mat
 	parent.add_child(mi)
 
 
-# --- право: действия отряда (README §5.4) ----------------------------------
+# --- право: действия отряда (README §5.3) ----------------------------------
+# CLEAN-1: НЕ вызывается из _build() — README §5.3 убрал боковые панели;
+# таблица действий переносится в нижнюю полосу в UI-3.
 
 func _build_actions_panel() -> void:
 	_actions_panel = _make_panel("ActionsPanel")
@@ -490,10 +505,11 @@ func _build_squad_panel() -> void:
 	_add_frame(_squad_panel)
 
 
-## README §5.2: нижняя панель отряда (и блоки командира/действий, которые
-## по §5.3 входят в ту же полосу) показывается ТОЛЬКО при выбранном отряде.
+## README §5.2: нижняя панель отряда показывается ТОЛЬКО при выбранном отряде.
 ## До появления выбора отряда на экране остаётся только блок 5.1
 ## (миникарта, кнопки, служебная строка FPS).
+## CLEAN-1: боковые панели больше не строятся (README §5.3), поэтому
+## _commander_panel/_actions_panel здесь null; проверки оставлены на случай UI-3.
 func set_squad_selected(selected: bool) -> void:
 	_squad_selected = selected
 	if _squad_panel != null:
@@ -526,8 +542,10 @@ func _layout() -> void:
 	var w := vp.x
 	var h := vp.y
 	var bottom_h := maxf(h * BOTTOM_RATIO, 120.0)
+	# CLEAN-1: боковые панели не строятся (README §5.3), но геометрия миникарты
+	# оставлена как в POST-BLIT (тот же mm), чтобы чистка не меняла рендер и
+	# FPS. Перекомпоновка под освободившееся место — в UI-3.
 	var side_h := maxf(h * SIDE_RATIO, 200.0)
-	var side_w := clampf(w * 0.24, 270.0, 380.0)
 
 	# Низ: панель отряда на всю ширину.
 	_squad_panel.position = Vector2(0.0, h - bottom_h)
@@ -536,14 +554,7 @@ func _layout() -> void:
 	_strip.size = Vector2(w - 28.0, bottom_h - 42.0)
 	_strip.queue_redraw()
 
-	# Боковые панели: командир слева, действия справа.
-	var side_y := h - bottom_h - MARGIN - side_h
-	_commander_panel.position = Vector2(MARGIN, side_y)
-	_commander_panel.size = Vector2(side_w, side_h)
-	_actions_panel.position = Vector2(w - MARGIN - side_w, side_y)
-	_actions_panel.size = Vector2(side_w, side_h)
-
-	# Верх-лево: миникарта (квадрат, вписанный в свободную полосу над левой панелью).
+	# Верх-лево: миникарта (квадрат, вписанный в свободную полосу).
 	var top_h := h - bottom_h - side_h - MARGIN * 2.0
 	var mm := clampf(top_h - 98.0, 96.0, 256.0)
 	_top_left.position = Vector2(MARGIN, MARGIN)
@@ -561,19 +572,8 @@ func _layout() -> void:
 	_readout_label.position = Vector2(12.0, 26.0 + mm + 8.0 + 26.0 + 4.0 + 13.0)
 	_readout_label.size = Vector2(mm, 13.0)
 
-	# Левая панель: портрет + три шкалы.
-	var bars_w := 3.0 * 38.0 + 2.0 * 6.0
-	var ps := clampf(minf(side_w - 28.0 - bars_w - 12.0, side_h - 44.0), 64.0, 180.0)
-	_portrait.position = Vector2(12.0, 28.0)
-	_portrait.size = Vector2(ps, ps)
-	_portrait_frame.position = _portrait.position
-	_portrait_frame.size = _portrait.size
-	_bars_box.position = Vector2(12.0 + ps + 12.0, 28.0)
-	_bars_box.size = Vector2(bars_w, side_h - 44.0)
-
-	# Правая панель: таблица действий.
-	_actions_box.position = Vector2(12.0, 28.0)
-	_actions_box.size = Vector2(side_w - 24.0, side_h - 44.0)
+	# Блоки командира и действий в CLEAN-1 не строятся (README §5.3): их
+	# раскладка внутри нижней полосы появится в UI-3.
 
 
 # ============================================================================

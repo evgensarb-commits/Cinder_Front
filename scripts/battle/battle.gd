@@ -42,28 +42,15 @@ func _ready() -> void:
 		return
 	terrain.load_map(map_dir)
 
-	# Камера: фокус на центре карты.
-	# FreeCameraRig уже прошла _ready(), поэтому её приватное состояние
-	# выставляем явно и применяем трансформ через call("_apply_transform")
-	# (публичного метода в free_camera.gd нет, а менять камеру нельзя).
+	# Камера: фокус на центре карты. Публичный API FreeCameraRig (place_focus)
+	# вместо прежней записи приватных полей и вызова _apply_transform().
 	var center := Vector3(terrain.map_size * 0.5, 0.0, terrain.map_size * 0.5)
 	center.y = terrain.height_at(center.x, center.z)
 
 	_camera_rig = camera as FreeCameraRig
 	if _camera_rig != null:
 		_camera_rig.map_rect = Rect2(0.0, 0.0, terrain.map_size, terrain.map_size)
-		_camera_rig.start_focus = center
-		_camera_rig.start_distance = 700.0
-		_camera_rig.start_pitch_deg = 18.0
-		_camera_rig.start_yaw_deg = 0.0
-		_camera_rig.set("_focus", center)
-		_camera_rig.set("_distance", 700.0)
-		_camera_rig.set("_target_distance", 700.0)
-		_camera_rig.set("_pitch", deg_to_rad(18.0))
-		_camera_rig.set("_yaw", 0.0)
-		_camera_rig.set("_max_boom_length", 700.0)
-		_camera_rig.set("_smoothed_boom", 700.0)
-		_camera_rig.call("_apply_transform")
+		_camera_rig.place_focus(center, 700.0, 0.0, 18.0)
 		_camera_rig.make_current()
 
 	_apply_video_settings()
@@ -75,20 +62,11 @@ func _ready() -> void:
 	if hud != null:
 		var meta_dict: Dictionary = MapMeta.load_meta(map_dir)
 		var map_name := String(meta_dict.get("name", "—"))
-		# FLAT-1: у Terrain нет size_m/map_dir (только map_size),
-		# поэтому в setup передаём null и досылаем поля явно.
-		hud.setup(map_name, null)
-		hud.set("_map_size", terrain.map_size)
-		var minimap = hud.get("_minimap")
-		if minimap != null:
-			var thumb_path := map_dir.path_join("thumb.png")
-			if ResourceLoader.exists(thumb_path):
-				var tex = load(thumb_path)
-				if tex is Texture2D:
-					minimap.texture = tex
-		# HUD живёт в root viewport, а камера — в WorldViewport; подставляем явно
-		# (нужно для маркера камеры на миникарте).
-		hud.set("_camera", camera)
+		# CLEAN-1/FLAT-1: у Terrain есть только map_size; путь карты известен
+		# здесь, поэтому HUD получает его параметром (без чтения полей Terrain).
+		hud.setup(map_name, terrain.map_size, map_dir)
+		# Камера боя живёт в WorldViewport (не в root viewport) — передаём явно.
+		hud.set_camera(camera)
 
 
 func _exit_tree() -> void:
