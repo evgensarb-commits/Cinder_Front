@@ -72,16 +72,134 @@ func _ready() -> void:
 	_apply_dev_flags()
 
 
-## CPU-GPU-SPLIT: изоляция GPU-нагрузки. CINDER_NO_WORLD — мир не рендерится
-## (PostRect блитит последний кадр, HUD и презентация целы); CINDER_NO_HUD —
-## HUD скрыт (мир и пост целы). CINDER_NO_LOGIC инициализацию не трогает:
-## камера уже стоит на месте (place_focus выше в _ready), no-op только в
-## per-frame методах узлов (HUD/_process, FreeCameraRig/_process/_physics_process).
+## CPU-GPU-SPLIT + PERF-60-AUDIT: аддитивные dev-флаги диагностики.
+## Дефолт (ни одного флага) — поведение HEAD c08900d, ничего не меняется.
+## Все действия выполняются ПОСЛЕ place_focus и привязки поста; камера стоит
+## на стартовой позиции. Никакой оптимизации по умолчанию не включается.
 func _apply_dev_flags() -> void:
+	# --- CPU-GPU-SPLIT (существующие) ---
 	if DevFlags.no_world() and world_viewport != null:
 		world_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if DevFlags.no_hud() and hud != null:
 		hud.visible = false
+
+	# --- PERF-60-AUDIT: окно / vsync / max_fps (только runtime, project.godot не трогаем) ---
+	var win := get_window()
+	var applied: Array[String] = []
+	var skipped: Array[String] = []
+	if DevFlags.exclusive() and win != null:
+		win.mode = Window.MODE_EXCLUSIVE_FULLSCREEN
+		applied.append("window.mode=EXCLUSIVE_FULLSCREEN")
+	if DevFlags.borderless() and win != null:
+		win.mode = Window.MODE_FULLSCREEN
+		applied.append("window.mode=FULLSCREEN")
+	if DevFlags.no_vsync():
+		# У Window в 4.7.2 нет свойства vsync_mode — через DisplayServer.
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		Engine.max_fps = 0
+		applied.append("vsync=DISABLED,max_fps=0")
+	if DevFlags.maxfps60():
+		Engine.max_fps = 60
+		applied.append("max_fps=60")
+
+	# --- PERF-60-AUDIT: SubViewport (low) ---
+	if DevFlags.subview_low() and world_viewport != null:
+		for pair in [
+			["msaa_3d", Viewport.MSAA_DISABLED],
+			["screen_space_aa", Viewport.SCREEN_SPACE_AA_DISABLED],
+			["use_debanding", false],
+			["use_occlusion_culling", false],
+			["use_hdr_2d", false],
+		]:
+			if _try_set(world_viewport, String(pair[0]), pair[1]):
+				applied.append("world_viewport." + String(pair[0]))
+			else:
+				skipped.append("world_viewport." + String(pair[0]))
+		# hdr_mode в Godot 4.7.2 отсутствует (есть use_hdr_2d) — фиксируем.
+		if not _try_set(world_viewport, "hdr_mode", 0):
+			skipped.append("world_viewport.hdr_mode(нет в 4.7.2)")
+
+	# --- PERF-60-AUDIT: Environment / sky / lights ---
+	var env: Environment = world_env.environment if world_env != null else null
+	if DevFlags.env_off():
+		if world_env != null:
+			world_env.environment = null
+			applied.append("environment=null")
+	else:
+		if env != null and (DevFlags.sky_bake() or DevFlags.sky_off()):
+			# Копия Environment, чтобы не мутировать общий sub_resource сцены
+			# (и не терять ссылку на исходный Sky при teardown).
+			env = env.duplicate()
+			world_env.environment = env
+		if env != null and DevFlags.sky_bake():
+			# Прототип: дешёвый градиент неба (sky_bake.gdshader), sky_dunes не удалён.
+			var bake_mat := ShaderMaterial.new()
+			bake_mat.shader = load("res://assets/shaders/sky_bake.gdshader")
+			var bake_sky := Sky.new()
+			bake_sky.sky_material = bake_mat
+			env.sky = bake_sky
+			applied.append("sky=sky_bake.gdshader")
+		if env != null and DevFlags.sky_off():
+			env.sky = null
+			env.background_mode = Environment.BG_CLEAR_COLOR
+			env.background_color = Color(0.68, 0.65, 0.57, 1.0)
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+			env.glow_enabled = false
+			applied.append("sky=null,BG_CLEAR_COLOR,ambient=DISABLED")
+	if DevFlags.lights_off():
+		if sun != null:
+			sun.visible = false
+		if fill_light != null:
+			fill_light.visible = false
+		applied.append("lights.visible=false")
+
+	# --- PERF-60-AUDIT: terrain ---
+	if DevFlags.terrain_off() and terrain != null:
+		terrain.visible = false
+		applied.append("terrain.visible=false")
+	if DevFlags.terrain_tex_off() and terrain != null:
+		var mi := terrain.get("_mesh_instance") as MeshInstance3D
+		var tmat := mi.material_override as StandardMaterial3D if mi != null else null
+		if tmat != null:
+			tmat.albedo_texture = null
+			tmat.albedo_color = Color(0.54, 0.50, 0.38, 1.0)
+			applied.append("terrain.albedo_texture=null")
+		else:
+			skipped.append("terrain.albedo_texture(нет материала)")
+
+	# --- PERF-60-AUDIT: прототип WORLD_THROTTLE ---
+	if DevFlags.world_throttle() and not DevFlags.no_world():
+		if _camera_rig != null and not _camera_rig.view_changed.is_connected(_on_camera_view_changed):
+			_camera_rig.view_changed.connect(_on_camera_view_changed)
+		if world_viewport != null:
+			world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		applied.append("world_throttle=ON(UPDATE_ONCE)")
+
+	print("P60_FLAGS applied=%s skipped=%s window_mode=%d vsync=%d max_fps=%d win=%s content_scale=%s/%d" % [
+		str(applied), str(skipped), win.mode if win != null else -1,
+		DisplayServer.window_get_vsync_mode(), Engine.max_fps,
+		str(win.size) if win != null else "?",
+		str(win.content_scale_size) if win != null else "?",
+		win.content_scale_mode if win != null else -1])
+
+
+## Безопасная установка свойства: true, если свойство есть и установлено.
+func _try_set(obj: Object, prop: String, value: Variant) -> bool:
+	if obj == null:
+		return false
+	for p in obj.get_property_list():
+		if String(p["name"]) == prop:
+			obj.set(prop, value)
+			return true
+	return false
+
+
+## PERF-60-AUDIT: прототип WORLD_THROTTLE — мир перерисовывается только при
+## изменении вида камеры (сигнал FreeCameraRig.view_changed). В покое
+## WorldViewport не рендерится, но кадр остаётся видимым (последний).
+func _on_camera_view_changed() -> void:
+	if DevFlags.world_throttle() and not DevFlags.no_world() and world_viewport != null:
+		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _exit_tree() -> void:

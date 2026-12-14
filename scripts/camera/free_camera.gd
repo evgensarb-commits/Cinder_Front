@@ -75,6 +75,10 @@ var _distance: float = 0.0
 var _target_distance: float = 0.0
 var _pan_velocity: Vector3 = Vector3.ZERO
 var _rotating: bool = false
+## PERF-60-AUDIT: сигнал «вид изменился» — используется прототипом WORLD_THROTTLE
+## (battle.gd перерисовывает WorldViewport только при движении камеры).
+## Логика камеры не меняется: сигнал лишь уведомляет подписчика.
+signal view_changed
 
 # Кэш физики (обновляется в _physics_process).
 var _max_boom_length: float = 0.0
@@ -130,12 +134,23 @@ func _process(delta: float) -> void:
 	# Камера остаётся на стартовой позиции (place_focus вызван из battle.gd в _ready).
 	if DevFlags.no_logic() or DevFlags.no_cam_logic():
 		return
+	# PERF-60-AUDIT: отслеживаем фактическое изменение вида (порог 2 см / 0.03°),
+	# чтобы прототип WORLD_THROTTLE не перерисовывал мир в покое и не терял
+	# хвост сглаживания при движении. При выключенном флаге трансформ не
+	# читается вовсе — дефолтный путь идентичен c08900d.
+	var throttled := DevFlags.world_throttle()
+	var before_transform := global_transform if throttled else Transform3D.IDENTITY
 	_update_pan(delta)
 	_update_height(delta)
 	if not is_equal_approx(_distance, _target_distance):
 		_distance = lerpf(_distance, _target_distance, 1.0 - exp(-zoom_smoothing * delta))
 	_clamp_focus()
 	apply_transform()
+	if throttled:
+		var moved := before_transform.origin.distance_to(global_transform.origin) > 0.02
+		var turned := before_transform.basis.z.dot(global_transform.basis.z) < 0.999999
+		if moved or turned:
+			view_changed.emit()
 
 
 func _physics_process(_delta: float) -> void:
