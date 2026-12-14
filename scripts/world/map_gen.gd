@@ -8,13 +8,13 @@ const DEFAULT_SIZE_M := 2000.0
 const DEFAULT_RES := 512
 const THUMB_SIZE := 256
 
-const BASE_AMPLITUDE := 6.0
-const DUNE_AMPLITUDE := 3.5
-const DUNE_WAVELENGTH := 120.0
-const DUNE_ACROSS_SCALE := 1.5 # сжатие поперёк wind_dir -> короче волна
-const DUNE_ALONG_SCALE := 0.5 # вытягивание вдоль wind_dir
-const WARP_AMPLITUDE := 20.0
-const FINE_AMPLITUDE := 0.4
+const BASE_AMPLITUDE := 12.0
+const DUNE_AMPLITUDE := 10.0
+const DUNE_WAVELENGTH := 60.0
+const DUNE_ACROSS_SCALE := 2.0  # сжатие поперёк wind_dir -> короче волна
+const DUNE_ALONG_SCALE := 0.4   # вытягивание вдоль wind_dir
+const WARP_AMPLITUDE := 30.0
+const FINE_AMPLITUDE := 0.8
 const ALBEDO_BASE := Color(0.541176, 0.498039, 0.360784, 1.0) # #8a7f5c
 
 
@@ -37,8 +37,8 @@ static func generate_heightmap(
 	base.seed = map_seed
 	base.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	base.fractal_type = FastNoiseLite.FRACTAL_FBM
-	base.fractal_octaves = 4
-	base.frequency = 1.0 / 420.0
+	base.fractal_octaves = 5
+	base.frequency = 1.0 / 300.0
 
 	var dunes := FastNoiseLite.new()
 	dunes.seed = map_seed + 101
@@ -61,7 +61,7 @@ static func generate_heightmap(
 	fine.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	fine.fractal_type = FastNoiseLite.FRACTAL_FBM
 	fine.fractal_octaves = 2
-	fine.frequency = 1.0 / 18.0
+	fine.frequency = 1.0 / 10.0
 
 	var image := Image.create_empty(res, res, false, Image.FORMAT_RF)
 	var inv := 1.0 / float(maxi(res - 1, 1))

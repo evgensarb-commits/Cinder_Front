@@ -1,14 +1,12 @@
 extends Node3D
 ## Чанковый рельеф из сгенерированной карты (map_gen): ArrayMesh + текстуры.
-## Шаг сэмпла 2, чанк 64x64 сэмпла. Каждый кадр отключает чанки вне фрустума
-## и дальше CULL_DISTANCE от камеры. height_at(x, z) — билинейно по Image.
+## Шаг сэмпла 2, чанк 64x64 сэмпла. height_at(x, z) — билинейно по Image.
 
 const HEIGHTMAP_FILE := "heightmap.res"
 const ALBEDO_FILE := "terrain_albedo.png"
 const NORMAL_FILE := "terrain_normal.png"
 const SAMPLE_STEP := 2
 const CHUNK_SAMPLES := 64
-const CULL_DISTANCE := 2600.0
 
 var map_dir := ""
 var meta: Dictionary = {}
@@ -23,7 +21,7 @@ var _chunks: Array[Dictionary] = []
 
 
 func _ready() -> void:
-	set_process(true)
+	set_process(false)
 
 
 ## Публичное имя из ТЗ; load_map — то же самое.
@@ -192,44 +190,3 @@ func height_at(x: float, z: float) -> float:
 	var h01 := heightmap.get_pixel(x0, z1).r
 	var h11 := heightmap.get_pixel(x1, z1).r
 	return lerpf(lerpf(h00, h10, tx), lerpf(h01, h11, tx), tz)
-
-
-func _process(_delta: float) -> void:
-	_update_chunk_visibility()
-
-
-func _update_chunk_visibility() -> void:
-	if _chunks.is_empty():
-		return
-	var camera := get_viewport().get_camera_3d()
-	if camera == null:
-		return
-	var planes: Array = camera.get_frustum()
-	var cam_pos := camera.global_position
-	for entry in _chunks:
-		var node: MeshInstance3D = entry["node"]
-		if not is_instance_valid(node):
-			continue
-		# Используем глобальный центр AABB через трансформацию узла
-		var global_center: Vector3 = node.global_transform * entry["center"]
-		var half: Vector3 = entry["half"]
-		var radius: float = float(entry["radius"])
-		var keep := true
-		if global_center.distance_to(cam_pos) - radius > CULL_DISTANCE:
-			keep = false
-		elif not _aabb_visible(AABB(global_center - half, half * 2.0), planes):
-			keep = false
-		node.visible = keep
-
-
-func _aabb_visible(aabb: AABB, planes: Array) -> bool:
-	for plane in planes:
-		var p: Plane = plane
-		var positive := Vector3(
-			aabb.end.x if p.normal.x >= 0.0 else aabb.position.x,
-			aabb.end.y if p.normal.y >= 0.0 else aabb.position.y,
-			aabb.end.z if p.normal.z >= 0.0 else aabb.position.z
-		)
-		if not p.is_point_over(positive):
-			return false
-	return true
