@@ -5,6 +5,7 @@ extends Control
 
 const SETTINGS_WINDOW_SCENE := preload("res://scenes/ui/settings_window.tscn")
 const WIP_SCREEN_SCENE := preload("res://scenes/ui/wip_screen.tscn")
+const SKIRMISH_SETUP_SCENE := preload("res://scenes/ui/skirmish_setup.tscn")
 const SAVE_SLOT_PATH := "user://save_slot_1"
 
 @onready var continue_button: Button = %ContinueButton
@@ -20,7 +21,7 @@ func _ready() -> void:
 	continue_button.disabled = not FileAccess.file_exists(SAVE_SLOT_PATH)
 	continue_button.pressed.connect(_on_continue_pressed)
 	campaign_button.pressed.connect(_open_wip.bind("ДИНАМИЧЕСКАЯ КАМПАНИЯ"))
-	skirmish_button.pressed.connect(_open_wip.bind("СХВАТКА"))
+	skirmish_button.pressed.connect(_open_skirmish)
 	paint_button.pressed.connect(_open_wip.bind("ПОКРАСКА АРМИИ"))
 	settings_button.pressed.connect(_open_settings)
 	quit_button.pressed.connect(_on_quit_pressed)
@@ -41,6 +42,11 @@ func _open_wip(section_title: String) -> void:
 func _open_settings() -> void:
 	var window := SETTINGS_WINDOW_SCENE.instantiate()
 	add_child(window)
+
+
+func _open_skirmish() -> void:
+	var setup := SKIRMISH_SETUP_SCENE.instantiate()
+	add_child(setup)
 
 
 func _on_quit_pressed() -> void:
