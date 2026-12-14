@@ -15,7 +15,6 @@ extends Node3D
 @onready var hud: BattleHUD = $HUD
 
 var _camera_rig: FreeCameraRig = null
-var _far_ground: MeshInstance3D = null
 
 
 func _ready() -> void:
@@ -56,7 +55,6 @@ func _ready() -> void:
 		_camera_rig.make_current()
 
 	_apply_video_settings()
-	_add_far_ground()
 
 	if hud != null:
 		var meta_dict: Dictionary = MapMeta.load_meta(map_dir)
@@ -128,42 +126,8 @@ func _apply_video_settings() -> void:
 		env.fog_enabled = fog
 
 
-## PERF-1, шаг 5: дешёвый дальний грунт за краем карты (вайб бесконечной
-## пустоши). Один плоский plane 16×16 км, unshaded, текстура 4×4 (градиент),
-## без освещения и без normal-map — стоимость только филлрейт.
-func _add_far_ground() -> void:
-	if _far_ground != null and is_instance_valid(_far_ground):
-		_far_ground.queue_free()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(16000.0, 16000.0)
-	plane.subdivide_width = 0
-	plane.subdivide_depth = 0
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.albedo_texture = _make_far_ground_texture()
-	mat.uv1_scale = Vector3(240.0, 240.0, 1.0)
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
-	_far_ground = MeshInstance3D.new()
-	_far_ground.name = "FarGround"
-	_far_ground.mesh = plane
-	_far_ground.material_override = mat
-	_far_ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_far_ground.position = Vector3(terrain.map_size * 0.5, -0.6, terrain.map_size * 0.5)
-	_far_ground.extra_cull_margin = 0.0
-	viewport.add_child(_far_ground)
-
-
-## Низкое разрешение 4×4: пыльно-жёлтый градиент + слабый шум (без картинок).
-func _make_far_ground_texture() -> ImageTexture:
-	var size := 4
-	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
-	var base := Color(0.42, 0.39, 0.30, 1.0)
-	for y in size:
-		for x in size:
-			var n := 0.94 + 0.06 * float((x * 3 + y * 5) % 7) / 6.0
-			img.set_pixel(x, y, Color(base.r * n, base.g * n, base.b * n, 1.0))
-	return ImageTexture.create_from_image(img)
+## Убрано по отзыву: дальнего грунта за краем карты больше нет — карта
+## обрывается, и за ней только пыльная дымка неба (см. sky_dunes.gdshader).
 
 
 func _find_first_map() -> String:

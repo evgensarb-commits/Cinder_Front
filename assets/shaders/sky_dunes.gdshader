@@ -4,10 +4,12 @@ shader_type sky;
 // серо-жёлтый градиент и пыльный горизонт, но без расчёта солнца/Ми/Рэлея
 // на каждый пиксель. Небо остаётся небом — просто без дорогой модели атмосферы.
 
-uniform vec3 top_color : source_color = vec3(0.34, 0.36, 0.38);
-uniform vec3 horizon_color : source_color = vec3(0.76, 0.70, 0.57);
-uniform vec3 ground_bottom_color : source_color = vec3(0.33, 0.30, 0.24);
-uniform vec3 ground_horizon_color : source_color = vec3(0.70, 0.64, 0.51);
+uniform vec3 top_color : source_color = vec3(0.35, 0.36, 0.37);
+uniform vec3 horizon_color : source_color = vec3(0.74, 0.70, 0.61);
+// Ниже горизонта — та же пыльная дымка, без тёмной «земли»: за краем карты
+// не должно быть тёмного пространства.
+uniform vec3 ground_bottom_color : source_color = vec3(0.68, 0.65, 0.57);
+uniform vec3 ground_horizon_color : source_color = vec3(0.74, 0.70, 0.61);
 uniform float horizon_curve : hint_range(0.1, 4.0) = 0.55;
 uniform float ground_curve : hint_range(0.1, 4.0) = 0.35;
 

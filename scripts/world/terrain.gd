@@ -71,9 +71,11 @@ func _gen_texture() -> ImageTexture:
 	n2.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	n2.frequency = 0.05
 	n2.seed = 20261216
-	var br := 0.541
+	# Чуть более серая база, чем исходные 0.541/0.498/0.361 (десатурация ~20%
+	# к luma): мир стал немного менее жёлтым, UI не затронут.
+	var br := 0.532
 	var bg := 0.498
-	var bb := 0.361
+	var bb := 0.388
 	for y in TEX_SIZE:
 		for x in TEX_SIZE:
 			var v1 := n1.get_noise_2d(x, y) * 0.10

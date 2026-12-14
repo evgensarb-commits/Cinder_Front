@@ -239,15 +239,15 @@ func _build_top_left() -> void:
 	_minimap_buttons.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_left.add_child(_minimap_buttons)
 
-	var journal_btn := _make_button("ЖУРНАЛ", "Полевой журнал: условия сценария.")
-	journal_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	journal_btn.pressed.connect(_toggle_journal)
-	_minimap_buttons.add_child(journal_btn)
-
 	var menu_btn := _make_button("МЕНЮ", "Внутреннее меню (Esc).")
 	menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	menu_btn.pressed.connect(toggle_pause)
 	_minimap_buttons.add_child(menu_btn)
+
+	var journal_btn := _make_button("ЖУРНАЛ", "Полевой журнал: условия сценария.")
+	journal_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	journal_btn.pressed.connect(_toggle_journal)
+	_minimap_buttons.add_child(journal_btn)
 
 	_map_label = _label("КАРТА: —", 9, PAL_DIM.lightened(0.35))
 	_map_label.clip_text = true
