@@ -1,0 +1,171 @@
+{
+  "_meta": {
+    "note": "POLY-1.0 — укрытия по MECHANICS «Укрытия» §9. Все числа — черновые, крутятся здесь.",
+    "schema": "id, class, mult_ballistic, mult_he, mult_suppression, mult_detect_in, mult_vision_out, mult_speed, rad_per_sec, capacity_slots",
+    "channels": "Укрытие НЕ меняет шанс попадания. Влияет на урон (баллистика/фугас), подавление и (только буря) обнаружение/обзор.",
+    "classes": "building — отряд занимает объект; directional — дуга защиты; area — всенаправленное; storm — кочующая зона."
+  },
+  "covers": [
+    {
+      "id": "building",
+      "name": "Здание",
+      "class": "building",
+      "mult_ballistic": 0.5,
+      "mult_he": 0.5,
+      "mult_suppression": 0.5,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 10,
+      "structure_hp": 100,
+      "occupiable": true,
+      "collapse_damage_frac": 0.5
+    },
+    {
+      "id": "trench",
+      "name": "Траншея",
+      "class": "directional",
+      "mult_ballistic": 0.4,
+      "mult_he": 0.25,
+      "mult_he_inside": 1.0,
+      "mult_suppression": 0.5,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 10,
+      "segment_length": 10.0,
+      "arc_tolerance_deg": 45.0,
+      "protected_arcs": [
+        90.0,
+        -90.0
+      ]
+    },
+    {
+      "id": "fortification",
+      "name": "Укрепление",
+      "class": "directional",
+      "mult_ballistic": 0.35,
+      "mult_he": 1.0,
+      "mult_suppression": 0.45,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 10,
+      "arc_tolerance_deg": 45.0,
+      "protected_arcs": [
+        0.0
+      ]
+    },
+    {
+      "id": "sandbag",
+      "name": "Мешки с песком",
+      "class": "directional",
+      "mult_ballistic": 0.45,
+      "mult_he": 1.0,
+      "mult_suppression": 0.6,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 6,
+      "arc_tolerance_deg": 45.0,
+      "protected_arcs": [
+        0.0
+      ]
+    },
+    {
+      "id": "ruins",
+      "name": "Руины",
+      "class": "area",
+      "mult_ballistic": 0.6,
+      "mult_he": 0.7,
+      "mult_suppression": 0.7,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 10
+    },
+    {
+      "id": "wreck",
+      "name": "Остов техники",
+      "class": "area",
+      "mult_ballistic": 0.55,
+      "mult_he": 0.65,
+      "mult_suppression": 0.65,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.12,
+      "capacity_slots": 6
+    },
+    {
+      "id": "crater",
+      "name": "Воронка",
+      "class": "area",
+      "mult_ballistic": 0.65,
+      "mult_he": 0.8,
+      "mult_suppression": 0.75,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.12,
+      "capacity_slots": 8
+    },
+    {
+      "id": "debris",
+      "name": "Мусор",
+      "class": "area",
+      "mult_ballistic": 0.85,
+      "mult_he": 0.95,
+      "mult_suppression": 0.9,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.06,
+      "capacity_slots": 8
+    },
+    {
+      "id": "bush",
+      "name": "Кустарник",
+      "class": "area",
+      "mult_ballistic": 0.85,
+      "mult_he": 0.95,
+      "mult_suppression": 0.9,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 8
+    },
+    {
+      "id": "foxhole",
+      "name": "Окоп",
+      "class": "area",
+      "mult_ballistic": 0.85,
+      "mult_he": 0.95,
+      "mult_suppression": 0.9,
+      "mult_detect_in": 1.0,
+      "mult_vision_out": 1.0,
+      "mult_speed": 1.0,
+      "rad_per_sec": 0.0,
+      "capacity_slots": 10
+    },
+    {
+      "id": "storm",
+      "name": "Буря",
+      "class": "storm",
+      "mult_ballistic": 0.9,
+      "mult_he": 0.9,
+      "mult_suppression": 0.9,
+      "mult_detect_in": 0.3,
+      "mult_vision_out": 0.5,
+      "mult_speed": 0.75,
+      "rad_per_sec": 0.25,
+      "capacity_slots": 0
+    }
+  ]
+}

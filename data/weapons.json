@@ -1,0 +1,168 @@
+{
+  "_meta": {
+    "note": "INF-3 — оружие. Все числа — из спецификации этапа, не из кода.",
+    "groups": "4 группы оружия: rifles / mg / rpg / ugl. Активны rifles и mg (INF-3).",
+    "rifle_math": "Компрессия: урон_за_цикл ФИКСИРОВАН = damage_per_cycle. interval = max(base_interval - N*interval_step, interval_floor). subpackets = N, damage_per_subpacket = damage_per_cycle / N. DPS = (N * hit * dmg_sub * armor) / interval.",
+    "mg_math": "Пулемёт НЕ использует формулу стволов: интервал задаётся режимом. Каждый пулемёт — отдельное оружие, стреляет независимо.",
+    "accuracy_units": "base_accuracy, band_bonus, accuracy_modifier, move_penalty — ПУНКТЫ процента.",
+    "cover": "Укрытие НЕ меняет шанс попадания (POLY-1). Оно режет УРОН через cover_ignore."
+  },
+  "weapons": [
+    {
+      "id": "sg71",
+      "name": "SG-71",
+      "type": "rifle",
+      "group": "rifles",
+      "enabled": true,
+      "caliber": "placeholder",
+      "tags": [
+        "rifle"
+      ],
+      "damage_per_cycle": 3.0,
+      "ap": 10,
+      "base_interval": 6.0,
+      "interval_step": 0.25,
+      "interval_floor": 0.25,
+      "aim_time": 1.0,
+      "dist_bands": [
+        350.0,
+        550.0,
+        600.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "base_accuracy": 50.0,
+      "can_fire_on_move": true,
+      "move_penalty": -10.0,
+      "rounds_per_subpacket": 3,
+      "ammo_pool": 1440,
+      "has_reload": false,
+      "suppression_per_subpacket": 1.0,
+      "cover_ignore": 0.0
+    },
+    {
+      "id": "mg71",
+      "name": "MG-71",
+      "type": "mg",
+      "group": "mg",
+      "enabled": true,
+      "caliber": "placeholder",
+      "tags": [
+        "mg"
+      ],
+      "damage_per_packet": 0.25,
+      "ap": 10,
+      "aim_time": 1.5,
+      "belt_capacity": 250,
+      "reload_time": 8.0,
+      "spare_belts": 2,
+      "base_accuracy": 50.0,
+      "dist_bands": [
+        350.0,
+        550.0,
+        700.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "can_fire_on_move": false,
+      "move_penalty": -20.0,
+      "default_fire_mode": "long",
+      "fire_modes": {
+        "long": {
+          "interval": 0.5,
+          "rounds_per_packet": 10,
+          "accuracy_modifier": -20.0,
+          "suppression_per_packet": 5.0
+        },
+        "short": {
+          "interval": 0.5,
+          "rounds_per_packet": 5,
+          "accuracy_modifier": 10.0,
+          "suppression_per_packet": 2.5
+        }
+      },
+      "cover_ignore": 0.0,
+      "_belt_math": "Лента 250 делится нацело: long 10 → 25 пакетов, short 5 → 50 пакетов. Остатка нет."
+    },
+    {
+      "id": "rpg_placeholder",
+      "name": "RPG (placeholder)",
+      "type": "rpg",
+      "group": "rpg",
+      "enabled": false,
+      "caliber": "placeholder",
+      "tags": [
+        "anti_tank"
+      ],
+      "damage_per_cycle": 0.0,
+      "ap": 30,
+      "base_interval": 8.0,
+      "interval_step": 0.0,
+      "interval_floor": 2.0,
+      "aim_time": 2.0,
+      "dist_bands": [
+        150.0,
+        300.0,
+        400.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "base_accuracy": 50.0,
+      "can_fire_on_move": false,
+      "move_penalty": -20.0,
+      "rounds_per_subpacket": 1,
+      "ammo_pool": 0,
+      "has_reload": true,
+      "suppression_per_subpacket": 2.0,
+      "cover_ignore": 0.0
+    },
+    {
+      "id": "ag71",
+      "name": "AG-71 (placeholder)",
+      "type": "ugl",
+      "group": "ugl",
+      "enabled": false,
+      "caliber": "placeholder",
+      "tags": [
+        "ugl"
+      ],
+      "damage_per_cycle": 0.0,
+      "ap": 20,
+      "base_interval": 5.0,
+      "interval_step": 0.0,
+      "interval_floor": 2.0,
+      "aim_time": 1.5,
+      "dist_bands": [
+        100.0,
+        250.0,
+        350.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "base_accuracy": 50.0,
+      "can_fire_on_move": false,
+      "move_penalty": -20.0,
+      "rounds_per_subpacket": 1,
+      "ammo_pool": 0,
+      "has_reload": true,
+      "suppression_per_subpacket": 2.0,
+      "cover_ignore": 0.0
+    }
+  ]
+}

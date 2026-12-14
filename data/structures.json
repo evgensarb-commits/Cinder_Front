@@ -1,0 +1,17 @@
+{
+  "_meta": {
+    "note": "M2.3 — строения пополнения БК (MECHANICS.md §3b). Placeholder, НЕ лор.",
+    "rule": "Медики НЕ пополняют БК. Только строения снабжения (здесь — supply-куб).",
+    "supply": "ammoPerSecond — сколько патронов восстанавливается в секунду при нахождении в радиусе."
+  },
+  "structures": [
+    {
+      "id": "supply_depot",
+      "type": "supply_placeholder",
+      "supply_radius": 8.0,
+      "ammoPerSecond": 40.0,
+      "carriedMagsRestore": 1.0,
+      "reload_speed_multiplier": 1.0
+    }
+  ]
+}

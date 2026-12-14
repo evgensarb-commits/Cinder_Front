@@ -1,0 +1,7 @@
+.godot/
+.import/
+.mono/
+export_presets.cfg
+*.tmp
+Thumbs.db
+.DS_Store

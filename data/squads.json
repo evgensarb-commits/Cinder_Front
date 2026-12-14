@@ -1,0 +1,111 @@
+{
+  "_meta": {
+    "note": "INF-1.0 — шаблон пехотного отделения. Числа — ЗАГЛУШКИ [ЧЕРНОВИК], не баланс.",
+    "hp": "hp_total 50, hp_per_soldier 5 → 10 порогов по 5 HP = 10 смертей.",
+    "armor": "armor 10 — ЕДИНАЯ на отряд (не по бойцам).",
+    "accuracy": "base_accuracy 50 — в ПУНКТАХ процента.",
+    "loss_order": "Строгий порядок смертей. Сначала винтовки — N падает, темп огня слабеет.",
+    "formation": "columns x spacing — шеренга; rank_gap — между рядами, м. Радиус круга пересчитан под 10 человек."
+  },
+  "squads": [
+    {
+      "id": "squad_nsr_rifle",
+      "type": "infantry_rifle",
+      "commander_id": "sold_01",
+      "unit_kind": "infantry",
+      "hp_total": 50,
+      "hp_per_soldier": 5,
+      "armor": 10,
+      "base_accuracy": 50,
+      "loss_order": [
+        "rifleman_1",
+        "rifleman_2",
+        "rifleman_3",
+        "rifleman_4",
+        "mg_assist",
+        "rpg_assist",
+        "radio",
+        "mg_gunner",
+        "rpg_gunner",
+        "sergeant"
+      ],
+      "soldier_ids": [
+        "sold_01",
+        "sold_02",
+        "sold_03",
+        "sold_04",
+        "sold_05",
+        "sold_06",
+        "sold_07",
+        "sold_08",
+        "sold_09",
+        "sold_10"
+      ],
+      "formation": {
+        "columns": 5,
+        "spacing": 1.5,
+        "rank_gap": 1.6
+      },
+      "move_speed": 4.5,
+      "turn_rate": 6.0,
+      "view_radius": 700.0,
+      "spawn_position": [
+        -6.0,
+        0.0,
+        14.0
+      ],
+      "spawn_facing_deg": 180.0,
+      "accent_color": [
+        0.36,
+        0.42,
+        0.28
+      ],
+      "has_rhbz": false
+    },
+    {
+      "id": "squad_dummy_5",
+      "type": "infantry_dummy",
+      "commander_id": "sold_07",
+      "unit_kind": "infantry",
+      "hp_total": 25,
+      "hp_per_soldier": 5,
+      "armor": 10,
+      "base_accuracy": 50,
+      "loss_order": [
+        "rifleman_1",
+        "rifleman_2",
+        "rifleman_3",
+        "rifleman_4",
+        "mg_assist"
+      ],
+      "soldier_ids": [
+        "sold_07",
+        "sold_08",
+        "sold_09",
+        "sold_10",
+        "sold_04"
+      ],
+      "formation": {
+        "columns": 3,
+        "spacing": 1.5,
+        "rank_gap": 1.6
+      },
+      "move_speed": 4.5,
+      "turn_rate": 6.0,
+      "view_radius": 700.0,
+      "spawn_position": [
+        -6.0,
+        0.0,
+        14.0
+      ],
+      "spawn_facing_deg": 180.0,
+      "accent_color": [
+        0.36,
+        0.42,
+        0.28
+      ],
+      "has_rhbz": false,
+      "is_dummy": false
+    }
+  ]
+}
