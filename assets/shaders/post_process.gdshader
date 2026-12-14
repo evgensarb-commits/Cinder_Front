@@ -1,17 +1,19 @@
 shader_type canvas_item;
 
-// Пост-обработка Cinder Front — ОБЯЗАТЕЛЬНЫЙ проход (PERF-2).
-// Грейдинг (серо-жёлтый, десатурация) и плёночное зерно обязательны и
-// не имеют тумблеров. Один сэмпл экрана, дешёвый хеш без sin/pow.
+// Пост-обработка Cinder Front — экранный проход (меню, автолоад PostProcess).
+// Бой использует post_process_blit.gdshader: чтение SubViewport.texture,
+// без readback экрана, UI рисуется поверх поста отдельным слоем.
 //
-// PERF-2: зерно считается в половинном разрешении — хеш берётся по
-// floor(SCREEN_UV * viewport / 2), поэтому шум ложится блоками 2x2 пикселя
-// (nearest-апскейл, PS2-стиль). Грейдинг остаётся на полном разрешении.
-// Опциональные эффекты (виньетка/сканлайны/аберрация) — отдельные узлы
-// PostProcessVignette/Scanlines/Chromatic: выключенный не исполняет пиксели.
+// Логика та же, что у blit-шейдера: обязательные грейдинг + зерно полного
+// разрешения (захардкожены), опциональные эффекты — uniform-IF в одном шейдере.
 
 uniform sampler2D screen_texture : hint_screen_texture, filter_nearest;
-uniform float grain_strength : hint_range(0.0, 0.1) = 0.02;
+uniform float vignette_amount : hint_range(0.0, 1.0) = 0.0;
+uniform float scanlines_amount : hint_range(0.0, 1.0) = 0.0;
+uniform float chromatic_amount : hint_range(0.0, 1.0) = 0.0;
+uniform float passthrough_amount : hint_range(0.0, 1.0) = 0.0;
+
+const float GRAIN_STRENGTH = 0.06;
 
 // Дешёвый хеш (Dave Hoskins, hash12): без sin/pow, только fract и dot.
 float hash12(vec2 p) {
@@ -21,20 +23,43 @@ float hash12(vec2 p) {
 }
 
 void fragment() {
-	// 1:1 чтение экрана — nearest, без билинейных выборок.
-	vec3 c = texture(screen_texture, SCREEN_UV).rgb;
+	vec2 uv = SCREEN_UV;
+	vec3 base = texture(screen_texture, uv).rgb;
 
-	// ОБЯЗАТЕЛЬНО: цветокоррекция — серо-жёлтый, десатурация (полное разрешение).
-	float luma = dot(c, vec3(0.299, 0.587, 0.114));
-	c = mix(c, luma * vec3(1.05, 1.00, 0.85), 0.40);
+	if (passthrough_amount > 0.5) {
+		// Dev-диагностика: без грейдинга и зерна.
+		COLOR = vec4(base, 1.0);
+	} else {
+		vec3 c = base;
 
-	// ОБЯЗАТЕЛЬНО: плёночное зерно. Время — дробной частью, чтобы не терять
-	// точность на длинных сессиях. Блоки 2x2 px: хеш по половинному разрешению.
-	vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
-	float t = fract(TIME);
-	vec2 block_uv = floor(SCREEN_UV * viewport_size * 0.5);
-	vec2 seed = block_uv + vec2(t * 97.0, t * 57.0);
-	c += vec3(hash12(seed)) * grain_strength;
+		if (chromatic_amount > 0.0) {
+			vec2 off = (uv - vec2(0.5)) * (0.002 * chromatic_amount);
+			c.r = texture(screen_texture, uv + off).r;
+			c.g = texture(screen_texture, uv).g;
+			c.b = texture(screen_texture, uv - off).b;
+		}
 
-	COLOR = vec4(c, 1.0);
+		// ОБЯЗАТЕЛЬНО: цветокоррекция — серо-жёлтый, десатурация.
+		float luma = dot(c, vec3(0.299, 0.587, 0.114));
+		c = mix(c, luma * vec3(1.05, 1.00, 0.85), 0.40);
+
+		// ОБЯЗАТЕЛЬНО: плёночное зерно полного разрешения.
+		vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
+		float t = fract(TIME);
+		vec2 seed = uv * viewport_size + vec2(t * 97.0, t * 57.0);
+		c += vec3(hash12(seed)) * GRAIN_STRENGTH;
+
+		if (vignette_amount > 0.0) {
+			float edge = smoothstep(0.35, 0.85, distance(uv, vec2(0.5)));
+			c *= 1.0 - vignette_amount * edge * 0.75;
+		}
+
+		if (scanlines_amount > 0.0) {
+			float sy = 1.0 / SCREEN_PIXEL_SIZE.y;
+			float scan = 0.5 + 0.5 * sin(uv.y * sy * 3.14159265);
+			c *= 1.0 - scan * 0.12 * scanlines_amount;
+		}
+
+		COLOR = vec4(c, 1.0);
+	}
 }

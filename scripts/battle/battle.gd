@@ -1,26 +1,38 @@
 extends Node3D
 ## Бой (MAP-1): рельеф + FreeCameraRig + HUD (UI-2, отдельная сцена).
-## PERF-1: 3D рендерится в SubViewport (внутреннее разрешение = render_scale),
-## HUD и пост-обработка — в root viewport в полном разрешении.
-## Внутреннее меню (пауза) и журнал живут в BattleHUD.
+## POST-BLIT: 3D-мир целиком рендерится в SubViewport (WorldViewport),
+## а в главный viewport он попадает блитом через PostRect (CanvasLayer 5)
+## с шейдером post_process_blit.gdshader (uniform viewport_texture, БЕЗ
+## hint_screen_texture). UI (HUD, CanvasLayer 10) рисуется ПОВЕРХ поста и
+## постом не затрагивается. Внутреннее меню (пауза) и журнал живут в BattleHUD.
 
-@onready var view_layer: CanvasLayer = $ViewLayer
-@onready var view_container: SubViewportContainer = $ViewLayer/ViewportContainer
-@onready var viewport: SubViewport = $ViewLayer/ViewportContainer/Viewport
-@onready var world_env: WorldEnvironment = $ViewLayer/ViewportContainer/Viewport/WorldEnvironment
-@onready var terrain: Node3D = $ViewLayer/ViewportContainer/Viewport/Terrain
-@onready var camera: Camera3D = $ViewLayer/ViewportContainer/Viewport/RTSCamera
-@onready var sun: DirectionalLight3D = $ViewLayer/ViewportContainer/Viewport/Sun
-@onready var fill_light: DirectionalLight3D = $ViewLayer/ViewportContainer/Viewport/FillLight
+@onready var world_viewport: SubViewport = $WorldViewport
+@onready var world_env: WorldEnvironment = $WorldViewport/WorldEnvironment
+@onready var terrain: Node3D = $WorldViewport/Terrain
+@onready var camera: Camera3D = $WorldViewport/RTSCamera
+@onready var sun: DirectionalLight3D = $WorldViewport/Sun
+@onready var fill_light: DirectionalLight3D = $WorldViewport/FillLight
+@onready var post_rect: ColorRect = $PostLayer/PostRect
 @onready var hud: BattleHUD = $HUD
 
 var _camera_rig: FreeCameraRig = null
+var _global_post_was_visible := true
 
 
 func _ready() -> void:
 	sun.rotation_degrees = Vector3(-38.0, 40.0, 0.0)
 	fill_light.rotation_degrees = Vector3(-30.0, 130.0, 0.0)
+
+	# Автолоад PostProcess (layer=100) — экранный пост для меню. В бою он не
+	# нужен: пост идёт блитом SubViewport.texture ниже UI. Прячем и вернём при
+	# выходе из боя (см. _exit_tree).
+	_disable_global_post()
+
+	# Размер WorldViewport следит за окном (render_scale из Settings, дефолт 1.0).
 	_apply_render_scale()
+	# get_viewport() == get_window() (корневой Window — это Viewport), поэтому
+	# подписываемся один раз на size_changed окна.
+	get_window().size_changed.connect(_apply_render_scale)
 
 	var map_dir := MapSelection.selected_map_dir
 	if map_dir == "" or not FileAccess.file_exists(map_dir.path_join("map_meta.json")):
@@ -33,7 +45,7 @@ func _ready() -> void:
 	# Камера: фокус на центре карты.
 	# FreeCameraRig уже прошла _ready(), поэтому её приватное состояние
 	# выставляем явно и применяем трансформ через call("_apply_transform")
-	# (публичного метода в free_camera.gd нет, а менять камеру в PERF-1 нельзя).
+	# (публичного метода в free_camera.gd нет, а менять камеру нельзя).
 	var center := Vector3(terrain.map_size * 0.5, 0.0, terrain.map_size * 0.5)
 	center.y = terrain.height_at(center.x, center.z)
 
@@ -56,10 +68,14 @@ func _ready() -> void:
 
 	_apply_video_settings()
 
+	# POST-BLIT: привязываем текстуру мира к шейдеру один раз (ресурс стабилен).
+	if post_rect != null:
+		post_rect.call("bind_viewport", world_viewport.get_texture())
+
 	if hud != null:
 		var meta_dict: Dictionary = MapMeta.load_meta(map_dir)
 		var map_name := String(meta_dict.get("name", "—"))
-		# FLAT-1: у нового Terrain нет size_m/map_dir (только map_size),
+		# FLAT-1: у Terrain нет size_m/map_dir (только map_size),
 		# поэтому в setup передаём null и досылаем поля явно.
 		hud.setup(map_name, null)
 		hud.set("_map_size", terrain.map_size)
@@ -70,25 +86,58 @@ func _ready() -> void:
 				var tex = load(thumb_path)
 				if tex is Texture2D:
 					minimap.texture = tex
-		# HUD живёт в root viewport, а камера — в SubViewport; подставляем явно
+		# HUD живёт в root viewport, а камера — в WorldViewport; подставляем явно
 		# (нужно для маркера камеры на миникарте).
 		hud.set("_camera", camera)
 
 
-## PERF-1: внутреннее разрешение 3D = render_scale из Settings.
-## 3D живёт в SubViewportContainer со stretch_shrink (целое 1..4), а HUD и
-## пост-обработка — в root viewport в полном разрешении. Viewport.scaling_3d_scale
-## не используется: в gl_compatibility/ANGLE он даёт +35…42 мс/кадр.
+func _exit_tree() -> void:
+	# Возвращаем экранный пост меню (автолоад), если мы его прятали.
+	if _global_post_was_visible:
+		var global_post := get_node_or_null("/root/PostProcess")
+		if global_post != null:
+			global_post.visible = true
+
+
+func _disable_global_post() -> void:
+	var global_post := get_node_or_null("/root/PostProcess")
+	if global_post == null:
+		return
+	_global_post_was_visible = global_post.visible
+	global_post.visible = false
+
+
+## POST-BLIT: размер 3D-вьюпорта = размер окна в ПИКСЕЛЯХ (× render_scale).
+## render_scale = 1.0 по умолчанию (FLAT-1): мир рендерится в полном разрешении
+## и блитится 1:1. Настройка остаётся для очень слабого железа.
+## ВАЖНО: get_viewport().get_visible_rect() — это canvas-единицы (1152×648 при
+## stretch canvas_items), а SubViewport.size — пиксели. Поэтому берём
+## get_window().size (реальный размер окна в пикселях, в fullscreen 1920×1080).
 func _apply_render_scale() -> void:
 	var scale := 1.0
 	var settings := get_node_or_null("/root/Settings")
 	if settings != null:
 		scale = float(settings.render_scale)
-	# FLAT-1: рендер в полном разрешении по умолчанию (render_scale = 1.0 → shrink 1).
-	# Настройка render_scale остаётся для очень слабого железа:
-	# 1.0 → 1; 0.5 → 2; 0.25 → 4; 0.4 → 3 (≈0.33); 0.75 → 1.
-	var shrink := clampi(int(round(1.0 / maxf(scale, 0.25))), 1, 4)
-	view_container.stretch_shrink = shrink
+	scale = clampf(scale, 0.25, 1.0)
+	var screen := Vector2(get_window().size)
+	if screen.x < 16.0 or screen.y < 16.0:
+		screen = Vector2(1920.0, 1080.0)
+	world_viewport.size = Vector2i(
+		maxi(int(round(screen.x * scale)), 16),
+		maxi(int(round(screen.y * scale)), 16)
+	)
+
+
+## Ввод мыши (колесо/СКМ/движение) камера читает в _unhandled_input ВНУТРИ
+## WorldViewport. SubViewport без SubViewportContainer события сам не получает —
+## пробрасываем их вручную из _unhandled_input (после GUI: клики по кнопкам
+## HUD камеру не дёргают). Клавиши (WASD/Shift/Q/E) читаются через глобальный
+## Input и в пробросе не нуждаются.
+func _unhandled_input(event: InputEvent) -> void:
+	if world_viewport == null or get_tree().paused:
+		return
+	if event is InputEventMouseButton or event is InputEventMouseMotion:
+		world_viewport.push_input(event)
 
 
 ## PERF-1, шаг 4: тени и туман — НАСТРОЙКИ, а не «навсегда выключено».
