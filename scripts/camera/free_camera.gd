@@ -22,10 +22,11 @@ extends Camera3D
 @export var start_pitch_deg: float = 50.0
 
 @export_group("Pan (WASD)")
-@export var pan_speed: float = 156.0
+## Было 156; по просьбе автора скорость WASD утроена (база 468, шифт ×3 = 1404).
+@export var pan_speed: float = 468.0
 ## Shift + WASD — ускоренная панорама (множитель к pan_speed).
 ## Автор: «базовую сделай как сейчас при зажатом шифте, с шифтом — утроенную».
-## Было: база 52, шифт ×3 = 156. Стало: база 156, шифт ×3 = 468 (9× от прежней базы).
+## История: база 52 → 156 → 468 (шифт ×3 = 468 → 1404).
 @export var pan_shift_multiplier: float = 3.0
 @export var pan_reference_distance: float = 900.0
 @export var pan_smoothing: float = 16.0
