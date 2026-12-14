@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://c6t42rofoi7qi"
-path="res://.godot/imported/profont_rus.ttf-e050c392e763eaadfad7577c061a7f22.fontdata"
+uid="uid://c8rq2an0ipmjh"
+path="res://.godot/imported/terminus.ttf-3eaf42d97f0a4df05d01c69cb1f6a5fc.fontdata"
 
 [deps]
 
-source_file="res://assets/fonts/profont_rus.ttf"
-dest_files=["res://.godot/imported/profont_rus.ttf-e050c392e763eaadfad7577c061a7f22.fontdata"]
+source_file="res://assets/fonts/terminus.ttf"
+dest_files=["res://.godot/imported/terminus.ttf-3eaf42d97f0a4df05d01c69cb1f6a5fc.fontdata"]
 
 [params]
 

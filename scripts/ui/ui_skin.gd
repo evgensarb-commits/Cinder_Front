@@ -1,14 +1,14 @@
 class_name UISkin
 extends RefCounted
-## Единый визуальный скин Cinder Front: автоподхват ProFont RUS и угловые скобки рамок.
+## Единый визуальный скин Cinder Front: автоподхват Terminus (кириллица) и угловые скобки рамок.
 
 const THEME_PATH := "res://assets/theme/cinder_theme.tres"
 const CORNER_SCRIPT_PATH := "res://scripts/ui/ui_corner.gd"
 const FONT_CANDIDATES := [
+	"res://assets/fonts/terminus.ttf",
+	"res://assets/fonts/Terminus.ttf",
+	"res://assets/fonts/7fonts.ru_TerminusTTF-4.49.3.ttf",
 	"res://assets/fonts/profont_rus.ttf",
-	"res://assets/fonts/profont_rus.otf",
-	"res://assets/fonts/ProFontRUS.ttf",
-	"res://assets/fonts/ProFontRUS.otf",
 ]
 const TOOLTIP_BG := Color(0.023529, 0.137255, 0.058824, 1.0) # #06230f
 const TOOLTIP_BORDER := Color(0.4, 1.0, 0.6, 1.0) # #66ff99

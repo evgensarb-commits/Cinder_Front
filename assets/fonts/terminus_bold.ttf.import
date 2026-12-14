@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://njefylphjsc"
-path="res://.godot/imported/ProFontWindows.ttf-527b5156f1626e1ce4367fb57d6f7651.fontdata"
+uid="uid://cindpjuoehmar"
+path="res://.godot/imported/terminus_bold.ttf-ee0dff61cc2de978a15fcd78c26cc3ae.fontdata"
 
 [deps]
 
-source_file="res://assets/fonts/ProFontWindows.ttf"
-dest_files=["res://.godot/imported/ProFontWindows.ttf-527b5156f1626e1ce4367fb57d6f7651.fontdata"]
+source_file="res://assets/fonts/terminus_bold.ttf"
+dest_files=["res://.godot/imported/terminus_bold.ttf-ee0dff61cc2de978a15fcd78c26cc3ae.fontdata"]
 
 [params]
 
