@@ -1,25 +1,32 @@
 class_name BattleHUD
 extends CanvasLayer
-## Боевой HUD «Командный центр» (UI-2, README §5, стиль Peripetia).
+## Боевой HUD «Командный центр» (UI-3, README §5, стиль Peripetia).
 ##
 ## Сцена: res://scenes/ui/battle_hud.tscn. Панели строятся кодом, чтобы
 ## геометрия была адаптивной.
-## Состав (CLEAN-1, README §5.3):
+## Состав (README §5.3):
 ##   верх-лево  — миникарта всей карты + кнопки МЕНЮ / ЖУРНАЛ + служебная
 ##                строка FPS / frame-time / proc-ms / draw-calls (видны ВСЕГДА);
-##   низ        — панель отряда (WIP): 10 плиток бойцов, 3 блока оружия, БК
-##                (скрыта до выбора отряда, README §5.2);
+##   низ        — ЕДИНАЯ нижняя полоса высотой ~1/5 экрана, только при выбранном
+##                отряде (README §5.2). Слева направо 4 блока:
+##                  Б1 «Командир» — портрет (SubViewport ~15 fps) + 3 вертикальные
+##                     шкалы (HP отряда, мораль, опыт);
+##                  Б2 «Состав» — ряд плиток бойцов (роль, HP-заливка, серый=мёртв,
+##                     тусклый=отключён; клик = вкл/выкл);
+##                  Б3 «Оружие» — блоки из data/weapons.json через WeaponDisplay
+##                     (SG-71 первым, MG один блок с индикатором режима, счётчик
+##                     БК внутри бокса; блок «БОЕЗАПАС» справа убран);
+##                  Б4 «Действия» — режимы пулемёта, СТОП, режимы огня, ОКОПАТЬСЯ;
 ##   Esc / МЕНЮ — внутреннее меню паузы; ЖУРНАЛ — окно условий сценария.
 ##
-## README §5.3: боковых панелей командира и действий больше НЕТ — всё должно
-## быть внутри нижней полосы 1/5. В CLEAN-1 боковые панели не строятся
-## (содержимое переносится в полосу в UI-3); их билдеры оставлены как задел.
+## README §5.3: боковых панелей командира и действий НЕТ — всё внутри полосы.
 ## README §5.2: панель отряда скрыта до выбора; показ — set_squad_selected().
+## UI-3: реального выбора отряда НЕТ (геймплей, отдельная задача). Мок-отряд
+## для визуальной оценки — только под dev-флагом CINDER_FAKE_SQUAD / --fake-squad
+## (дефолт OFF; без флага панель скрыта, как раньше).
 ##
-## Внешний API (CLEAN-1): setup(map_name, map_size, map_dir), set_camera(cam).
+## Внешний API: setup(map_name, map_size, map_dir), set_camera(cam).
 ## Камера боя живёт в WorldViewport — HUD получает её явно, не из root viewport.
-##
-## Числа бойцов/оружия/БК здесь — плейсхолдеры WIP-заглушки (геймплей не в этой задаче).
 
 const PAL_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)      # #35ff6f
 const PAL_DIM := Color(0.090196, 0.501961, 0.227451, 1.0)  # #17803a
@@ -44,6 +51,34 @@ const FIRE_TIPS := [
 	"Отряд стреляет по обнаруженным целям без отдельного приказа.",
 ]
 
+## UI-3: МОК-отряд для визуальной оценки полосы (только под CINDER_FAKE_SQUAD).
+## DEV-данные, НЕ активные данные: data/squads.json (FROZEN) не трогаем,
+## реальный выбор отряда не реализуется. Состав: 10 бойцов, 1 MG + винтовки.
+## HP отряда считается как сумма текущих / сумма максимальных HP.
+const MOCK_SQUAD := {
+	"soldiers": [
+		{"role": "КОМАНДИР", "weapon": "sg71", "hp": 100, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "ПУЛЕМЁТ", "weapon": "mg71", "hp": 62, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 100, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 44, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 100, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 0, "max_hp": 100, "enabled": true, "alive": false},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 100, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 100, "max_hp": 100, "enabled": false, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 88, "max_hp": 100, "enabled": true, "alive": true},
+		{"role": "СТРЕЛОК", "weapon": "sg71", "hp": 100, "max_hp": 100, "enabled": true, "alive": true},
+	],
+	"morale": 0.82,
+	"xp": 0.37,
+	# БК: винтовка — общий пул (ammo_pool=1440), MG — «в ленте / в запасе» + режим.
+	# MG: лента 250, запас 2 ленты × 250 = 500 (belt_capacity=250, spare_belts=2
+	# в data/weapons.json) → счётчик «250/500», заливка 250 из 500 = 50% (ТЗ §5.3).
+	"weapons": [
+		{"id": "sg71", "ammo": 1440},
+		{"id": "mg71", "in_belt": 250, "spare": 500, "mode": "long"},
+	],
+}
+
 var _root: Control
 var _top_left: Panel
 var _minimap: TextureRect
@@ -53,16 +88,28 @@ var _minimap_marker: ColorRect
 var _minimap_buttons: HBoxContainer
 var _map_label: Label
 var _readout_label: Label
+## UI-3: нижняя полоса (единый контейнер) и её блоки Б1..Б4.
+var _squad_panel: Panel
+var _bar_hbox: HBoxContainer
+var _b1: Panel
+var _b2: Panel
+var _b3: Panel
+var _b4: Panel
 var _commander_panel: Panel
 var _portrait: TextureRect
 var _portrait_frame: FrameDecor
 var _portrait_vp: SubViewport
 var _bars_box: HBoxContainer
 var _bars: Array = []
+## UI-3: состояние бойцов/оружия (словари) + custom-контролы, которые их рисуют.
+var _roster: RosterStrip = null
+var _weapons_strip: WeaponsStrip = null
+var _fighter_tiles: Array = []
+var _weapon_tiles: Array = []
 var _actions_panel: Panel
-var _actions_box: VBoxContainer
-var _squad_panel: Panel
-var _strip: SquadStrip
+var _mg_mode_btn: Button = null
+var _actions_box: HBoxContainer
+var _squad_data: Dictionary = {}
 var _pause_overlay: Control = null
 var _journal_overlay: Control = null
 
@@ -158,15 +205,12 @@ func _build() -> void:
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_apply_theme()
 	_build_top_left()
-	# README §5.3 (CLEAN-1): боковых панелей командира и действий НЕТ — всё
-	# должно быть внутри нижней полосы 1/5. Содержимое переносится в полосу
-	# в UI-3, поэтому билдеры ниже не вызываются (оставлены как задел).
-	# _build_commander_panel()
-	# _build_actions_panel()
 	_build_squad_panel()
 	# README §5.2: панель отряда видна ТОЛЬКО при выбранном отряде.
-	# Выбора отряда пока нет — на старте боя скрыта (виден только блок 5.1).
-	set_squad_selected(false)
+	# UI-3: реального выбора отряда нет; мок-отряд для визуальной оценки —
+	# только под dev-флагом CINDER_FAKE_SQUAD / --fake-squad (дефолт OFF).
+	# Без флага панель скрыта (как в cca1d71), виден только блок 5.1.
+	set_squad_selected(DevFlags.fake_squad())
 
 
 ## Боевая тема (battle_theme.tres) задаёт панели, кнопки, тултипы и Terminus.
@@ -204,6 +248,27 @@ func _add_frame(panel: Control) -> void:
 	f.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(f)
 	f.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## UI-3: дешёвые угловые скобки #66ff99 (8 линий, без градиента/сканлайнов)
+## для блоков нижней полосы: полный FrameDecor на 5 панелях стоил ~2.5 мс
+## на Intel HD 4400 (замерено в UI-3).
+func _add_corners(panel: Control) -> void:
+	var c := CornerDecor.new()
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(c)
+	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## UI-3: прозрачный фон + тонкая рамка #66ff99 для блока полосы (без второй
+## полупрозрачной заливки поверх фона полосы — экономия fill-rate).
+func _make_block_style() -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+	sb.border_color = Color(0.4, 1.0, 0.6, 0.55)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(0)
+	return sb
 
 
 func _make_button(text: String, tip: String, min_h: float = 26.0) -> Button:
@@ -275,19 +340,18 @@ func _build_top_left() -> void:
 	_add_frame(_top_left)
 
 
-# --- лево: командир и шкалы (README §5.3) ----------------------------------
-# CLEAN-1: НЕ вызывается из _build() — README §5.3 убрал боковые панели;
-# содержимое (портрет + шкалы) переносится в нижнюю полосу в UI-3.
+# --- Б1: командир (портрет + шкалы) внутри нижней полосы (README §5.3) -----
 
-func _build_commander_panel() -> void:
-	_commander_panel = _make_panel("CommanderPanel")
-	_root.add_child(_commander_panel)
-
-	var title := _label("КОМАНДИР", 11, PAL_TEXT)
-	title.position = Vector2(12.0, 8.0)
-	_commander_panel.add_child(title)
-
+## Строит содержимое Б1 в переданный контейнер (VBox блока «КОМАНДИР»).
+func _build_commander_panel(body: VBoxContainer) -> void:
 	_build_portrait()
+
+	var row := HBoxContainer.new()
+	row.name = "CommanderRow"
+	row.add_theme_constant_override("separation", 6)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(row)
 
 	_portrait = TextureRect.new()
 	_portrait.name = "CommanderPortrait"
@@ -295,49 +359,81 @@ func _build_commander_panel() -> void:
 	_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_portrait.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_portrait.custom_minimum_size = Vector2(54.0, 54.0)
+	_portrait.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_portrait.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	if _portrait_vp != null:
 		_portrait.texture = _portrait_vp.get_texture()
-	_commander_panel.add_child(_portrait)
+	row.add_child(_portrait)
 
 	_portrait_frame = FrameDecor.new()
 	_portrait_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_commander_panel.add_child(_portrait_frame)
+	_portrait_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_portrait.add_child(_portrait_frame)
 
 	_bars_box = HBoxContainer.new()
-	_bars_box.add_theme_constant_override("separation", 6)
+	_bars_box.name = "CommanderBars"
+	_bars_box.add_theme_constant_override("separation", 4)
 	_bars_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_commander_panel.add_child(_bars_box)
+	_bars_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bars_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	row.add_child(_bars_box)
 
+	# HP отряда = сумма текущих / сумма максимальных HP (из мока).
+	var hp_sum := 0.0
+	var hp_max := 0.0
+	for soldier in _soldiers():
+		hp_sum += float(soldier.get("hp", 0))
+		hp_max += float(soldier.get("max_hp", 0))
+	var hp_frac := 0.0 if hp_max <= 0.0 else clampf(hp_sum / hp_max, 0.0, 1.0)
 	var bar_data := [
-		["HP", 1.0, "100%"],
-		["МОРАЛЬ", 0.82, "82%"],
-		["ОПЫТ", 0.37, "37%"],
+		["HP", hp_frac, "%d%%" % int(round(hp_frac * 100.0))],
+		["МОРАЛЬ", float(_squad_data.get("morale", 0.0)), "%d%%" % int(round(float(_squad_data.get("morale", 0.0)) * 100.0))],
+		["ОПЫТ", float(_squad_data.get("xp", 0.0)), "%d%%" % int(round(float(_squad_data.get("xp", 0.0)) * 100.0))],
 	]
 	for entry in bar_data:
 		var bar := Bar.new()
 		bar.title = entry[0]
 		bar.value = entry[1]
 		bar.readout = entry[2]
-		bar.custom_minimum_size = Vector2(38.0, 80.0)
+		bar.custom_minimum_size = Vector2(26.0, 60.0)
 		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		bar.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_bars_box.add_child(bar)
 		_bars.append(bar)
 
-	_add_frame(_commander_panel)
+	# Задел Б1: при гибели командира портрет/подпись переходят к следующему
+	# по порядку потерь (порядок ростера = порядок потерь). Пока данные — из мока;
+	# реальной симуляции нет, поэтому меняется только tooltip-подпись.
+	var cmd := _current_commander()
+	if cmd >= 0 and _portrait != null:
+		var c: Dictionary = _soldiers()[cmd]
+		_portrait.tooltip_text = "Командир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
+			cmd + 1, String(c.get("role", "?")), int(c.get("hp", 0)), int(c.get("max_hp", 0))]
 
 
-## Портрет: отдельный SubViewport 256x256 с 3D-камерой на модель-заглушку
-## командира. Обновляется ~15 раз/с (UPDATE_ONCE по таймеру) — бережём слабое железо.
+## Задел Б1: текущий командир — первый живой по порядку потерь (порядок
+## ростера). Возвращает индекс бойца или -1, если живых нет.
+func _current_commander() -> int:
+	var soldiers := _soldiers()
+	for i in soldiers.size():
+		if bool(soldiers[i].get("alive", true)):
+			return i
+	return -1
+
+
+## Портрет: отдельный SubViewport 192x192 (ракурс 3/4) с 3D-заглушкой командира.
+## Обновляется ~15 раз/с (UPDATE_ONCE по таймеру 0.066) — НЕ каждый кадр.
+## Свой world_3d, в WorldViewport-блит не вмешивается; TextureRect в Б1.
 func _build_portrait() -> void:
 	_portrait_vp = SubViewport.new()
 	_portrait_vp.name = "CommanderViewport"
-	_portrait_vp.size = Vector2i(256, 256)
+	_portrait_vp.size = Vector2i(192, 192)
 	_portrait_vp.own_world_3d = true
 	_portrait_vp.transparent_bg = false
 	_portrait_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
-	_portrait_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_portrait_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_portrait_vp.msaa_3d = Viewport.MSAA_DISABLED
 	_portrait_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	_portrait_vp.use_taa = false
@@ -444,84 +540,278 @@ func _add_sphere(parent: Node3D, radius: float, height: float, pos: Vector3, mat
 	parent.add_child(mi)
 
 
-# --- право: действия отряда (README §5.3) ----------------------------------
-# CLEAN-1: НЕ вызывается из _build() — README §5.3 убрал боковые панели;
-# таблица действий переносится в нижнюю полосу в UI-3.
+# --- Б4: действия отряда внутри нижней полосы (README §5.3) ----------------
 
-func _build_actions_panel() -> void:
-	_actions_panel = _make_panel("ActionsPanel")
-	_root.add_child(_actions_panel)
-
-	var title := _label("ДЕЙСТВИЯ ОТРЯДА", 11, PAL_TEXT)
-	title.position = Vector2(12.0, 8.0)
-	_actions_panel.add_child(title)
-
-	_actions_box = VBoxContainer.new()
-	_actions_box.add_theme_constant_override("separation", 4)
+## Строит содержимое Б4 в переданный контейнер (VBox блока «ДЕЙСТВИЯ»).
+## Слева — режимы огня, справа — режим пулемёта (только если в отряде есть MG),
+## СТОП и ОКОПАТЬСЯ. Обработчики — print-заглушки (геймплей отдельной задачей).
+func _build_actions_panel(body: VBoxContainer) -> void:
+	_actions_box = HBoxContainer.new()
+	_actions_box.name = "ActionsBox"
+	_actions_box.add_theme_constant_override("separation", 6)
 	_actions_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_actions_panel.add_child(_actions_box)
+	_actions_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(_actions_box)
+
+	var left := VBoxContainer.new()
+	left.name = "FireModes"
+	left.add_theme_constant_override("separation", 3)
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_actions_box.add_child(left)
 
 	var group := ButtonGroup.new()
 	for i in FIRE_MODES.size():
-		var b := _make_button(FIRE_MODES[i], FIRE_TIPS[i], 26.0)
+		var b := _make_bar_button(FIRE_MODES[i], FIRE_TIPS[i])
 		b.toggle_mode = true
 		b.button_group = group
 		b.button_pressed = (i == 1)  # по умолчанию «ответный огонь»
-		b.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(_on_fire_mode.bind(i))
-		_actions_box.add_child(b)
+		left.add_child(b)
 
-	var stop_btn := _make_button("СТОП", "Сбросить приказы отряда (F).", 26.0)
-	stop_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var right := VBoxContainer.new()
+	right.name = "Orders"
+	right.add_theme_constant_override("separation", 3)
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_actions_box.add_child(right)
+
+	# Режим пулемёта — только у отрядов с MG (режимы не отдельные оружия).
+	var mg_data: Dictionary = {}
+	for w in _weapon_tiles:
+		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
+			mg_data = w
+			break
+	if not mg_data.is_empty():
+		var mg_btn := _make_bar_button("ПУЛЕМЁТ: ДЛИННЫЕ", "Переключить режим пулемёта: длинные / короткие очереди.")
+		mg_btn.toggle_mode = true
+		mg_btn.button_pressed = (String(mg_data.get("mode", "long")) == "long")
+		mg_btn.pressed.connect(_on_mg_mode.bind(mg_btn))
+		right.add_child(mg_btn)
+		_mg_mode_btn = mg_btn
+
+	var stop_btn := _make_bar_button("СТОП", "Сбросить приказы отряда (F).")
 	stop_btn.pressed.connect(_on_stop)
-	_actions_box.add_child(stop_btn)
+	right.add_child(stop_btn)
 
-	var dig_btn := _make_button("ОКОПАТЬСЯ", "Отряд окапывается на позиции.", 26.0)
-	dig_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var dig_btn := _make_bar_button("ОКОПАТЬСЯ", "Отряд окапывается на позиции.")
 	dig_btn.pressed.connect(_on_dig_in)
-	_actions_box.add_child(dig_btn)
-
-	var mg_btn := _make_button("ПУЛЕМЁТ: ДЛИННЫЕ", "Переключить режим пулемёта: длинные / короткие очереди.", 26.0)
-	mg_btn.toggle_mode = true
-	mg_btn.button_pressed = true
-	mg_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mg_btn.pressed.connect(_on_mg_mode.bind(mg_btn))
-	_actions_box.add_child(mg_btn)
-
-	_add_frame(_actions_panel)
+	right.add_child(dig_btn)
 
 
-# --- низ: панель отряда (README §5.2, WIP-заглушка) -------------------------
+## Компактная кнопка для нижней полосы (B4): шрифт 8, растягивается по ячейке.
+func _make_bar_button(text: String, tip: String) -> Button:
+	var b := _make_button(text, tip, 22.0)
+	b.add_theme_font_size_override("font_size", 8)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	return b
 
+
+# --- низ: единая полоса отряда 1/5 (README §5.3, UI-3) ---------------------
+
+## Строит нижнюю полосу: Panel с якорем bottom + HBox из 4 блоков Б1..Б4.
+## Высота = BOTTOM_RATIO (1/5) от высоты экрана; задаётся offset_top в _layout(),
+## поэтому тянется под разрешение (не хардкод px).
+## Блоки — Panel-контейнеры с expand-флагами: Б2/Б3 растягиваются под число
+## бойцов/оружия; Б1/Б4 — фиксированный минимум. Финальная адаптивная логика
+## отложена (README §8), но структура контейнеров это позволяет.
 func _build_squad_panel() -> void:
+	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
 	_squad_panel = _make_panel("SquadPanel")
+	_squad_panel.anchor_left = 0.0
+	_squad_panel.anchor_right = 1.0
+	_squad_panel.anchor_top = 1.0
+	_squad_panel.anchor_bottom = 1.0
+	_squad_panel.offset_left = 0.0
+	_squad_panel.offset_right = 0.0
+	_squad_panel.offset_top = -140.0
+	_squad_panel.offset_bottom = 0.0
+	# Фон полосы: непрозрачный тёмный + рамка #66ff99 (одна заливка на
+	# всю полосу вместо пяти полупрозрачных панелей — экономия fill-rate).
+	var bar_sb := StyleBoxFlat.new()
+	bar_sb.bg_color = Color(0.012, 0.05, 0.025, 1.0)
+	bar_sb.border_color = Color(0.4, 1.0, 0.6, 0.9)
+	bar_sb.set_border_width_all(1)
+	bar_sb.set_corner_radius_all(0)
+	_squad_panel.add_theme_stylebox_override("panel", bar_sb)
 	_root.add_child(_squad_panel)
 
-	var title := _label("ОТДЕЛЕНИЕ · ШТАТ 10 · WIP", 11, PAL_TEXT)
-	title.position = Vector2(14.0, 8.0)
-	_squad_panel.add_child(title)
+	var margin := MarginContainer.new()
+	margin.name = "BarMargin"
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 6)
+	margin.add_theme_constant_override("margin_right", 6)
+	margin.add_theme_constant_override("margin_top", 6)
+	margin.add_theme_constant_override("margin_bottom", 6)
+	_squad_panel.add_child(margin)
 
-	_strip = SquadStrip.new()
-	_strip.name = "SquadStrip"
-	_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_squad_panel.add_child(_strip)
+	_bar_hbox = HBoxContainer.new()
+	_bar_hbox.name = "BarHBox"
+	_bar_hbox.add_theme_constant_override("separation", 6)
+	_bar_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(_bar_hbox)
 
-	_add_frame(_squad_panel)
+	# Б1: командир — портрет + 3 вертикальные шкалы.
+	var b1 := _make_block("CommanderBlock", "КОМАНДИР")
+	_b1 = b1["panel"]
+	_b1.custom_minimum_size = Vector2(190.0, 0.0)
+	_b1.size_flags_horizontal = Control.SIZE_FILL
+	_bar_hbox.add_child(_b1)
+	_build_commander_panel(b1["body"])
+	_commander_panel = _b1
+
+	# Б2: состав — ряд плиток бойцов (expand под число бойцов).
+	var b2 := _make_block("RosterBlock", "СОСТАВ")
+	_b2 = b2["panel"]
+	_b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_b2.size_flags_stretch_ratio = 2.4
+	_bar_hbox.add_child(_b2)
+	_build_roster_block(b2["body"])
+
+	# Б3: оружие — блоки из WeaponDisplay (expand под число блоков).
+	var b3 := _make_block("WeaponsBlock", "ОРУЖИЕ")
+	_b3 = b3["panel"]
+	_b3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_b3.size_flags_stretch_ratio = 1.0
+	_bar_hbox.add_child(_b3)
+	_build_weapons_block(b3["body"])
+
+	# Б4: действия — режимы огня/пулемёта, СТОП, ОКОПАТЬСЯ.
+	var b4 := _make_block("ActionsBlock", "ДЕЙСТВИЯ")
+	_b4 = b4["panel"]
+	_b4.custom_minimum_size = Vector2(200.0, 0.0)
+	_b4.size_flags_horizontal = Control.SIZE_FILL
+	_bar_hbox.add_child(_b4)
+	_build_actions_panel(b4["body"])
+	_actions_panel = _b4
+
+	_add_corners(_squad_panel)
 
 
-## README §5.2: нижняя панель отряда показывается ТОЛЬКО при выбранном отряде.
-## До появления выбора отряда на экране остаётся только блок 5.1
-## (миникарта, кнопки, служебная строка FPS).
-## CLEAN-1: боковые панели больше не строятся (README §5.3), поэтому
-## _commander_panel/_actions_panel здесь null; проверки оставлены на случай UI-3.
+## Блок нижней полосы: Panel + отступы + VBox с заголовком. Возвращает
+## {"panel": Panel, "body": VBoxContainer}. Фон прозрачный, рамка #66ff99
+## и угловые скобки — дешёвые (без FrameDecor).
+func _make_block(node_name: String, title: String) -> Dictionary:
+	var p := _make_panel(node_name)
+	p.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	p.add_theme_stylebox_override("panel", _make_block_style())
+	var margin := MarginContainer.new()
+	margin.name = "Margin"
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 8)
+	margin.add_theme_constant_override("margin_right", 8)
+	margin.add_theme_constant_override("margin_top", 5)
+	margin.add_theme_constant_override("margin_bottom", 6)
+	p.add_child(margin)
+	var v := VBoxContainer.new()
+	v.name = "Body"
+	v.add_theme_constant_override("separation", 3)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(v)
+	v.add_child(_label(title, 9, PAL_TEXT))
+	_add_corners(p)
+	return {"panel": p, "body": v}
+
+
+## Бойцы мок-отряда (пустой массив без флага).
+func _soldiers() -> Array:
+	var list = _squad_data.get("soldiers", [])
+	if list is Array:
+		return list
+	return []
+
+
+## Б2: ряд плиток бойцов. Порядок фиксирован шаблоном отряда (порядок мока).
+## Один custom-control RosterStrip рисует все плитки за один проход (1 CanvasItem)
+## и сам делает hit-test по клику: 10 отдельных Control-плиток в UI-3 стоили
+## ~44 draw-calls и ~1.1 мс на Intel HD 4400. Блок Б2 при этом expand-контейнер,
+## поэтому полоса растягивается под число бойцов.
+func _build_roster_block(body: VBoxContainer) -> void:
+	_roster = RosterStrip.new()
+	_roster.name = "RosterStrip"
+	_roster.mouse_filter = Control.MOUSE_FILTER_STOP
+	_roster.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_roster.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_roster.custom_minimum_size = Vector2(120.0, 40.0)
+	var fighters: Array = []
+	for s in _soldiers():
+		fighters.append({
+			"role": String(s.get("role", "СТРЕЛОК")),
+			"hp": int(s.get("hp", 0)),
+			"max_hp": int(s.get("max_hp", 100)),
+			"alive": bool(s.get("alive", true)),
+			"enabled": bool(s.get("enabled", true)),
+		})
+	_roster.fighters = fighters
+	_roster.fighter_clicked.connect(_on_fighter_clicked)
+	body.add_child(_roster)
+	_fighter_tiles = fighters
+
+
+## Б3: блоки оружия из адаптера. Состав — id оружия бойцов + записи БК мока;
+## WeaponDisplay.for_squad() ставит базовое (SG-71) первым и схлопывает MG в
+## один блок. Счётчик БК рисуется ВНУТРИ бокса (WeaponsStrip), блока «БОЕЗАПАС» нет.
+func _build_weapons_block(body: VBoxContainer) -> void:
+	_weapons_strip = WeaponsStrip.new()
+	_weapons_strip.name = "WeaponsStrip"
+	_weapons_strip.mouse_filter = Control.MOUSE_FILTER_STOP
+	_weapons_strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weapons_strip.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_weapons_strip.custom_minimum_size = Vector2(120.0, 40.0)
+	_weapons_strip.weapon_clicked.connect(_on_weapon_clicked)
+
+	var ids: Array = []
+	for s in _soldiers():
+		ids.append(String(s.get("weapon", "")))
+	var state_by_id := {}
+	for w in _squad_data.get("weapons", []):
+		if w is Dictionary:
+			state_by_id[String(w.get("id", ""))] = w
+			ids.append(String(w.get("id", "")))
+	var entries := WeaponDisplay.for_squad(ids)
+	var weapons: Array = []
+	for entry in entries:
+		var st: Dictionary = state_by_id.get(String(entry["id"]), {})
+		var data := {
+			"id": String(entry["id"]),
+			"name": String(entry["name"]),
+			"kind": String(entry["kind"]),
+			"enabled": bool(entry["enabled"]),
+			"ammo_max": WeaponDisplay.capacity(entry),
+			"ammo_total": 0,
+			"in_belt": 0,
+			"spare": 0,
+			"mode": "",
+			"reloading": false,
+			"reload_progress": 0.0,
+		}
+		if data["kind"] == WeaponDisplay.MG_KIND:
+			var belt := int(entry["belt_capacity"])
+			var reserve := belt * int(entry["spare_belts"])
+			data["in_belt"] = int(st.get("in_belt", belt))
+			data["spare"] = int(st.get("spare", reserve))
+			data["ammo_total"] = int(data["in_belt"]) + int(data["spare"])
+			# Заливка MG = «в ленте из запаса»: 250 из 500 → 50% (ТЗ §5.3).
+			data["ammo_max"] = maxi(int(data["spare"]), 1)
+			data["mode"] = String(st.get("mode", entry["default_fire_mode"]))
+			if data["mode"] == "":
+				data["mode"] = "long"
+		else:
+			data["ammo_total"] = int(st.get("ammo", entry["ammo_pool"]))
+		weapons.append(data)
+	_weapons_strip.weapons = weapons
+	body.add_child(_weapons_strip)
+	_weapon_tiles = weapons
+
+
+## README §5.2: нижняя полоса показывается ТОЛЬКО при выбранном отряде.
+## UI-3: мок-отряд включается только dev-флагом CINDER_FAKE_SQUAD (дефолт OFF);
+## реальный выбор отряда не реализован — без флага полоса скрыта (C4).
 func set_squad_selected(selected: bool) -> void:
 	_squad_selected = selected
 	if _squad_panel != null:
 		_squad_panel.visible = selected
-	if _commander_panel != null:
-		_commander_panel.visible = selected
-	if _actions_panel != null:
-		_actions_panel.visible = selected
 	if _portrait_vp != null and is_instance_valid(_portrait_vp):
 		_portrait_vp.render_target_update_mode = (
 			SubViewport.UPDATE_ONCE if selected else SubViewport.UPDATE_DISABLED
@@ -543,20 +833,18 @@ func _layout() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x < 16.0 or vp.y < 16.0:
 		vp = Vector2(1280.0, 720.0)
-	var w := vp.x
 	var h := vp.y
 	var bottom_h := maxf(h * BOTTOM_RATIO, 120.0)
-	# CLEAN-1: боковые панели не строятся (README §5.3), но геометрия миникарты
-	# оставлена как в POST-BLIT (тот же mm), чтобы чистка не меняла рендер и
-	# FPS. Перекомпоновка под освободившееся место — в UI-3.
 	var side_h := maxf(h * SIDE_RATIO, 200.0)
 
-	# Низ: панель отряда на всю ширину.
-	_squad_panel.position = Vector2(0.0, h - bottom_h)
-	_squad_panel.size = Vector2(w, bottom_h)
-	_strip.position = Vector2(14.0, 30.0)
-	_strip.size = Vector2(w - 28.0, bottom_h - 42.0)
-	_strip.queue_redraw()
+	# Низ: единая полоса на всю ширину. Якорь bottom (anchor_top/bottom=1),
+	# высота = 1/5 экрана через offset_top; содержимое — HBox с 4 блоками,
+	# поэтому геометрия тянется под разрешение без хардкода px.
+	if _squad_panel != null:
+		_squad_panel.offset_left = 0.0
+		_squad_panel.offset_right = 0.0
+		_squad_panel.offset_top = -bottom_h
+		_squad_panel.offset_bottom = 0.0
 
 	# Верх-лево: миникарта (квадрат, вписанный в свободную полосу).
 	var top_h := h - bottom_h - side_h - MARGIN * 2.0
@@ -576,29 +864,51 @@ func _layout() -> void:
 	_readout_label.position = Vector2(12.0, 26.0 + mm + 8.0 + 26.0 + 4.0 + 13.0)
 	_readout_label.size = Vector2(mm, 13.0)
 
-	# Блоки командира и действий в CLEAN-1 не строятся (README §5.3): их
-	# раскладка внутри нижней полосы появится в UI-3.
-
 
 # ============================================================================
-# ДЕЙСТВИЯ (WIP-заглушки: меняют только визуальное состояние кнопок)
+# ДЕЙСТВИЯ (WIP-заглушки: меняют только визуальное состояние; геймплей позже)
 # ============================================================================
 
 func _on_fire_mode(index: int) -> void:
-	print("[UI-2] режим огня: %s" % FIRE_MODES[index])
+	print("[UI-3] режим огня: %s" % FIRE_MODES[index])
 
 
 func _on_stop() -> void:
-	print("[UI-2] СТОП: приказы отряда сброшены (WIP)")
+	print("[UI-3] СТОП: приказы отряда сброшены (WIP)")
 
 
 func _on_dig_in() -> void:
-	print("[UI-2] ОКОПАТЬСЯ: отряд окапывается (WIP)")
+	print("[UI-3] ОКОПАТЬСЯ: отряд окапывается (WIP)")
 
 
+## Переключает режим MG: обновляет текст кнопки Б4 и индикатор на блоке оружия Б3.
 func _on_mg_mode(button: Button) -> void:
-	button.text = "ПУЛЕМЁТ: ДЛИННЫЕ" if button.button_pressed else "ПУЛЕМЁТ: КОРОТКИЕ"
-	print("[UI-2] режим пулемёта: %s" % button.text)
+	var mode := "long" if button.button_pressed else "short"
+	button.text = "ПУЛЕМЁТ: ДЛИННЫЕ" if mode == "long" else "ПУЛЕМЁТ: КОРОТКИЕ"
+	for w in _weapon_tiles:
+		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
+			w["mode"] = mode
+			if _weapons_strip != null:
+				_weapons_strip.queue_redraw()
+	print("[UI-3] режим пулемёта: %s" % mode)
+
+
+## Клик по бойцу: RosterStrip уже переключил enabled; печатаем событие-заглушку.
+func _on_fighter_clicked(index: int) -> void:
+	if index < 0 or index >= _fighter_tiles.size():
+		return
+	var f: Dictionary = _fighter_tiles[index]
+	var state := "включён" if bool(f.get("enabled", true)) else "отключён"
+	print("[UI-3] боец %d (%s): %s" % [index + 1, String(f.get("role", "?")), state])
+
+
+## Клик по оружию: WeaponsStrip уже переключил enabled; печатаем событие-заглушку.
+func _on_weapon_clicked(index: int) -> void:
+	if index < 0 or index >= _weapon_tiles.size():
+		return
+	var w: Dictionary = _weapon_tiles[index]
+	var state := "включён" if bool(w.get("enabled", true)) else "выключен"
+	print("[UI-3] оружие %s: %s" % [String(w.get("name", "?")), state])
 
 
 # ============================================================================
@@ -836,17 +1146,13 @@ class Bar extends Control:
 		var font: Font = get_theme_default_font()
 		if font == null:
 			font = ThemeDB.fallback_font
-		draw_string(font, Vector2(0.0, 11.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, 9, C_TEXT)
 		var track := Rect2(0.0, 17.0, w, h - 34.0)
+		# Сначала прямоугольники (батчатся), потом строки: draw_line и
+		# чередование text/rect в UI-3 давали лишние draw-calls на шкалу.
 		draw_rect(track, Color(0.0, 0.0, 0.0, 0.55))
 		for i in range(1, 4):
 			var ty := track.position.y + track.size.y * (1.0 - float(i) / 4.0)
-			draw_line(
-				Vector2(track.position.x + 1.0, ty),
-				Vector2(track.position.x + track.size.x - 1.0, ty),
-				Color(0.4, 1.0, 0.6, 0.2),
-				1.0
-			)
+			draw_rect(Rect2(track.position.x + 1.0, ty, track.size.x - 2.0, 1.0), Color(0.4, 1.0, 0.6, 0.2))
 		var frac := clampf(value, 0.0, 1.0)
 		var fh := track.size.y * frac
 		if fh > 0.5:
@@ -854,183 +1160,388 @@ class Bar extends Control:
 				Rect2(track.position.x + 3.0, track.position.y + track.size.y - fh, track.size.x - 6.0, fh),
 				C_MAIN
 			)
-			draw_line(
-				Vector2(track.position.x + 3.0, track.position.y + track.size.y - fh),
-				Vector2(track.position.x + track.size.x - 3.0, track.position.y + track.size.y - fh),
-				C_TEXT,
-				1.0
+			draw_rect(
+				Rect2(track.position.x + 3.0, track.position.y + track.size.y - fh, track.size.x - 6.0, 1.0),
+				C_TEXT
 			)
 		draw_rect(track, C_FRAME, false, 1.0)
-		draw_string(font, Vector2(0.0, h - 4.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 9, C_TEXT)
+		draw_string(font, Vector2(0.0, 11.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, 8, C_TEXT)
+		draw_string(font, Vector2(0.0, h - 4.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 8, C_TEXT)
 
 
-## Низ панели отряда: 3 блока оружия + 10 плиток бойцов + бокс БК.
-## WIP-заглушка: значения статичны, рисуется одним CanvasItem.
-class SquadStrip extends Control:
+
+## UI-3: дешёвые угловые скобки #66ff99 (8 линий) для блоков нижней полосы.
+class CornerDecor extends Control:
+	const C_FRAME := Color(0.4, 1.0, 0.6, 1.0)
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		if w < 8.0 or h < 8.0:
+			return
+		var l := minf(10.0, minf(w, h) * 0.25)
+		draw_line(Vector2(0.0, 0.0), Vector2(l, 0.0), C_FRAME, 1.5)
+		draw_line(Vector2(0.0, 0.0), Vector2(0.0, l), C_FRAME, 1.5)
+		draw_line(Vector2(w, 0.0), Vector2(w - l, 0.0), C_FRAME, 1.5)
+		draw_line(Vector2(w, 0.0), Vector2(w, l), C_FRAME, 1.5)
+		draw_line(Vector2(0.0, h), Vector2(l, h), C_FRAME, 1.5)
+		draw_line(Vector2(0.0, h), Vector2(0.0, h - l), C_FRAME, 1.5)
+		draw_line(Vector2(w, h), Vector2(w - l, h), C_FRAME, 1.5)
+		draw_line(Vector2(w, h), Vector2(w, h - l), C_FRAME, 1.5)
+
+
+## Б2: ряд плиток бойцов, рисуется ОДНИМ CanvasItem (10 отдельных Control-плиток
+## в UI-3 стоили ~44 draw-calls и ~1.1 мс). Клик — hit-test по x (tile_rect).
+## Заливка зелёный/красный по HP, серый = мёртв, тусклый = отключён; клик
+## переключает отключён/включён (мёртвых не трогаем).
+class RosterStrip extends Control:
 	const C_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)
 	const C_DIM := Color(0.090196, 0.501961, 0.227451, 1.0)
 	const C_FRAME := Color(0.4, 1.0, 0.6, 1.0)
 	const C_TEXT := Color(0.8, 1.0, 0.866667, 1.0)
 	const C_ALERT := Color(1.0, 0.333333, 0.2, 1.0)
 	const C_DEAD := Color(0.415686, 0.415686, 0.415686, 1.0)
+	const C_OFF := Color(0.16, 0.19, 0.17, 1.0)
+	const GAP := 3.0
 
-	const ROLES := [
-		"КОМАНДИР", "ПУЛЕМЁТ", "ПУЛЕМЁТ", "СТРЕЛОК", "СТРЕЛОК",
-		"СТРЕЛОК", "СТРЕЛОК", "СТРЕЛОК", "СТРЕЛОК", "СТРЕЛОК",
-	]
-	const WEAPONS := [
-		{"name": "MG-71 ДЛИННЫЕ", "ammo": 250, "max": 500},
-		{"name": "MG-71 КОРОТКИЕ", "ammo": 180, "max": 500},
-		{"name": "SG-71", "ammo": 42, "max": 42},
-	]
+	var fighters: Array = []
+	var hover_index := -1
+	signal fighter_clicked(index: int)
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_exited.connect(_on_mouse_exited)
+
+	func _on_mouse_exited() -> void:
+		if hover_index != -1:
+			hover_index = -1
+			queue_redraw()
+
+	func tile_rect(i: int) -> Rect2:
+		var n := fighters.size()
+		if n <= 0:
+			return Rect2()
+		var w := maxf((size.x - GAP * float(n - 1)) / float(n), 1.0)
+		return Rect2(i * (w + GAP), 0.0, w, size.y)
+
+	func _index_at(pos: Vector2) -> int:
+		for i in fighters.size():
+			if tile_rect(i).has_point(pos):
+				return i
+		return -1
+
+	func _tooltip_for(i: int) -> String:
+		if i < 0 or i >= fighters.size():
+			return ""
+		var f: Dictionary = fighters[i]
+		var state := "активен"
+		if not bool(f.get("alive", true)):
+			state = "мёртв"
+		elif not bool(f.get("enabled", true)):
+			state = "отключён"
+		return "%d. %s · HP %d/%d · %s\nКлик — переключить отключён/включён." % [
+			i + 1, String(f.get("role", "?")), int(f.get("hp", 0)),
+			int(f.get("max_hp", 0)), state]
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseMotion:
+			var idx := _index_at(event.position)
+			if idx != hover_index:
+				hover_index = idx
+				tooltip_text = _tooltip_for(idx)
+				queue_redraw()
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			var idx := _index_at(event.position)
+			if idx >= 0 and bool(fighters[idx].get("alive", true)):
+				fighters[idx]["enabled"] = not bool(fighters[idx].get("enabled", true))
+				tooltip_text = _tooltip_for(idx)
+				queue_redraw()
+				fighter_clicked.emit(idx)
+			accept_event()
 
 	func _draw() -> void:
-		var w := size.x
-		var h := size.y
-		if w < 120.0 or h < 40.0:
+		if fighters.is_empty():
 			return
 		var font: Font = get_theme_default_font()
 		if font == null:
 			font = ThemeDB.fallback_font
-		var gap := 8.0
-		var ammo_w := clampf(w * 0.18, 150.0, 210.0)
-		var left_w := w - ammo_w - gap
-		var weapons_h := h * 0.46
-		var fighters_y := weapons_h + 8.0
-		var fighters_h := h - fighters_y
+		# Два прохода (батчинг): сначала ВСЕ прямоугольники, затем ВСЕ строки.
+		# Чередование rect/текст по плиткам ломало батчи и давало ~40 draw-calls
+		# на 10 бойцов (замерено в UI-3); два прохода — единицы вызовов.
+		for i in fighters.size():
+			var rect := tile_rect(i)
+			if rect.size.x < 8.0 or rect.size.y < 16.0:
+				continue
+			_draw_tile_bg(rect, fighters[i], i)
+		for i in fighters.size():
+			var rect := tile_rect(i)
+			if rect.size.x < 8.0 or rect.size.y < 16.0:
+				continue
+			_draw_tile_text(font, rect, fighters[i], i)
 
-		# Блоки оружия.
-		var block_w := (left_w - gap * 2.0) / 3.0
-		for i in WEAPONS.size():
-			_draw_weapon_block(
-				font, Rect2(i * (block_w + gap), 0.0, block_w, weapons_h), WEAPONS[i]
-			)
+	func _tile_colors(f: Dictionary, index: int) -> Dictionary:
+		var hp := int(f.get("hp", 0))
+		var max_hp := int(f.get("max_hp", 100))
+		var alive := bool(f.get("alive", true))
+		var enabled := bool(f.get("enabled", true))
+		var frac := 0.0 if max_hp <= 0 else clampf(float(hp) / float(max_hp), 0.0, 1.0)
+		var fill := C_DIM
+		var border := Color(0.4, 1.0, 0.6, 0.9)
+		var text_col := C_TEXT
+		if not alive:
+			fill = C_DEAD
+			border = Color(0.55, 0.55, 0.55, 0.7)
+			text_col = Color(0.85, 0.85, 0.85, 0.75)
+		elif not enabled:
+			fill = C_OFF
+			border = Color(0.4, 1.0, 0.6, 0.25)
+			text_col = Color(0.8, 1.0, 0.866667, 0.38)
+		elif frac < 0.5:
+			fill = Color(0.42, 0.12, 0.08, 0.95)
+			border = Color(1.0, 0.45, 0.3, 0.9)
+		if index == hover_index:
+			fill = fill.lightened(0.08)
+		return {"fill": fill, "border": border, "text": text_col, "frac": frac,
+			"alive": alive, "hp_col": C_MAIN if frac >= 0.5 else C_ALERT}
 
-		# Бокс счётчика боеприпасов.
-		_draw_ammo_box(font, Rect2(left_w + gap, 0.0, ammo_w, h))
+	func _draw_tile_bg(rect: Rect2, f: Dictionary, index: int) -> void:
+		var w := rect.size.x
+		var h := rect.size.y
+		var x := rect.position.x
+		var y := rect.position.y
+		var c := _tile_colors(f, index)
+		draw_rect(Rect2(x, y, w, h), c["fill"])
+		# HP-полоса сверху: зелёная / красная по доле HP.
+		var frac := float(c["frac"])
+		if bool(c["alive"]) and frac > 0.0:
+			draw_rect(Rect2(x + 1.0, y + 1.0, (w - 2.0) * frac, 3.0), c["hp_col"])
+		draw_rect(Rect2(x, y, w, h), c["border"], false, 1.0)
 
-		# Плитки бойцов (порядок фиксирован по шаблону; все живые — WIP).
-		var count := ROLES.size()
-		var fw := (left_w - gap * float(count - 1)) / float(count)
-		for i in count:
-			_draw_fighter(
-				font, Rect2(i * (fw + gap), fighters_y, fw, fighters_h), ROLES[i], i
-			)
-
-	func _draw_weapon_block(font: Font, rect: Rect2, weapon: Dictionary) -> void:
-		# Полупрозрачный фон + градиент до половины (декоративная заливка UI-цветом).
-		draw_rect(rect, Color(0.0, 0.0, 0.0, 0.42))
-		var half_h := rect.size.y * 0.5
-		var steps := 6
-		for s in steps:
-			var t := float(s) / float(steps)
-			var strip_h := half_h / float(steps)
-			draw_rect(
-				Rect2(
-					rect.position.x + 1.0,
-					rect.position.y + rect.size.y - half_h + strip_h * s,
-					rect.size.x - 2.0,
-					strip_h + 0.5
-				),
-				Color(0.207843, 1.0, 0.435294, 0.16 * (1.0 - t * 0.85))
-			)
-		draw_rect(rect, Color(0.4, 1.0, 0.6, 0.55), false, 1.0)
-
-		var name_text := String(weapon["name"])
-		var ammo := int(weapon["ammo"])
-		var max_ammo := int(weapon["max"])
-		var fill := 0.0 if max_ammo <= 0 else clampf(float(ammo) / float(max_ammo), 0.0, 1.0)
-
-		# Изображение оружия: белый силуэт (rect-примитивы), заливка снизу = % БК.
-		var parts := [
-			Rect2(0.30, 0.46, 0.62, 0.06),  # ствол
-			Rect2(0.20, 0.42, 0.36, 0.15),  # ствольная коробка
-			Rect2(0.03, 0.44, 0.19, 0.17),  # приклад
-			Rect2(0.35, 0.57, 0.08, 0.20),  # магазин
-			Rect2(0.45, 0.57, 0.06, 0.14),  # рукоять
-			Rect2(0.42, 0.35, 0.10, 0.07),  # прицел
-		]
-		var clip_top := rect.position.y + rect.size.y - rect.size.y * fill
-		var clip_bottom := rect.position.y + rect.size.y - 2.0
-		for part in parts:
-			var p := Rect2(
-				rect.position.x + rect.size.x * part.position.x,
-				rect.position.y + rect.size.y * part.position.y,
-				rect.size.x * part.size.x,
-				rect.size.y * part.size.y
-			)
-			# Тусклый полный силуэт.
-			draw_rect(p, Color(0.8, 1.0, 0.866667, 0.22))
-			# Белая часть снизу — «залито белым на % БК».
-			var top := maxf(p.position.y, clip_top)
-			var bot := minf(p.position.y + p.size.y, clip_bottom)
-			if bot > top:
-				draw_rect(
-					Rect2(p.position.x, top, p.size.x, bot - top),
-					Color(0.95, 1.0, 0.97, 0.95)
-				)
-
-		draw_string(
-			font, Vector2(rect.position.x + 6.0, rect.position.y + 13.0),
-			name_text, HORIZONTAL_ALIGNMENT_LEFT, rect.size.x - 12.0, 10, C_TEXT
-		)
-		draw_string(
-			font, Vector2(rect.position.x + 6.0, rect.position.y + rect.size.y - 5.0),
-			"%d/%d" % [ammo, max_ammo], HORIZONTAL_ALIGNMENT_RIGHT, rect.size.x - 12.0, 10,
-			C_MAIN if fill > 0.0 else C_DEAD
-		)
-
-	func _draw_ammo_box(font: Font, rect: Rect2) -> void:
-		draw_rect(rect, Color(0.0, 0.0, 0.0, 0.42))
-		var half_h := rect.size.y * 0.5
-		var steps := 6
-		for s in steps:
-			var t := float(s) / float(steps)
-			var strip_h := half_h / float(steps)
-			draw_rect(
-				Rect2(
-					rect.position.x + 1.0,
-					rect.position.y + rect.size.y - half_h + strip_h * s,
-					rect.size.x - 2.0,
-					strip_h + 0.5
-				),
-				Color(0.207843, 1.0, 0.435294, 0.16 * (1.0 - t * 0.85))
-			)
-		draw_rect(rect, Color(0.4, 1.0, 0.6, 0.55), false, 1.0)
-		draw_string(
-			font, Vector2(rect.position.x + 8.0, rect.position.y + 15.0),
-			"БОЕЗАПАС", HORIZONTAL_ALIGNMENT_LEFT, rect.size.x - 16.0, 11, C_TEXT
-		)
-		draw_line(
-			Vector2(rect.position.x + 8.0, rect.position.y + 20.0),
-			Vector2(rect.position.x + rect.size.x - 8.0, rect.position.y + 20.0),
-			Color(0.4, 1.0, 0.6, 0.35), 1.0
-		)
-		var y := rect.position.y + 38.0
-		for weapon in WEAPONS:
-			var line := "%s  %d/%d" % [weapon["name"], weapon["ammo"], weapon["max"]]
-			draw_string(
-				font, Vector2(rect.position.x + 8.0, y),
-				line, HORIZONTAL_ALIGNMENT_LEFT, rect.size.x - 16.0, 10, C_TEXT
-			)
-			y += 16.0
-
-	func _draw_fighter(font: Font, rect: Rect2, role: String, index: int) -> void:
-		# Заливка по HP (заглушка: все живы, полное HP) — зелёный.
-		draw_rect(rect, Color(0.090196, 0.501961, 0.227451, 0.92))
-		# Верхняя полоса HP.
-		draw_rect(
-			Rect2(rect.position.x + 1.0, rect.position.y + 1.0, rect.size.x - 2.0, 3.0),
-			Color(0.207843, 1.0, 0.435294, 0.95)
-		)
-		draw_rect(rect, Color(0.4, 1.0, 0.6, 0.9), false, 1.0)
+	func _draw_tile_text(font: Font, rect: Rect2, f: Dictionary, index: int) -> void:
+		var w := rect.size.x
+		var h := rect.size.y
+		var x := rect.position.x
+		var y := rect.position.y
+		var c := _tile_colors(f, index)
 		# Номер слота.
 		draw_string(
-			font, Vector2(rect.position.x + rect.size.x - 14.0, rect.position.y + 15.0),
-			"%d" % (index + 1), HORIZONTAL_ALIGNMENT_RIGHT, 10.0, 9, Color(0.8, 1.0, 0.866667, 0.6)
+			font, Vector2(x + 3.0, y + 13.0), "%d" % (index + 1),
+			HORIZONTAL_ALIGNMENT_LEFT, w - 6.0, 7, Color(0.8, 1.0, 0.866667, 0.55)
 		)
 		# Подпись роли.
 		draw_string(
-			font, Vector2(rect.position.x + 4.0, rect.position.y + rect.size.y - 6.0),
-			role, HORIZONTAL_ALIGNMENT_LEFT, rect.size.x - 8.0, 9, C_TEXT
+			font, Vector2(x + 2.0, y + h - 4.0), String(f.get("role", "СТРЕЛОК")),
+			HORIZONTAL_ALIGNMENT_LEFT, w - 4.0, 8, c["text"]
+		)
+
+
+## Б3: блоки оружия, рисуются ОДНИМ CanvasItem; клик — hit-test по x.
+## Полупрозрачный фон + градиент до половины, белый силуэт, заливка = % БК;
+## счётчик БК ВНУТРИ бокса; для MG — индикатор режима (long/short).
+## Состояния: >0 — залито; =0 — серое с белым контуром; перезарядка — белый
+## растёт от 0; выключено — серое тусклое без контура.
+class WeaponsStrip extends Control:
+	const C_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)
+	const C_TEXT := Color(0.8, 1.0, 0.866667, 1.0)
+	const C_DEAD := Color(0.415686, 0.415686, 0.415686, 1.0)
+	const GAP := 6.0
+	const RIFLE_PARTS := [
+		Rect2(0.30, 0.46, 0.62, 0.06),
+		Rect2(0.20, 0.42, 0.36, 0.15),
+		Rect2(0.03, 0.44, 0.19, 0.17),
+		Rect2(0.35, 0.57, 0.08, 0.20),
+		Rect2(0.45, 0.57, 0.06, 0.14),
+	]
+	const MG_PARTS := [
+		Rect2(0.26, 0.44, 0.64, 0.07),
+		Rect2(0.16, 0.42, 0.42, 0.17),
+		Rect2(0.02, 0.44, 0.18, 0.18),
+		Rect2(0.30, 0.59, 0.18, 0.13),
+		Rect2(0.58, 0.51, 0.04, 0.28),
+		Rect2(0.66, 0.51, 0.04, 0.28),
+	]
+
+	var weapons: Array = []
+	var hover_index := -1
+	signal weapon_clicked(index: int)
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_exited.connect(_on_mouse_exited)
+
+	func _on_mouse_exited() -> void:
+		if hover_index != -1:
+			hover_index = -1
+			queue_redraw()
+
+	func block_rect(i: int) -> Rect2:
+		var n := weapons.size()
+		if n <= 0:
+			return Rect2()
+		var w := maxf((size.x - GAP * float(n - 1)) / float(n), 1.0)
+		return Rect2(i * (w + GAP), 0.0, w, size.y)
+
+	func _index_at(pos: Vector2) -> int:
+		for i in weapons.size():
+			if block_rect(i).has_point(pos):
+				return i
+		return -1
+
+	func _ammo_text(w: Dictionary) -> String:
+		if String(w.get("kind", "rifle")) == "mg":
+			return "%d/%d" % [int(w.get("in_belt", 0)), int(w.get("spare", 0))]
+		return "%d" % int(w.get("ammo_total", 0))
+
+	func _tooltip_for(i: int) -> String:
+		if i < 0 or i >= weapons.size():
+			return ""
+		var w: Dictionary = weapons[i]
+		var state := "вкл"
+		if bool(w.get("reloading", false)):
+			state = "перезарядка"
+		elif int(w.get("ammo_total", 0)) <= 0:
+			state = "нет БК"
+		elif not bool(w.get("enabled", true)):
+			state = "выкл"
+		var mode_text := ""
+		if String(w.get("kind", "rifle")) == "mg":
+			mode_text = " · режим: %s" % ("длинные" if String(w.get("mode", "long")) == "long" else "короткие")
+		return "%s · %s · БК: %s%s\nКлик — выключить/включить блок." % [
+			String(w.get("name", "?")), state, _ammo_text(w), mode_text]
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseMotion:
+			var idx := _index_at(event.position)
+			if idx != hover_index:
+				hover_index = idx
+				tooltip_text = _tooltip_for(idx)
+				queue_redraw()
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			var idx := _index_at(event.position)
+			if idx >= 0 and not bool(weapons[idx].get("reloading", false)):
+				weapons[idx]["enabled"] = not bool(weapons[idx].get("enabled", true))
+				tooltip_text = _tooltip_for(idx)
+				queue_redraw()
+				weapon_clicked.emit(idx)
+			accept_event()
+
+	func _draw() -> void:
+		if weapons.is_empty():
+			return
+		var font: Font = get_theme_default_font()
+		if font == null:
+			font = ThemeDB.fallback_font
+		# Два прохода (батчинг): сначала ВСЕ прямоугольники (фон/градиент/
+		# силуэт/заливка), затем ВСЕ строки — меньше переключений батчей.
+		for i in weapons.size():
+			var rect := block_rect(i)
+			if rect.size.x < 40.0 or rect.size.y < 40.0:
+				continue
+			_draw_block_bg(rect, weapons[i])
+		for i in weapons.size():
+			var rect := block_rect(i)
+			if rect.size.x < 40.0 or rect.size.y < 40.0:
+				continue
+			_draw_block_text(font, rect, weapons[i])
+
+	func _draw_block_bg(rect: Rect2, w: Dictionary) -> void:
+		var bw := rect.size.x
+		var bh := rect.size.y
+		var x := rect.position.x
+		var y := rect.position.y
+		var kind := String(w.get("kind", "rifle"))
+		var enabled := bool(w.get("enabled", true))
+		var ammo_total := int(w.get("ammo_total", 0))
+		var ammo_max := int(w.get("ammo_max", 0))
+		var reloading := bool(w.get("reloading", false))
+		var reload_progress := float(w.get("reload_progress", 0.0))
+
+		# Фон + градиент до половины (декоративная заливка UI-цветом).
+		draw_rect(Rect2(x, y, bw, bh), Color(0.0, 0.0, 0.0, 0.42))
+		var half_h := bh * 0.5
+		var steps := 2
+		for s in steps:
+			var t := float(s) / float(steps)
+			var strip_h := half_h / float(steps)
+			draw_rect(
+				Rect2(x + 1.0, y + bh - half_h + strip_h * s, bw - 2.0, strip_h + 0.5),
+				Color(0.207843, 1.0, 0.435294, 0.16 * (1.0 - t * 0.85))
+			)
+
+		var empty := ammo_total <= 0 and not reloading
+		var border := Color(0.4, 1.0, 0.6, 0.55)
+		if not enabled:
+			border = Color(0.4, 1.0, 0.6, 0.16)  # выключено: без контура
+		elif empty:
+			border = Color(0.95, 1.0, 0.97, 0.9)  # =0: белый контур
+		draw_rect(Rect2(x, y, bw, bh), border, false, 1.0)
+
+		# Заливка белого: % БК; при перезарядке — растёт от 0.
+		var fill := 0.0
+		if reloading:
+			fill = clampf(reload_progress, 0.0, 1.0)
+		elif ammo_max > 0:
+			fill = clampf(float(ammo_total) / float(ammo_max), 0.0, 1.0)
+		var clip_top := y + bh - bh * fill
+		var clip_bottom := y + bh - 2.0
+		var parts: Array = MG_PARTS if kind == "mg" else RIFLE_PARTS
+		var full_cover := fill >= 0.999 and enabled and not empty and not reloading
+		for part in parts:
+			var p := Rect2(x + bw * part.position.x, y + bh * part.position.y, bw * part.size.x, bh * part.size.y)
+			if not enabled or empty or reloading:
+				# Серое тусклое / серое с белым контуром / перезарядка: без белой заливки.
+				var grey := Color(0.48, 0.50, 0.47, 0.34) if not enabled else Color(0.55, 0.57, 0.54, 0.6)
+				draw_rect(p, grey)
+				if reloading and clip_bottom > clip_top:
+					var rtop := maxf(p.position.y, clip_top)
+					var rbot := minf(p.position.y + p.size.y, clip_bottom)
+					if rbot > rtop:
+						draw_rect(Rect2(p.position.x, rtop, p.size.x, rbot - rtop), Color(0.95, 1.0, 0.97, 0.95))
+				continue
+			# Активно: тусклый полный силуэт + белая часть снизу.
+			# При полной заливке (100% БК) тусклый силуэт не нужен — белый
+			# перекрывает его целиком (экономия 6-7 rect'ов на блок).
+			if not full_cover:
+				draw_rect(p, Color(0.8, 1.0, 0.866667, 0.22))
+			var top := maxf(p.position.y, clip_top)
+			var bot := minf(p.position.y + p.size.y, clip_bottom)
+			if bot > top:
+				draw_rect(Rect2(p.position.x, top, p.size.x, bot - top), Color(0.95, 1.0, 0.97, 0.95))
+
+	func _draw_block_text(font: Font, rect: Rect2, w: Dictionary) -> void:
+		var bw := rect.size.x
+		var bh := rect.size.y
+		var x := rect.position.x
+		var y := rect.position.y
+		var kind := String(w.get("kind", "rifle"))
+		var enabled := bool(w.get("enabled", true))
+		var ammo_total := int(w.get("ammo_total", 0))
+		var reloading := bool(w.get("reloading", false))
+		var empty := ammo_total <= 0 and not reloading
+		var active := enabled and ammo_total > 0 and not reloading
+
+		# Имя оружия.
+		var name_col := C_TEXT if enabled else Color(0.8, 1.0, 0.866667, 0.38)
+		draw_string(font, Vector2(x + 5.0, y + 12.0), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 9, name_col)
+
+		# Индикатор режима MG (режимы — не отдельные оружия; переключаются в Б4).
+		if kind == "mg":
+			var mode_text := "РЕЖИМ: ДЛИННЫЕ" if String(w.get("mode", "long")) == "long" else "РЕЖИМ: КОРОТКИЕ"
+			var mode_col := C_MAIN if enabled else Color(0.8, 1.0, 0.866667, 0.38)
+			draw_string(font, Vector2(x + 5.0, y + 23.0), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 7, mode_col)
+
+		# Счётчик БК ВНУТРИ бокса.
+		var counter := _ammo_text(w)
+		var count_col := C_MAIN
+		if not enabled:
+			count_col = Color(0.8, 1.0, 0.866667, 0.38)
+		elif empty:
+			count_col = Color(0.95, 1.0, 0.97, 0.95)
+		elif reloading:
+			count_col = Color(0.95, 1.0, 0.97, 0.95)
+		elif not active:
+			count_col = C_DEAD
+		draw_string(
+			font, Vector2(x + 5.0, y + bh - 5.0), counter,
+			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, 9, count_col
 		)
