@@ -11,9 +11,14 @@ config_version=5
 [application]
 
 config/name="Schwarzwalden"
-run/main_scene="res://scenes/test_polygon.tscn"
-config/features=PackedStringArray("4.7", "Forward Plus")
+run/main_scene="res://scenes/ui/main_menu.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
+run/max_fps=60
+
+[autoload]
+
+Settings="*res://scripts/core/settings.gd"
 
 [display]
 
@@ -23,7 +28,10 @@ window/stretch/aspect="expand"
 [physics]
 
 3d/physics_engine="Jolt Physics"
+common/physics_ticks_per_second=30
 
 [rendering]
 
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
 rendering_device/driver.windows="d3d12"

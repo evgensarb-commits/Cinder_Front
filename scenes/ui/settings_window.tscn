@@ -1,0 +1,173 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/settings_window.gd" id="1_script"]
+[ext_resource type="Theme" path="res://assets/theme/cinder_theme.tres" id="2_theme"]
+
+[node name="SettingsWindow" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_script")
+
+[node name="Dim" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.01, 0.015, 0.012, 0.88)
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Panel" type="PanelContainer" parent="CenterContainer"]
+custom_minimum_size = Vector2(680, 520)
+layout_mode = 2
+
+[node name="Margin" type="MarginContainer" parent="CenterContainer/Panel"]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 12
+
+[node name="VBox" type="VBoxContainer" parent="CenterContainer/Panel/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="HeaderLabel" type="Label" parent="CenterContainer/Panel/Margin/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 24
+text = "НАСТРОЙКИ"
+horizontal_alignment = 1
+
+[node name="Tabs" type="TabContainer" parent="CenterContainer/Panel/Margin/VBox"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="GraphicsTab" type="VBoxContainer" parent="CenterContainer/Panel/Margin/VBox/Tabs"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="PresetRow" type="HBoxContainer" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="PresetLabel" type="Label" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/PresetRow"]
+layout_mode = 2
+custom_minimum_size = Vector2(200, 0)
+text = "Пресет"
+
+[node name="PresetOption" type="OptionButton" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/PresetRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ScaleRow" type="HBoxContainer" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="ScaleLabel" type="Label" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/ScaleRow"]
+layout_mode = 2
+custom_minimum_size = Vector2(200, 0)
+text = "Масштаб рендера"
+
+[node name="RenderScaleSlider" type="HSlider" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/ScaleRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+min_value = 0.25
+max_value = 1.0
+step = 0.05
+value = 0.5
+
+[node name="RenderScaleValue" type="Label" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/ScaleRow"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(56, 0)
+text = "0.50"
+horizontal_alignment = 2
+
+[node name="ShadowsRow" type="HBoxContainer" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="ShadowsLabel" type="Label" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/ShadowsRow"]
+layout_mode = 2
+custom_minimum_size = Vector2(200, 0)
+text = "Тени"
+
+[node name="ShadowsOption" type="OptionButton" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab/ShadowsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="VignetteCheck" type="CheckBox" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Виньетка"
+
+[node name="ScanlinesCheck" type="CheckBox" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Сканлайны"
+
+[node name="ChromaticCheck" type="CheckBox" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Хроматическая аберрация"
+
+[node name="VertexSnapCheck" type="CheckBox" parent="CenterContainer/Panel/Margin/VBox/Tabs/GraphicsTab"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Vertex snap (дрожь вершин)"
+
+[node name="SoundTab" type="VBoxContainer" parent="CenterContainer/Panel/Margin/VBox/Tabs"]
+visible = false
+layout_mode = 2
+
+[node name="SoundWip" type="Label" parent="CenterContainer/Panel/Margin/VBox/Tabs/SoundTab"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_font_sizes/font_size = 20
+text = "WIP"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ControlsTab" type="VBoxContainer" parent="CenterContainer/Panel/Margin/VBox/Tabs"]
+visible = false
+layout_mode = 2
+
+[node name="ControlsWip" type="Label" parent="CenterContainer/Panel/Margin/VBox/Tabs/ControlsTab"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_font_sizes/font_size = 20
+text = "WIP"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ButtonsRow" type="HBoxContainer" parent="CenterContainer/Panel/Margin/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 12
+alignment = 2
+
+[node name="ApplyButton" type="Button" parent="CenterContainer/Panel/Margin/VBox/ButtonsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Применить"
+
+[node name="BackButton" type="Button" parent="CenterContainer/Panel/Margin/VBox/ButtonsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Назад"
