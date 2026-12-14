@@ -8,7 +8,7 @@ const ALBEDO_FILE := "terrain_albedo.png"
 const NORMAL_FILE := "terrain_normal.png"
 const SAMPLE_STEP := 2
 const CHUNK_SAMPLES := 64
-const CULL_DISTANCE := 1200.0
+const CULL_DISTANCE := 2600.0
 
 var map_dir := ""
 var meta: Dictionary = {}

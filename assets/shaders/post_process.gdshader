@@ -30,7 +30,7 @@ void fragment() {
 
 	// ОБЯЗАТЕЛЬНО: плёночное зерно.
 	vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
-	c += vec3(hash(uv * viewport_size + TIME)) * 0.06;
+	c += vec3(hash(uv * viewport_size + TIME)) * 0.02;
 
 	// Опциональная виньетка: затемнение к краям.
 	float edge = smoothstep(0.35, 0.85, distance(uv, vec2(0.5)));

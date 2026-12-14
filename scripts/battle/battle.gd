@@ -1,29 +1,17 @@
 extends Node3D
-## Бой (MAP-1): рельеф + свободная RTS-камера. Геймплея нет.
+## Бой (MAP-1): рельеф + свободная RTS-камера + HUD. Геймплея нет.
 
 @onready var terrain: Node3D = $Terrain
 @onready var rts_camera: Camera3D = $RTSCamera
 @onready var sun: DirectionalLight3D = $Sun
 @onready var fill_light: DirectionalLight3D = $FillLight
-@onready var world_env: WorldEnvironment = $WorldEnvironment
+@onready var hud: Control = $HUD/HUDRoot
 
 
 func _ready() -> void:
-	# Освещение
-	sun.rotation_degrees = Vector3(-55.0, 42.0, 0.0)
-	fill_light.rotation_degrees = Vector3(-25.0, -140.0, 0.0)
+	sun.rotation_degrees = Vector3(-38.0, 40.0, 0.0)
+	fill_light.rotation_degrees = Vector3(-30.0, 130.0, 0.0)
 
-	# Окружение — создаётся кодом чтобы избежать проблем с .tres ресурсами
-	var env := Environment.new()
-	env.background_mode = 2  # BG_COLOR
-	env.background_color = Color(0.52, 0.56, 0.60, 1.0)
-	env.ambient_light_source = 2  # AMBIENT_COLOR
-	env.ambient_light_color = Color(0.72, 0.68, 0.58, 1.0)
-	env.ambient_light_energy = 0.6
-	env.fog_enabled = false
-	world_env.environment = env
-
-	# Загрузка карты
 	var map_dir := MapSelection.selected_map_dir
 	if map_dir == "" or not FileAccess.file_exists(map_dir.path_join("map_meta.json")):
 		map_dir = _find_first_map()
@@ -31,13 +19,39 @@ func _ready() -> void:
 		push_warning("Battle: карты не найдены в res://maps/")
 		return
 	terrain.load_map(map_dir)
+	_add_far_ground(map_dir)
 
-	# Камера: над центром карты
+	# Камера: над центром карты, с видимым горизонтом.
 	var center := Vector3(terrain.size_m * 0.5, 0.0, terrain.size_m * 0.5)
-	rts_camera.set("target", center)
-	rts_camera.set("distance", 420.0)
-	rts_camera.call("apply_view")
+	center.y = terrain.height_at(center.x, center.z)
+	rts_camera.call("configure", center, terrain, terrain.size_m)
 	rts_camera.make_current()
+
+	if hud.has_method("setup"):
+		hud.call("setup", String(terrain.get("meta").get("name", "—")), terrain)
+
+
+## Дальний грунт за краем карты, чтобы за границей рельефа не было пустоты.
+func _add_far_ground(map_dir: String) -> void:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(16000.0, 16000.0)
+	var mat := StandardMaterial3D.new()
+	mat.roughness = 1.0
+	mat.metallic = 0.0
+	var albedo_path := map_dir.path_join("terrain_albedo.png")
+	if ResourceLoader.exists(albedo_path):
+		var tex = load(albedo_path)
+		if tex is Texture2D:
+			mat.albedo_texture = tex
+			mat.uv1_scale = Vector3(8.0, 8.0, 1.0)
+	else:
+		mat.albedo_color = Color(0.55, 0.5, 0.38, 1.0)
+	var far := MeshInstance3D.new()
+	far.name = "FarGround"
+	far.mesh = plane
+	far.material_override = mat
+	far.position = Vector3(terrain.size_m * 0.5, -0.05, terrain.size_m * 0.5)
+	add_child(far)
 
 
 func _find_first_map() -> String:
