@@ -1,15 +1,25 @@
 extends ColorRect
-## Пост-обработка Cinder Front (PERF-1: разделена на два прохода).
+## Пост-обработка Cinder Front (PERF-2: разделена на обязательный и
+## опциональные проходы).
 ##
-## PostProcessRect (этот узел) — ОБЯЗАТЕЛЬНЫЙ проход: грейдинг + зерно,
-## один сэмпл экрана, дешёвый хеш. Всегда включён.
-## PostProcessOptional (соседний узел) — ОПЦИОНАЛЬНЫЕ эффекты из Settings:
-## виньетка, сканлайны, хроматическая аберрация. Скрыт, пока все три
-## выключены, — тогда его шейдер не исполняет ни одного пикселя.
+## PostProcessRect (этот узел) — ОБЯЗАТЕЛЬНЫЙ проход: грейдинг + зерно
+## (зерно блоками 2x2 px, PS2-стиль). Всегда включён, не имеет тумблера.
+##
+## Опциональные эффекты из Settings — КАЖДЫЙ своим узлом:
+##   PostProcessChromatic — хроматическая аберрация;
+##   PostProcessVignette  — виньетка;
+##   PostProcessScanlines — сканлайны.
+## Узел скрыт (visible = false), пока его эффект выключен, — тогда его шейдер
+## не исполняет ни одного пикселя. Порядок узлов в сцене задаёт порядок
+## применения: Chromatic → Vignette → Scanlines.
 ## vertex_snap визуально не реализуется (нет 3D-контента).
 
-const SETTINGS_UNIFORMS := ["vignette", "scanlines", "chromatic"]
-const OPTIONAL_NODE := "PostProcessOptional"
+## uniform-имя Settings → имя узла-прохода в этой сцене.
+const OPTIONAL_NODES := {
+	"chromatic": "PostProcessChromatic",
+	"vignette": "PostProcessVignette",
+	"scanlines": "PostProcessScanlines",
+}
 
 
 func _ready() -> void:
@@ -20,17 +30,20 @@ func _ready() -> void:
 
 ## Принимает автолоад Settings или словарь с полями vignette/scanlines/chromatic.
 func apply_from_settings(source) -> void:
-	var optional := get_node_or_null(OPTIONAL_NODE) as ColorRect
-	var optional_material := optional.material as ShaderMaterial if optional != null else null
-	var any_enabled := false
-	for uniform_name in SETTINGS_UNIFORMS:
+	var parent := get_parent()
+	if parent == null:
+		return
+	for uniform_name in OPTIONAL_NODES.keys():
+		# Узлы-проходы — СОСЕДИ этого ColorRect внутри CanvasLayer PostProcess.
+		var node := parent.get_node_or_null(String(OPTIONAL_NODES[uniform_name])) as ColorRect
+		if node == null:
+			continue
 		var flag := _read_flag(source, uniform_name)
-		if flag > 0.5:
-			any_enabled = true
-		if optional_material != null:
-			optional_material.set_shader_parameter(uniform_name, flag)
-	if optional != null:
-		optional.visible = any_enabled
+		var mat := node.material as ShaderMaterial
+		if mat != null:
+			mat.set_shader_parameter(uniform_name, flag)
+		# Выключенный эффект не исполняет пиксели вообще.
+		node.visible = flag > 0.5
 
 
 func _read_flag(source, key: String) -> float:

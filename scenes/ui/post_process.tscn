@@ -1,18 +1,26 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Shader" path="res://assets/shaders/post_process.gdshader" id="1_shader"]
 [ext_resource type="Script" path="res://scripts/core/post_process.gd" id="2_script"]
-[ext_resource type="Shader" path="res://assets/shaders/post_process_optional.gdshader" id="3_optional_shader"]
+[ext_resource type="Shader" path="res://assets/shaders/post_process_vignette.gdshader" id="3_vignette"]
+[ext_resource type="Shader" path="res://assets/shaders/post_process_scanlines.gdshader" id="4_scanlines"]
+[ext_resource type="Shader" path="res://assets/shaders/post_process_chromatic.gdshader" id="5_chromatic"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_post"]
 shader = ExtResource("1_shader")
 shader_parameter/grain_strength = 0.02
 
-[sub_resource type="ShaderMaterial" id="ShaderMaterial_optional"]
-shader = ExtResource("3_optional_shader")
-shader_parameter/vignette = 0.0
-shader_parameter/scanlines = 0.0
-shader_parameter/chromatic = 0.0
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_vignette"]
+shader = ExtResource("3_vignette")
+shader_parameter/vignette = 1.0
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_scanlines"]
+shader = ExtResource("4_scanlines")
+shader_parameter/scanlines = 1.0
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_chromatic"]
+shader = ExtResource("5_chromatic")
+shader_parameter/chromatic = 1.0
 
 [node name="PostProcess" type="CanvasLayer"]
 layer = 100
@@ -28,9 +36,31 @@ mouse_filter = 2
 color = Color(1, 1, 1, 1)
 script = ExtResource("2_script")
 
-[node name="PostProcessOptional" type="ColorRect" parent="."]
+[node name="PostProcessChromatic" type="ColorRect" parent="."]
 visible = false
-material = SubResource("ShaderMaterial_optional")
+material = SubResource("ShaderMaterial_chromatic")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 1)
+
+[node name="PostProcessVignette" type="ColorRect" parent="."]
+visible = false
+material = SubResource("ShaderMaterial_vignette")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 1)
+
+[node name="PostProcessScanlines" type="ColorRect" parent="."]
+visible = false
+material = SubResource("ShaderMaterial_scanlines")
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
