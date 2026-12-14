@@ -1,44 +1,35 @@
 shader_type canvas_item;
 
-// Пост-обработка Cinder Front.
-// Грейдинг (серо-жёлтый) и зерно ОБЯЗАТЕЛЬНЫ и не имеют тумблеров.
-// Виньетка, сканлайны и хроматическая аберрация — опциональны (0..1).
+// Пост-обработка Cinder Front — ОБЯЗАТЕЛЬНЫЙ проход (PERF-1).
+// Только то, что обязано быть всегда: грейдинг (серо-жёлтый, десатурация)
+// и плёночное зерно. Один сэмпл экрана, дешёвый хеш без sin на пиксель.
+// Опциональные эффекты (виньетка/сканлайны/аберрация) вынесены в отдельный
+// шейдер post_process_optional.gdshader и в отдельный узел, который при
+// выключенных опциях вообще не исполняет пиксели.
 
 uniform sampler2D screen_texture : hint_screen_texture, filter_linear;
-uniform float vignette : hint_range(0.0, 1.0) = 0.0;
-uniform float scanlines : hint_range(0.0, 1.0) = 0.0;
-uniform float chromatic : hint_range(0.0, 1.0) = 0.0;
+uniform float grain_strength : hint_range(0.0, 0.1) = 0.02;
 
-float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+// Дешёвый хеш (Dave Hoskins, hash12): без sin/pow, только fract и dot.
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
 void fragment() {
-	vec2 uv = SCREEN_UV;
-	vec2 from_center = uv - vec2(0.5);
-
-	// Опциональная хроматическая аберрация: сдвиг R/B от центра.
-	vec2 chroma_offset = from_center * (0.002 * chromatic);
-	vec3 c;
-	c.r = texture(screen_texture, uv + chroma_offset).r;
-	c.g = texture(screen_texture, uv).g;
-	c.b = texture(screen_texture, uv - chroma_offset).b;
+	vec3 c = texture(screen_texture, SCREEN_UV).rgb;
 
 	// ОБЯЗАТЕЛЬНО: цветокоррекция — серо-жёлтый, десатурация.
 	float luma = dot(c, vec3(0.299, 0.587, 0.114));
 	c = mix(c, luma * vec3(1.05, 1.00, 0.85), 0.40);
 
-	// ОБЯЗАТЕЛЬНО: плёночное зерно.
+	// ОБЯЗАТЕЛЬНО: плёночное зерно. Время берём дробной частью, чтобы
+	// не терять точность на длинных сессиях.
 	vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
-	c += vec3(hash(uv * viewport_size + TIME)) * 0.02;
-
-	// Опциональная виньетка: затемнение к краям.
-	float edge = smoothstep(0.35, 0.85, distance(uv, vec2(0.5)));
-	c *= 1.0 - vignette * edge * 0.75;
-
-	// Опциональные сканлайны.
-	float scan = 0.5 + 0.5 * sin(uv.y * viewport_size.y * 3.14159265);
-	c *= 1.0 - scan * 0.12 * scanlines;
+	float t = fract(TIME);
+	vec2 seed = SCREEN_UV * viewport_size + vec2(t * 97.0, t * 57.0);
+	c += vec3(hash12(seed)) * grain_strength;
 
 	COLOR = vec4(c, 1.0);
 }

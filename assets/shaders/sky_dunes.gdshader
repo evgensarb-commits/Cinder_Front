@@ -1,0 +1,25 @@
+shader_type sky;
+// PERF-1: дешёвое градиентное небо пустоши для gl_compatibility.
+// Замена ProceduralSkyMaterial (9.4 мс/кадр на Intel HD 4400): тот же
+// серо-жёлтый градиент и пыльный горизонт, но без расчёта солнца/Ми/Рэлея
+// на каждый пиксель. Небо остаётся небом — просто без дорогой модели атмосферы.
+
+uniform vec3 top_color : source_color = vec3(0.34, 0.36, 0.38);
+uniform vec3 horizon_color : source_color = vec3(0.76, 0.70, 0.57);
+uniform vec3 ground_bottom_color : source_color = vec3(0.33, 0.30, 0.24);
+uniform vec3 ground_horizon_color : source_color = vec3(0.70, 0.64, 0.51);
+uniform float horizon_curve : hint_range(0.1, 4.0) = 0.55;
+uniform float ground_curve : hint_range(0.1, 4.0) = 0.35;
+
+void sky() {
+	float y = EYEDIR.y;
+	vec3 col;
+	if (y >= 0.0) {
+		float t = pow(clamp(y, 0.0, 1.0), horizon_curve);
+		col = mix(horizon_color, top_color, t);
+	} else {
+		float t = pow(clamp(-y, 0.0, 1.0), ground_curve);
+		col = mix(ground_horizon_color, ground_bottom_color, t);
+	}
+	COLOR = col;
+}

@@ -1,10 +1,15 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Shader" path="res://assets/shaders/post_process.gdshader" id="1_shader"]
 [ext_resource type="Script" path="res://scripts/core/post_process.gd" id="2_script"]
+[ext_resource type="Shader" path="res://assets/shaders/post_process_optional.gdshader" id="3_optional_shader"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_post"]
 shader = ExtResource("1_shader")
+shader_parameter/grain_strength = 0.02
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_optional"]
+shader = ExtResource("3_optional_shader")
 shader_parameter/vignette = 0.0
 shader_parameter/scanlines = 0.0
 shader_parameter/chromatic = 0.0
@@ -22,3 +27,14 @@ grow_vertical = 2
 mouse_filter = 2
 color = Color(1, 1, 1, 1)
 script = ExtResource("2_script")
+
+[node name="PostProcessOptional" type="ColorRect" parent="."]
+visible = false
+material = SubResource("ShaderMaterial_optional")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 1)

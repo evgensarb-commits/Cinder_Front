@@ -1,9 +1,10 @@
-[gd_scene load_steps=11 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://scripts/battle/battle.gd" id="1_battle"]
 [ext_resource type="Script" path="res://scripts/world/terrain.gd" id="2_terrain"]
 [ext_resource type="Script" path="res://scripts/camera/free_camera.gd" id="3_camera"]
 [ext_resource type="PackedScene" path="res://scenes/ui/battle_hud.tscn" id="4_hud"]
+[ext_resource type="Shader" path="res://assets/shaders/sky_dunes.gdshader" id="5_sky"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMaterial_dunes"]
 sky_top_color = Color(0.34, 0.36, 0.38, 1)
@@ -16,38 +17,74 @@ ground_curve = 0.08
 sun_angle_max = 25.0
 sun_curve = 0.15
 
+[sub_resource type="ShaderMaterial" id="SkyMaterial_dunes_cheap"]
+shader = ExtResource("5_sky")
+shader_parameter/top_color = Color(0.34, 0.36, 0.38, 1)
+shader_parameter/horizon_color = Color(0.76, 0.7, 0.57, 1)
+shader_parameter/ground_bottom_color = Color(0.33, 0.3, 0.24, 1)
+shader_parameter/ground_horizon_color = Color(0.7, 0.64, 0.51, 1)
+shader_parameter/horizon_curve = 0.55
+shader_parameter/ground_curve = 0.35
+
 [sub_resource type="Sky" id="Sky_dunes"]
-sky_material = SubResource("SkyMaterial_dunes")
+sky_material = SubResource("SkyMaterial_dunes_cheap")
 
 [sub_resource type="Environment" id="Environment_dunes"]
 background_mode = 2
 sky = SubResource("Sky_dunes")
-ambient_light_source = 3
-ambient_light_color = Color(0.7, 0.65, 0.55, 1)
-ambient_light_sky_contribution = 0.9
-ambient_light_energy = 0.4
+ambient_light_source = 2
+ambient_light_color = Color(0.68, 0.63, 0.53, 1)
+ambient_light_energy = 0.45
 tonemap_mode = 2
 fog_enabled = false
+fog_light_color = Color(0.72, 0.66, 0.54, 1)
+fog_light_energy = 1.0
+fog_density = 0.00035
+fog_sky_affect = 0.15
 
 [node name="Battle" type="Node3D"]
 script = ExtResource("1_battle")
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+[node name="ViewLayer" type="CanvasLayer" parent="."]
+layer = 0
+
+[node name="ViewportContainer" type="SubViewportContainer" parent="ViewLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+stretch = true
+stretch_shrink = 2
+mouse_filter = 0
+
+[node name="Viewport" type="SubViewport" parent="ViewLayer/ViewportContainer"]
+own_world_3d = true
+handle_input_locally = true
+msaa_3d = 0
+screen_space_aa = 0
+use_taa = false
+use_debanding = false
+audio_listener_enable_3d = false
+size = Vector2i(576, 324)
+render_target_update_mode = 4
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="ViewLayer/ViewportContainer/Viewport"]
 environment = SubResource("Environment_dunes")
 
-[node name="Sun" type="DirectionalLight3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="ViewLayer/ViewportContainer/Viewport"]
 light_color = Color(1, 0.92, 0.78, 1)
 light_energy = 1.1
 shadow_enabled = false
 
-[node name="FillLight" type="DirectionalLight3D" parent="."]
+[node name="FillLight" type="DirectionalLight3D" parent="ViewLayer/ViewportContainer/Viewport"]
 light_color = Color(0.72, 0.78, 0.9, 1)
 light_energy = 0.22
 
-[node name="Terrain" type="Node3D" parent="."]
+[node name="Terrain" type="Node3D" parent="ViewLayer/ViewportContainer/Viewport"]
 script = ExtResource("2_terrain")
 
-[node name="RTSCamera" type="Camera3D" parent="."]
+[node name="RTSCamera" type="Camera3D" parent="ViewLayer/ViewportContainer/Viewport"]
 current = true
 fov = 55.0
 near = 0.5

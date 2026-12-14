@@ -8,14 +8,15 @@ const FONT_MAIN := ""
 const CONFIG_PATH := "user://settings.cfg"
 const RENDER_SCALE_MIN := 0.25
 const RENDER_SCALE_MAX := 1.0
-const RENDER_SCALE_DEFAULT := 0.5
+const RENDER_SCALE_DEFAULT := 1.0
 const SHADOWS_LOW := "low"
 const SHADOWS_HIGH := "high"
+const SHADOWS_OFF := "off"
 const SHADOWS_DEFAULT := SHADOWS_LOW
 
 const PRESET_NAMES := ["potato", "low", "medium", "high", "ultra"]
 const PRESETS := {
-	"potato": {"render_scale": 0.25, "shadows": "low"},
+	"potato": {"render_scale": 0.25, "shadows": "off"},
 	"low": {"render_scale": 0.4, "shadows": "low"},
 	"medium": {"render_scale": 0.5, "shadows": "low"},
 	"high": {"render_scale": 0.75, "shadows": "high"},
@@ -24,6 +25,7 @@ const PRESETS := {
 
 var render_scale: float = RENDER_SCALE_DEFAULT
 var shadows: String = SHADOWS_DEFAULT
+var fog: bool = false
 var vignette: bool = false
 var scanlines: bool = false
 var chromatic: bool = false
@@ -45,6 +47,7 @@ func load_settings() -> void:
 		RENDER_SCALE_MAX
 	)
 	shadows = _normalize_shadows(str(cfg.get_value("video", "shadows", SHADOWS_DEFAULT)))
+	fog = bool(cfg.get_value("video", "fog", false))
 	vignette = bool(cfg.get_value("video", "vignette", false))
 	scanlines = bool(cfg.get_value("video", "scanlines", false))
 	chromatic = bool(cfg.get_value("video", "chromatic", false))
@@ -55,6 +58,7 @@ func save_settings() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("video", "render_scale", render_scale)
 	cfg.set_value("video", "shadows", shadows)
+	cfg.set_value("video", "fog", fog)
 	cfg.set_value("video", "vignette", vignette)
 	cfg.set_value("video", "scanlines", scanlines)
 	cfg.set_value("video", "chromatic", chromatic)
@@ -63,9 +67,14 @@ func save_settings() -> void:
 
 
 func apply() -> void:
+	# PERF-1: Viewport.scaling_3d_scale < 1.0 в gl_compatibility/ANGLE на Intel HD
+	# стоит +35…42 мс/кадр (замерено на минимальной сцене: 0.5 → 49.6 мс против
+	# 7.3 мс при 1.0). Поэтому 3D-масштаб через scaling_3d_scale НЕ применяем,
+	# а внутреннее разрешение 3D задаёт бой через SubViewport (stretch_shrink)
+	# по render_scale; UI при этом остаётся в полном разрешении.
 	var viewport := get_viewport()
 	if viewport != null:
-		viewport.scaling_3d_scale = render_scale
+		viewport.scaling_3d_scale = 1.0
 	# Автолоад PostProcess может инициализироваться позже — применяем отложенно.
 	_apply_post_process.call_deferred()
 
@@ -106,4 +115,8 @@ func find_matching_preset() -> String:
 
 
 func _normalize_shadows(value: String) -> String:
-	return SHADOWS_HIGH if value == SHADOWS_HIGH else SHADOWS_LOW
+	if value == SHADOWS_HIGH:
+		return SHADOWS_HIGH
+	if value == SHADOWS_OFF:
+		return SHADOWS_OFF
+	return SHADOWS_LOW
