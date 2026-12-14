@@ -5,11 +5,15 @@ extends CanvasLayer
 ## Сцена: res://scenes/ui/battle_hud.tscn. Панели строятся кодом, чтобы
 ## геометрия была адаптивной (низ = 1/5 экрана, боковые = 2/5 высоты).
 ## Состав:
-##   верх-лево  — миникарта всей карты + кнопки ЖУРНАЛ / МЕНЮ + рид-аут FPS;
+##   верх-лево  — миникарта всей карты + кнопки ЖУРНАЛ / МЕНЮ + служебная
+##                строка FPS / frame-time / proc-ms / draw-calls (видны ВСЕГДА);
 ##   низ        — панель отряда (WIP): 10 плиток бойцов, 3 блока оружия, БК;
 ##   лево       — портрет командира (SubViewport 256x256, 3D-заглушка) + шкалы;
 ##   право      — таблица действий отряда (WIP-кнопки);
 ##   Esc / МЕНЮ — внутреннее меню паузы; ЖУРНАЛ — окно условий сценария.
+##
+## README §5.2: панель отряда (низ + блоки командира/действий) скрыта до
+## выбора отряда; на старте боя виден только блок 5.1. Показ — set_squad_selected().
 ##
 ## Числа бойцов/оружия/БК здесь — плейсхолдеры WIP-заглушки (геймплей не в этой задаче).
 
@@ -63,6 +67,8 @@ var _map_size := 2000.0
 var _camera: Camera3D = null
 var _fps_acc := 0.0
 var _portrait_ready := false
+var _portrait_timer: Timer = null
+var _squad_selected := false
 
 
 func _ready() -> void:
@@ -101,7 +107,9 @@ func _process(delta: float) -> void:
 		if _readout_label != null:
 			var fps := Engine.get_frames_per_second()
 			var ms := 1000.0 / maxf(float(fps), 1.0)
-			_readout_label.text = "FPS %d · %.1f МС" % [fps, ms]
+			var proc_ms := Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+			var calls := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+			_readout_label.text = "FPS %d · %.1f МС · PROC %.1f · CALLS %d" % [fps, ms, proc_ms, calls]
 	if _camera == null or not is_instance_valid(_camera):
 		_camera = get_viewport().get_camera_3d()
 	if _camera != null and _minimap_marker != null and _minimap != null:
@@ -141,6 +149,9 @@ func _build() -> void:
 	_build_commander_panel()
 	_build_actions_panel()
 	_build_squad_panel()
+	# README §5.2: панель отряда видна ТОЛЬКО при выбранном отряде.
+	# Выбора отряда пока нет — на старте боя скрыта (виден только блок 5.1).
+	set_squad_selected(false)
 
 
 ## Боевая тема (battle_theme.tres) задаёт панели, кнопки, тултипы и Terminus.
@@ -319,9 +330,10 @@ func _build_portrait() -> void:
 	var timer := Timer.new()
 	timer.name = "PortraitTimer"
 	timer.wait_time = 0.066
-	timer.autostart = true
+	timer.autostart = false
 	timer.timeout.connect(_on_portrait_tick)
 	add_child(timer)
+	_portrait_timer = timer
 	_portrait_ready = true
 
 
@@ -476,6 +488,29 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_child(_strip)
 
 	_add_frame(_squad_panel)
+
+
+## README §5.2: нижняя панель отряда (и блоки командира/действий, которые
+## по §5.3 входят в ту же полосу) показывается ТОЛЬКО при выбранном отряде.
+## До появления выбора отряда на экране остаётся только блок 5.1
+## (миникарта, кнопки, служебная строка FPS).
+func set_squad_selected(selected: bool) -> void:
+	_squad_selected = selected
+	if _squad_panel != null:
+		_squad_panel.visible = selected
+	if _commander_panel != null:
+		_commander_panel.visible = selected
+	if _actions_panel != null:
+		_actions_panel.visible = selected
+	if _portrait_vp != null and is_instance_valid(_portrait_vp):
+		_portrait_vp.render_target_update_mode = (
+			SubViewport.UPDATE_ONCE if selected else SubViewport.UPDATE_DISABLED
+		)
+	if _portrait_timer != null and is_instance_valid(_portrait_timer):
+		if selected:
+			_portrait_timer.start()
+		else:
+			_portrait_timer.stop()
 
 
 # ============================================================================
