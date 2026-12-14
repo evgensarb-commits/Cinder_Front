@@ -8,13 +8,13 @@ const DEFAULT_SIZE_M := 2000.0
 const DEFAULT_RES := 512
 const THUMB_SIZE := 256
 
-const BASE_AMPLITUDE := 12.0
-const DUNE_AMPLITUDE := 10.0
-const DUNE_WAVELENGTH := 60.0
-const DUNE_ACROSS_SCALE := 2.0  # сжатие поперёк wind_dir -> короче волна
-const DUNE_ALONG_SCALE := 0.4   # вытягивание вдоль wind_dir
-const WARP_AMPLITUDE := 30.0
-const FINE_AMPLITUDE := 0.8
+const BASE_AMPLITUDE := 0.5
+const DUNE_AMPLITUDE := 0.3
+const DUNE_WAVELENGTH := 80.0
+const DUNE_ACROSS_SCALE := 1.0
+const DUNE_ALONG_SCALE := 1.0
+const WARP_AMPLITUDE := 5.0
+const FINE_AMPLITUDE := 0.1
 const ALBEDO_BASE := Color(0.541176, 0.498039, 0.360784, 1.0) # #8a7f5c
 
 
@@ -37,8 +37,8 @@ static func generate_heightmap(
 	base.seed = map_seed
 	base.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	base.fractal_type = FastNoiseLite.FRACTAL_FBM
-	base.fractal_octaves = 5
-	base.frequency = 1.0 / 300.0
+	base.fractal_octaves = 3
+	base.frequency = 1.0 / 500.0
 
 	var dunes := FastNoiseLite.new()
 	dunes.seed = map_seed + 101
