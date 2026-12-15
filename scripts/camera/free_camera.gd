@@ -39,6 +39,12 @@ extends Camera3D
 @export var zoom_step: float = 1.12
 @export var zoom_smoothing: float = 12.0
 
+@export_group("Стартовый вид (базовый зум)")
+## Масштаб стартовой дистанции из place_focus: базовый вид ближе к земле и
+## отряду, без ощущения «камера в космосе». 700 м × 0.20 ≈ 140 м: бойцы
+## (~1.75 м) читаются как фигуры, а не 2–3 px; колесо по-прежнему приближает.
+@export_range(0.05, 1.0, 0.01) var startup_distance_scale: float = 0.20
+
 @export_group("Rotate (СКМ)")
 @export var rotate_sensitivity: float = 0.006
 @export var pitch_min_deg: float = 10.0
@@ -258,14 +264,19 @@ func apply_transform() -> void:
 ## Заменяет внешнюю запись приватных полей и вызов _apply_transform().
 ## После установки сразу применяет трансформ, чтобы камера не «дёрнулась»
 ## на первом кадре.
+## Базовый зум: стартовая дистанция масштабируется startup_distance_scale,
+## чтобы камера начинала ближе к земле и отряду, а не в «космосе».
 func place_focus(focus: Vector3, distance: float, yaw_deg: float = 0.0, pitch_deg: float = 50.0) -> void:
+	var start_distance := clampf(
+		distance * startup_distance_scale, zoom_min_distance, zoom_max_distance
+	)
 	_focus = focus
-	_distance = distance
-	_target_distance = distance
+	_distance = start_distance
+	_target_distance = start_distance
 	_yaw = deg_to_rad(yaw_deg)
 	_pitch = deg_to_rad(pitch_deg)
-	_max_boom_length = distance
-	_smoothed_boom = distance
+	_max_boom_length = start_distance
+	_smoothed_boom = start_distance
 	_clamp_focus()
 	apply_transform()
 
