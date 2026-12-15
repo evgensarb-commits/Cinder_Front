@@ -40,9 +40,30 @@ const PAL_TEXT := Color(0.8, 1.0, 0.866667, 1.0)           # #ccffdd
 const PAL_ALERT := Color(1.0, 0.333333, 0.2, 1.0)          # #ff5533
 const PAL_DEAD := Color(0.415686, 0.415686, 0.415686, 1.0) # #6a6a6a
 
-const BOTTOM_RATIO := 0.20
-const SIDE_RATIO := 0.40
 const MARGIN := 12.0
+
+# --- LAYOUT v2 (bottom UI): доли viewport -----------------------------------
+## Боковые панели: 17% ширины, 40% высоты, низ вровень с экраном (60%..100%).
+const SIDE_W_RATIO := 0.17
+const SIDE_H_RATIO := 0.40
+const SIDE_TOP_RATIO := 0.60
+## Центр: строка оружия 80%..90%, строка состава 90%..100%.
+const STRIP_WEAPON_TOP_RATIO := 0.80
+const STRIP_WEAPON_BOTTOM_RATIO := 0.90
+const STRIP_ROSTER_TOP_RATIO := 0.90
+const LAYOUT_GAP := 8.0
+const PANEL_PAD := 8.0
+## Левый блок: сторона портрета = min(0.55*ширина панели, внутр.высота-70).
+const PORTRAIT_W_RATIO := 0.55
+const PORTRAIT_RESERVE := 70.0
+## Шкалы: 3 вертикальные по 18 px, зазор 10 px, высота = стороне портрета.
+const BAR_W := 18.0
+const BAR_GAP := 10.0
+## Оружие: фиксированная ширина бокса.
+const WEAPON_BOX_W := 150.0
+## Действия: сетка 2×2 квадратных кнопок, сторона ≤ 140 px.
+const ICON_GAP := 8.0
+const ICON_CAP := 140.0
 
 const THEME_BATTLE := "res://assets/theme/battle_theme.tres"
 const THEME_BASE := "res://assets/theme/cinder_theme.tres"
@@ -50,11 +71,6 @@ const FONT_ITALIC := "res://assets/fonts/terminus_italic.ttf"
 const MENU_SCENE := "res://scenes/ui/main_menu.tscn"
 
 const FIRE_MODES := ["НЕ СТРЕЛЯТЬ", "ОТВЕТНЫЙ ОГОНЬ", "ОГОНЬ БЕЗ ПРИКАЗА"]
-const FIRE_TIPS := [
-	"Отряд не открывает огонь даже по видимой цели.",
-	"Отряд отвечает только после атаки по нему.",
-	"Отряд стреляет по обнаруженным целям без отдельного приказа.",
-]
 
 ## UI-3: МОК-отряд для визуальной оценки полосы (только под CINDER_FAKE_SQUAD).
 ## DEV-данные, НЕ активные данные: data/squads.json (FROZEN) не трогаем,
@@ -93,14 +109,18 @@ var _minimap_marker: ColorRect
 var _minimap_buttons: HBoxContainer
 var _map_label: Label
 var _readout_label: Label
-## UI-3: нижняя полоса (единый контейнер) и её блоки Б1..Б4.
+## UI-3/UI-8: нижняя сборка (LAYOUT v2): левая панель командира, правая —
+## действий, центр — строка оружия + строка состава.
 var _squad_panel: Panel
-var _bar_hbox: HBoxContainer
-var _b1: Panel
-var _b2: Panel
-var _b3: Panel
-var _b4: Panel
-var _commander_panel: Panel
+var _left_panel: Panel
+var _left_body: VBoxContainer
+var _callsign_label: Label
+var _right_panel: Panel
+var _right_body: VBoxContainer
+var _weapon_row: Panel
+var _roster_row: Panel
+var _weapon_margin: MarginContainer
+var _roster_margin: MarginContainer
 var _portrait: TextureRect
 var _portrait_frame: FrameDecor
 var _portrait_vp: SubViewport
@@ -111,9 +131,16 @@ var _roster: RosterStrip = null
 var _weapons_strip: WeaponsStrip = null
 var _fighter_tiles: Array = []
 var _weapon_tiles: Array = []
-var _actions_panel: Panel
-var _mg_mode_btn: Button = null
-var _actions_box: HBoxContainer
+var _fire_icon: IconButton = null
+var _stop_icon: IconButton = null
+var _mg_icon: IconButton = null
+var _dig_icon: IconButton = null
+var _icon_buttons: Array = []
+var _mg_mode_btn: IconButton = null
+var _fire_mode_index := 1  # 0 не стрелять, 1 ответный, 2 без приказа
+var _mg_index := -1
+var _portrait_side := 96.0
+var _icon_side := 96.0
 var _squad_data: Dictionary = {}
 var _pause_overlay: Control = null
 var _journal_overlay: Control = null
@@ -276,17 +303,6 @@ func _add_corners(panel: Control) -> void:
 	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
-## UI-3: прозрачный фон + тонкая рамка #66ff99 для блока полосы (без второй
-## полупрозрачной заливки поверх фона полосы — экономия fill-rate).
-func _make_block_style() -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.0, 0.0, 0.0, 0.0)
-	sb.border_color = Color(0.4, 1.0, 0.6, 0.55)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(0)
-	return sb
-
-
 func _make_button(text: String, tip: String, min_h: float = 26.0) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -440,30 +456,38 @@ func _on_reinforce_toggled(pressed: bool) -> void:
 		_reinforcements.cancel_placement()
 
 
-# --- Б1: командир (портрет + шкалы) внутри нижней полосы (README §5.3) -----
+# --- ЛЕВЫЙ БЛОК: позывной + портрет + 3 вертикальные шкалы ------------------
 
-## Строит содержимое Б1 в переданный контейнер (VBox блока «КОМАНДИР»).
-func _build_commander_panel(body: VBoxContainer) -> void:
+## Строит левую панель (LAYOUT v2): позывной сверху (Terminus 16), ниже —
+## квадратный портрет-заглушка и справа от него 3 вертикальные шкалы
+## (ширина 18, зазор 10, высота = стороне портрета).
+func _build_commander_content(body: VBoxContainer) -> void:
 	_ensure_portrait()
+
+	var callsign := String(_squad_data.get("callsign", ""))
+	var title := callsign.to_upper() if callsign != "" else "КОМАНДИР"
+	_callsign_label = _label(title, 16, PAL_TEXT)
+	_callsign_label.name = "CallsignLabel"
+	_callsign_label.clip_text = true
+	body.add_child(_callsign_label)
 
 	var row := HBoxContainer.new()
 	row.name = "CommanderRow"
-	row.add_theme_constant_override("separation", 6)
+	row.add_theme_constant_override("separation", 4)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(row)
 
 	_portrait = TextureRect.new()
 	_portrait.name = "CommanderPortrait"
 	# PASS (не IGNORE): нужен tooltip со статами отряда; клики всё равно
-	# уходят в полосу и не влияют на выделение.
+	# уходят в панель и не влияют на выделение.
 	_portrait.mouse_filter = Control.MOUSE_FILTER_PASS
 	_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_portrait.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_portrait.custom_minimum_size = Vector2(54.0, 54.0)
+	_portrait.custom_minimum_size = Vector2(_portrait_side, _portrait_side)
 	_portrait.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_portrait.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_portrait.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	if _portrait_vp != null:
 		_portrait.texture = _portrait_vp.get_texture()
 	row.add_child(_portrait)
@@ -475,10 +499,10 @@ func _build_commander_panel(body: VBoxContainer) -> void:
 
 	_bars_box = HBoxContainer.new()
 	_bars_box.name = "CommanderBars"
-	_bars_box.add_theme_constant_override("separation", 4)
+	_bars_box.add_theme_constant_override("separation", int(BAR_GAP))
 	_bars_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bars_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_bars_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_bars_box.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_bars_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	row.add_child(_bars_box)
 
 	# HP отряда = сумма текущих / сумма максимальных HP (из мока).
@@ -498,14 +522,14 @@ func _build_commander_panel(body: VBoxContainer) -> void:
 		bar.title = entry[0]
 		bar.value = entry[1]
 		bar.readout = entry[2]
-		bar.custom_minimum_size = Vector2(26.0, 60.0)
-		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		bar.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		bar.custom_minimum_size = Vector2(BAR_W, _portrait_side)
+		bar.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		bar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_bars_box.add_child(bar)
 		_bars.append(bar)
 
-	# Задел Б1: при гибели командира портрет/подпись переходят к следующему
+	# Задел: при гибели командира портрет/подпись переходят к следующему
 	# по порядку потерь (порядок ростера = порядок потерь). Пока данные — из мока
 	# или из выбранного тестового отряда; реальной симуляции нет, поэтому
 	# меняется только tooltip-подпись.
@@ -663,176 +687,215 @@ func _add_sphere(parent: Node3D, radius: float, height: float, pos: Vector3, mat
 ## Строит содержимое Б4 в переданный контейнер (VBox блока «ДЕЙСТВИЯ»).
 ## Слева — режимы огня, справа — режим пулемёта (только если в отряде есть MG),
 ## СТОП и ОКОПАТЬСЯ. Обработчики — print-заглушки (геймплей отдельной задачей).
-func _build_actions_panel(body: VBoxContainer) -> void:
-	_actions_box = HBoxContainer.new()
-	_actions_box.name = "ActionsBox"
-	_actions_box.add_theme_constant_override("separation", 6)
-	_actions_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_actions_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_child(_actions_box)
+## ПРАВЫЙ БЛОК: сетка 2×2 квадратных кнопок-иконок. Порядок:
+## [цикл огня][СТОП] / [режим МГ][окопаться]. Текстовых кнопок нет.
+## Слот МГ остаётся видимым, но неактивен, если у отряда нет пулемёта.
+func _build_actions_grid(body: VBoxContainer) -> void:
+	body.add_child(_label("ДЕЙСТВИЯ", 12, PAL_TEXT))
+	var grid := GridContainer.new()
+	grid.name = "ActionsGrid"
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", int(ICON_GAP))
+	grid.add_theme_constant_override("v_separation", int(ICON_GAP))
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	grid.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	body.add_child(grid)
 
-	var left := VBoxContainer.new()
-	left.name = "FireModes"
-	left.add_theme_constant_override("separation", 3)
-	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_actions_box.add_child(left)
+	_fire_icon = IconButton.new()
+	_fire_icon.name = "FireIcon"
+	_fire_icon.kind = IconButton.Kind.FIRE
+	_fire_icon.fire_mode = _fire_mode_index
+	_fire_icon.custom_minimum_size = Vector2(_icon_side, _icon_side)
+	_fire_icon.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_fire_icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_fire_icon.pressed.connect(_on_fire_cycle)
+	grid.add_child(_fire_icon)
 
-	var group := ButtonGroup.new()
-	for i in FIRE_MODES.size():
-		var b := _make_bar_button(FIRE_MODES[i], FIRE_TIPS[i])
-		b.toggle_mode = true
-		b.button_group = group
-		b.button_pressed = (i == 1)  # по умолчанию «ответный огонь»
-		b.pressed.connect(_on_fire_mode.bind(i))
-		left.add_child(b)
+	_stop_icon = IconButton.new()
+	_stop_icon.name = "StopIcon"
+	_stop_icon.kind = IconButton.Kind.STOP
+	_stop_icon.custom_minimum_size = Vector2(_icon_side, _icon_side)
+	_stop_icon.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_stop_icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_stop_icon.pressed.connect(_on_stop)
+	grid.add_child(_stop_icon)
 
-	var right := VBoxContainer.new()
-	right.name = "Orders"
-	right.add_theme_constant_override("separation", 3)
-	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_actions_box.add_child(right)
-
-	# Режим пулемёта — только у отрядов с MG (режимы не отдельные оружия).
 	var mg_data: Dictionary = {}
-	for w in _weapon_tiles:
-		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
-			mg_data = w
+	_mg_index = -1
+	for i in _weapon_tiles.size():
+		if String(_weapon_tiles[i].get("kind", "")) == WeaponDisplay.MG_KIND:
+			mg_data = _weapon_tiles[i]
+			_mg_index = i
 			break
-	if not mg_data.is_empty():
-		var mg_btn := _make_bar_button("ПУЛЕМЁТ: ДЛИННЫЕ", "Переключить режим пулемёта: длинные / короткие очереди.")
-		mg_btn.toggle_mode = true
-		mg_btn.button_pressed = (String(mg_data.get("mode", "long")) == "long")
-		mg_btn.pressed.connect(_on_mg_mode.bind(mg_btn))
-		right.add_child(mg_btn)
-		_mg_mode_btn = mg_btn
+	_mg_mode_btn = IconButton.new()
+	_mg_mode_btn.name = "MgIcon"
+	_mg_icon = _mg_mode_btn
+	_mg_mode_btn.kind = IconButton.Kind.MG
+	_mg_mode_btn.custom_minimum_size = Vector2(_icon_side, _icon_side)
+	_mg_mode_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_mg_mode_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_mg_mode_btn.enabled = not mg_data.is_empty()
+	_mg_mode_btn.toggled = mg_data.is_empty() or String(mg_data.get("mode", "long")) == "long"
+	_mg_mode_btn.pressed.connect(_on_mg_mode.bind(_mg_mode_btn))
+	grid.add_child(_mg_mode_btn)
 
-	var stop_btn := _make_bar_button("СТОП", "Сбросить приказы отряда (F).")
-	stop_btn.pressed.connect(_on_stop)
-	right.add_child(stop_btn)
+	_dig_icon = IconButton.new()
+	_dig_icon.name = "DigIcon"
+	_dig_icon.kind = IconButton.Kind.DIG
+	_dig_icon.custom_minimum_size = Vector2(_icon_side, _icon_side)
+	_dig_icon.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_dig_icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_dig_icon.pressed.connect(_on_dig_toggled)
+	grid.add_child(_dig_icon)
 
-	var dig_btn := _make_bar_button("ОКОПАТЬСЯ", "Отряд окапывается на позиции.")
-	dig_btn.pressed.connect(_on_dig_in)
-	right.add_child(dig_btn)
-
-
-## Компактная кнопка для нижней полосы (B4): шрифт 8, растягивается по ячейке.
-func _make_bar_button(text: String, tip: String) -> Button:
-	var b := _make_button(text, tip, 22.0)
-	b.add_theme_font_size_override("font_size", 8)
-	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	b.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	return b
+	_icon_buttons = [_fire_icon, _stop_icon, _mg_mode_btn, _dig_icon]
 
 
-# --- низ: единая полоса отряда 1/5 (README §5.3, UI-3) ---------------------
+## ЦИКЛ ОГНЯ: одна кнопка по кругу БЕЗ ПРИКАЗА → ОТВЕТНЫЙ → НЕ СТРЕЛЯТЬ →
+## снова без приказа. Логику режимов не переписываем — зовём _on_fire_mode().
+func _on_fire_cycle() -> void:
+	var order := [2, 1, 0]  # без приказа → ответный → не стрелять → снова
+	var pos := order.find(_fire_mode_index)
+	_fire_mode_index = order[(pos + 1) % order.size()] if pos >= 0 else 1
+	if _fire_icon != null:
+		_fire_icon.fire_mode = _fire_mode_index
+	_on_fire_mode(_fire_mode_index)
 
-## Строит нижнюю полосу: Panel с якорем bottom + HBox из 4 блоков Б1..Б4.
-## Высота = BOTTOM_RATIO (1/5) от высоты экрана; задаётся offset_top в _layout(),
-## поэтому тянется под разрешение (не хардкод px).
-## Блоки — Panel-контейнеры с expand-флагами: Б2/Б3 растягиваются под число
-## бойцов/оружия; Б1/Б4 — фиксированный минимум. Финальная адаптивная логика
-## отложена (README §8), но структура контейнеров это позволяет.
+
+func _on_dig_toggled() -> void:
+	if _dig_icon != null:
+		_dig_icon.toggled = not _dig_icon.toggled
+	_on_dig_in()
+
+
+# --- НИЗ: сборка LAYOUT v2 (одна система bottom UI) ------------------------
+
+## Нижняя сборка: левая панель командира (17%×40%, низ экрана), правая панель
+## действий (17%×40%), центр — строка оружия (80%..90%H) и строка состава
+## (90%..100%H). Вся сборка видна только при выбранном отряде.
 func _build_squad_panel() -> void:
 	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
 	_squad_panel = _make_panel("SquadPanel")
 	_squad_panel.anchor_left = 0.0
 	_squad_panel.anchor_right = 1.0
-	_squad_panel.anchor_top = 1.0
+	_squad_panel.anchor_top = 0.0
 	_squad_panel.anchor_bottom = 1.0
 	_squad_panel.offset_left = 0.0
 	_squad_panel.offset_right = 0.0
-	_squad_panel.offset_top = -140.0
+	_squad_panel.offset_top = 0.0
 	_squad_panel.offset_bottom = 0.0
-	# STOP: клики по пустым местам полосы не проваливаются в мир и не снимают
-	# выделение (UI-4); клики по кнопкам/плиткам ловят сами дочерние контролы.
-	_squad_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	# Фон полосы: непрозрачный тёмный + рамка #66ff99 (одна заливка на
-	# всю полосу вместо пяти полупрозрачных панелей — экономия fill-rate).
-	var bar_sb := StyleBoxFlat.new()
-	bar_sb.bg_color = Color(0.012, 0.05, 0.025, 1.0)
-	bar_sb.border_color = Color(0.4, 1.0, 0.6, 0.9)
-	bar_sb.set_border_width_all(1)
-	bar_sb.set_corner_radius_all(0)
-	_squad_panel.add_theme_stylebox_override("panel", bar_sb)
+	# IGNORE: прозрачный контейнер, клики ловят сами панели/кнопки/плитки.
+	_squad_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
+	# Левая панель: командир.
+	_left_panel = _make_box_panel("CommanderPanel")
+	_squad_panel.add_child(_left_panel)
+	_left_body = _make_box_body(_left_panel, int(PANEL_PAD))
+	_build_commander_content(_left_body)
+
+	# Правая панель: действия (сетка иконок).
+	_right_panel = _make_box_panel("ActionsPanel")
+	_squad_panel.add_child(_right_panel)
+	_right_body = _make_box_body(_right_panel, int(PANEL_PAD))
+	_right_body.add_child(_label("ДЕЙСТВИЯ", 12, PAL_TEXT))
+
+	# Центральные строки: оружие/состав.
+	_weapon_row = _make_box_panel("WeaponRow")
+	_squad_panel.add_child(_weapon_row)
+	_weapon_margin = _make_row_margin(_weapon_row)
+	_roster_row = _make_box_panel("RosterRow")
+	_squad_panel.add_child(_roster_row)
+	_roster_margin = _make_row_margin(_roster_row)
+
+	_rebuild_squad_content()
+	_layout()
+
+
+## Панель LAYOUT v2: непрозрачный тёмный фон + рамка #66ff99 + уголки.
+func _make_box_panel(node_name: String) -> Panel:
+	var p := _make_panel(node_name)
+	p.mouse_filter = Control.MOUSE_FILTER_STOP
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.012, 0.05, 0.025, 0.94)
+	sb.border_color = Color(0.4, 1.0, 0.6, 0.9)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(0)
+	p.add_theme_stylebox_override("panel", sb)
+	_add_corners(p)
+	return p
+
+
+func _make_box_body(panel: Panel, pad: int) -> VBoxContainer:
 	var margin := MarginContainer.new()
-	margin.name = "BarMargin"
+	margin.name = "Margin"
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 6)
-	margin.add_theme_constant_override("margin_right", 6)
-	margin.add_theme_constant_override("margin_top", 6)
-	margin.add_theme_constant_override("margin_bottom", 6)
-	_squad_panel.add_child(margin)
-
-	_bar_hbox = HBoxContainer.new()
-	_bar_hbox.name = "BarHBox"
-	_bar_hbox.add_theme_constant_override("separation", 6)
-	_bar_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_child(_bar_hbox)
-
-	_add_corners(_squad_panel)
-	_rebuild_squad_content()
+	margin.add_theme_constant_override("margin_left", pad)
+	margin.add_theme_constant_override("margin_right", pad)
+	margin.add_theme_constant_override("margin_top", pad)
+	margin.add_theme_constant_override("margin_bottom", pad)
+	panel.add_child(margin)
+	var v := VBoxContainer.new()
+	v.name = "Body"
+	v.add_theme_constant_override("separation", 6)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(v)
+	return v
 
 
-## UI-3/UI-4: пересобрать содержимое полосы (Б1..Б4) из _squad_data.
-## Вызывается при старте и при смене выбранного отряда (show_squad_data /
-## clear_squad_data): данные отряда меняются — блоки перестраиваются.
-func _rebuild_squad_content() -> void:
-	if _bar_hbox == null:
+func _make_row_margin(panel: Panel) -> MarginContainer:
+	var margin := MarginContainer.new()
+	margin.name = "RowMargin"
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 4)
+	margin.add_theme_constant_override("margin_right", 4)
+	margin.add_theme_constant_override("margin_top", 4)
+	margin.add_theme_constant_override("margin_bottom", 4)
+	panel.add_child(margin)
+	return margin
+
+
+func _clear_children(node: Node) -> void:
+	if node == null:
 		return
-	for child in _bar_hbox.get_children():
-		_bar_hbox.remove_child(child)
+	for child in node.get_children():
+		node.remove_child(child)
 		child.queue_free()
+
+
+## Пересобрать левую/правую панели и обе центральные строки из _squad_data.
+## Вызывается при старте и при смене выбранного отряда (show_squad_data /
+## clear_squad_data). Якоря/размеры — в _layout() (LAYOUT v2).
+func _rebuild_squad_content() -> void:
+	if _left_body == null:
+		return
+	_clear_children(_left_body)
+	_clear_children(_right_body)
+	_clear_children(_weapon_margin)
+	_clear_children(_roster_margin)
 	_bars.clear()
 	_fighter_tiles.clear()
 	_weapon_tiles.clear()
+	_icon_buttons.clear()
 	_roster = null
 	_weapons_strip = null
+	_fire_icon = null
+	_stop_icon = null
+	_mg_icon = null
+	_dig_icon = null
 	_mg_mode_btn = null
-	_b1 = null
-	_b2 = null
-	_b3 = null
-	_b4 = null
-	_commander_panel = null
-	_actions_panel = null
+	_mg_index = -1
 
-	# Б1: имя отделения (позывной) вместо «КОМАНДИР» — портрет + 3 шкалы.
-	var callsign := String(_squad_data.get("callsign", ""))
-	var commander_title := callsign.to_upper() if callsign != "" else "КОМАНДИР"
-	var b1 := _make_block("CommanderBlock", commander_title)
-	_b1 = b1["panel"]
-	_b1.custom_minimum_size = Vector2(190.0, 0.0)
-	_b1.size_flags_horizontal = Control.SIZE_FILL
-	_bar_hbox.add_child(_b1)
-	_build_commander_panel(b1["body"])
-	_commander_panel = _b1
-
-	# Б2: состав — ряд плиток бойцов (expand под число бойцов).
-	var b2 := _make_block("RosterBlock", "СОСТАВ")
-	_b2 = b2["panel"]
-	_b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_b2.size_flags_stretch_ratio = 2.2
-	_bar_hbox.add_child(_b2)
-	_build_roster_block(b2["body"])
-
-	# Б3: оружие — блоки из WeaponDisplay (expand под число блоков).
-	var b3 := _make_block("WeaponsBlock", "ОРУЖИЕ")
-	_b3 = b3["panel"]
-	_b3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_b3.size_flags_stretch_ratio = 1.15
-	_bar_hbox.add_child(_b3)
-	_build_weapons_block(b3["body"])
-
-	# Б4: действия — режимы огня/пулемёта, СТОП, ОКОПАТЬСЯ.
-	var b4 := _make_block("ActionsBlock", "ДЕЙСТВИЯ")
-	_b4 = b4["panel"]
-	_b4.custom_minimum_size = Vector2(200.0, 0.0)
-	_b4.size_flags_horizontal = Control.SIZE_FILL
-	_bar_hbox.add_child(_b4)
-	_build_actions_panel(b4["body"])
-	_actions_panel = _b4
+	_build_commander_content(_left_body)
+	# Оружие строим до действий: сетке нужен список оружия для слота МГ.
+	_build_weapons_row()
+	_build_actions_grid(_right_body)
+	_build_roster_row()
+	_layout()
 
 
 ## UI-4: показать данные выбранного отряда в нижней полосе (и показать саму
@@ -851,32 +914,6 @@ func clear_squad_data() -> void:
 	set_squad_selected(DevFlags.fake_squad())
 
 
-## Блок нижней полосы: Panel + отступы + VBox с заголовком. Возвращает
-## {"panel": Panel, "body": VBoxContainer}. Фон прозрачный, рамка #66ff99
-## и угловые скобки — дешёвые (без FrameDecor).
-func _make_block(node_name: String, title: String) -> Dictionary:
-	var p := _make_panel(node_name)
-	p.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	p.add_theme_stylebox_override("panel", _make_block_style())
-	var margin := MarginContainer.new()
-	margin.name = "Margin"
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 8)
-	margin.add_theme_constant_override("margin_right", 8)
-	margin.add_theme_constant_override("margin_top", 5)
-	margin.add_theme_constant_override("margin_bottom", 6)
-	p.add_child(margin)
-	var v := VBoxContainer.new()
-	v.name = "Body"
-	v.add_theme_constant_override("separation", 3)
-	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_child(v)
-	v.add_child(_label(title, 9, PAL_TEXT))
-	_add_corners(p)
-	return {"panel": p, "body": v}
-
-
 ## Бойцы мок-отряда (пустой массив без флага).
 func _soldiers() -> Array:
 	var list = _squad_data.get("soldiers", [])
@@ -885,12 +922,10 @@ func _soldiers() -> Array:
 	return []
 
 
-## Б2: ряд плиток бойцов. Порядок фиксирован шаблоном отряда (порядок мока).
-## Один custom-control RosterStrip рисует все плитки за один проход (1 CanvasItem)
-## и сам делает hit-test по клику: 10 отдельных Control-плиток в UI-3 стоили
-## ~44 draw-calls и ~1.1 мс на Intel HD 4400. Блок Б2 при этом expand-контейнер,
-## поэтому полоса растягивается под число бойцов.
-func _build_roster_block(body: VBoxContainer) -> void:
+## Центр-низ: строка состава. Один RosterStrip рисует все плитки за один
+## проход (1 CanvasItem) и сам делает hit-test; ширина плитки =
+## (внутр.ширина - зазоры)/N по шаблону отряда, высота = внутр. высота строки.
+func _build_roster_row() -> void:
 	_roster = RosterStrip.new()
 	_roster.name = "RosterStrip"
 	_roster.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -908,20 +943,22 @@ func _build_roster_block(body: VBoxContainer) -> void:
 		})
 	_roster.fighters = fighters
 	_roster.fighter_clicked.connect(_on_fighter_clicked)
-	body.add_child(_roster)
+	_roster_margin.add_child(_roster)
 	_fighter_tiles = fighters
 
 
-## Б3: блоки оружия из адаптера. Состав — id оружия бойцов + записи БК мока;
-## WeaponDisplay.for_squad() ставит базовое (SG-71) первым и схлопывает MG в
-## один блок. Счётчик БК рисуется ВНУТРИ бокса (WeaponsStrip), блока «БОЕЗАПАС» нет.
-func _build_weapons_block(body: VBoxContainer) -> void:
+## Центр-верх: строка оружия. Боксы фиксированной ширины (WEAPON_BOX_W),
+## слева направо, SG-71 первым; высота = внутр. высота строки.
+## Состав — id оружия бойцов + записи БК; WeaponDisplay.for_squad() ставит
+## базовое (SG-71) первым и схлопывает MG в один блок. Счётчик БК — внутри.
+func _build_weapons_row() -> void:
 	_weapons_strip = WeaponsStrip.new()
 	_weapons_strip.name = "WeaponsStrip"
 	_weapons_strip.mouse_filter = Control.MOUSE_FILTER_STOP
 	_weapons_strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_weapons_strip.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_weapons_strip.custom_minimum_size = Vector2(120.0, 40.0)
+	_weapons_strip.block_width = WEAPON_BOX_W
 	_weapons_strip.weapon_clicked.connect(_on_weapon_clicked)
 
 	var ids: Array = []
@@ -966,7 +1003,7 @@ func _build_weapons_block(body: VBoxContainer) -> void:
 			data["ammo_total"] = int(st.get("ammo", entry["ammo_pool"]))
 		weapons.append(data)
 	_weapons_strip.weapons = weapons
-	body.add_child(_weapons_strip)
+	_weapon_margin.add_child(_weapons_strip)
 	_weapon_tiles = weapons
 
 
@@ -1000,20 +1037,50 @@ func _layout() -> void:
 	if vp.x < 16.0 or vp.y < 16.0:
 		vp = Vector2(1280.0, 720.0)
 	var h := vp.y
-	var bottom_h := maxf(h * BOTTOM_RATIO, 120.0)
-	var side_h := maxf(h * SIDE_RATIO, 200.0)
+
+	# LAYOUT v2: боковые панели 17%W × 40%H (низ вровень с экраном),
+	# центр между ними; оружие 80%..90%H, состав 90%..100%H.
+	var side_w := vp.x * SIDE_W_RATIO
+	var side_h := h * SIDE_H_RATIO
+	var side_top := h * SIDE_TOP_RATIO
+	if _left_panel != null:
+		_left_panel.position = Vector2(0.0, side_top)
+		_left_panel.size = Vector2(side_w, side_h)
+	if _right_panel != null:
+		_right_panel.position = Vector2(vp.x - side_w, side_top)
+		_right_panel.size = Vector2(side_w, side_h)
+	var center_x := side_w + LAYOUT_GAP
+	var center_w := maxf(vp.x - side_w * 2.0 - LAYOUT_GAP * 2.0, 120.0)
+	var wp_top := h * STRIP_WEAPON_TOP_RATIO
+	var wp_bottom := h * STRIP_WEAPON_BOTTOM_RATIO
+	var roster_top := h * STRIP_ROSTER_TOP_RATIO
+	if _weapon_row != null:
+		_weapon_row.position = Vector2(center_x, wp_top)
+		_weapon_row.size = Vector2(center_w, maxf(wp_bottom - wp_top, 24.0))
+	if _roster_row != null:
+		_roster_row.position = Vector2(center_x, roster_top)
+		_roster_row.size = Vector2(center_w, maxf(h - roster_top, 24.0))
 
 	# Низ: единая полоса на всю ширину. Якорь bottom (anchor_top/bottom=1),
 	# высота = 1/5 экрана через offset_top; содержимое — HBox с 4 блоками,
 	# поэтому геометрия тянется под разрешение без хардкода px.
-	if _squad_panel != null:
-		_squad_panel.offset_left = 0.0
-		_squad_panel.offset_right = 0.0
-		_squad_panel.offset_top = -bottom_h
-		_squad_panel.offset_bottom = 0.0
+	# Метрики внутри панелей: портрет = min(0.55 ширины, внутр.высота-70),
+	# но не шире, чем остаётся после трёх шкал (18×3 + зазор 10×2).
+	var inner_w := side_w - PANEL_PAD * 2.0
+	var inner_h := side_h - PANEL_PAD * 2.0
+	var bars_w := BAR_W * 3.0 + BAR_GAP * 2.0
+	_portrait_side = clampf(
+		minf(
+			minf(side_w * PORTRAIT_W_RATIO, inner_h - PORTRAIT_RESERVE),
+			inner_w - bars_w - 8.0
+		),
+		32.0, 300.0
+	)
+	_icon_side = clampf((inner_w - ICON_GAP) * 0.5, 28.0, ICON_CAP)
+	_apply_layout_metrics()
 
 	# Верх-лево: миникарта (квадрат, вписанный в свободную полосу).
-	var top_h := h - bottom_h - side_h - MARGIN * 2.0
+	var top_h := h * SIDE_TOP_RATIO - h * 0.20 - MARGIN * 2.0
 	var mm := clampf(top_h - 98.0, 96.0, 256.0)
 	_top_left.position = Vector2(MARGIN, MARGIN)
 	_top_left.size = Vector2(mm + 24.0, mm + 98.0)
@@ -1044,6 +1111,17 @@ func _layout() -> void:
 			_hint_label.size = Vector2(tr_w - 16.0, 14.0)
 
 
+## Применить метрики LAYOUT v2 к уже созданным контролам (портрет, шкалы,
+## иконки). Вызывается из _layout() и после пересборки содержимого.
+func _apply_layout_metrics() -> void:
+	if _portrait != null:
+		_portrait.custom_minimum_size = Vector2(_portrait_side, _portrait_side)
+	for bar in _bars:
+		bar.custom_minimum_size = Vector2(BAR_W, _portrait_side)
+	for icon in _icon_buttons:
+		icon.custom_minimum_size = Vector2(_icon_side, _icon_side)
+
+
 # ============================================================================
 # ДЕЙСТВИЯ (WIP-заглушки: меняют только визуальное состояние; геймплей позже)
 # ============================================================================
@@ -1060,10 +1138,13 @@ func _on_dig_in() -> void:
 	print("[UI-3] ОКОПАТЬСЯ: отряд окапывается (WIP)")
 
 
-## Переключает режим MG: обновляет текст кнопки Б4 и индикатор на блоке оружия Б3.
-func _on_mg_mode(button: Button) -> void:
-	var mode := "long" if button.button_pressed else "short"
-	button.text = "ПУЛЕМЁТ: ДЛИННЫЕ" if mode == "long" else "ПУЛЕМЁТ: КОРОТКИЕ"
+## Переключает режим MG: иконка/тултип кнопки (IconButton) и индикатор режима
+## на боксе оружия. Логика режима не переписывается — только визуал.
+func _on_mg_mode(button: IconButton) -> void:
+	if button == null:
+		return
+	button.toggled = not button.toggled
+	var mode := "long" if button.toggled else "short"
 	for w in _weapon_tiles:
 		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
 			w["mode"] = mode
@@ -1332,7 +1413,7 @@ class Bar extends Control:
 		var font: Font = get_theme_default_font()
 		if font == null:
 			font = ThemeDB.fallback_font
-		var track := Rect2(0.0, 17.0, w, h - 34.0)
+		var track := Rect2(0.0, 14.0, w, h - 28.0)
 		# Сначала прямоугольники (батчатся), потом строки: draw_line и
 		# чередование text/rect в UI-3 давали лишние draw-calls на шкалу.
 		draw_rect(track, Color(0.0, 0.0, 0.0, 0.55))
@@ -1351,8 +1432,8 @@ class Bar extends Control:
 				C_TEXT
 			)
 		draw_rect(track, C_FRAME, false, 1.0)
-		draw_string(font, Vector2(0.0, 11.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, 8, C_TEXT)
-		draw_string(font, Vector2(0.0, h - 4.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 8, C_TEXT)
+		draw_string(font, Vector2(0.0, 10.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
+		draw_string(font, Vector2(0.0, h - 3.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
 
 
 
@@ -1550,6 +1631,8 @@ class WeaponsStrip extends Control:
 
 	var weapons: Array = []
 	var hover_index := -1
+	## Фиксированная ширина бокса (LAYOUT v2): 150 px, слева направо.
+	var block_width := 150.0
 	signal weapon_clicked(index: int)
 
 	func _ready() -> void:
@@ -1563,11 +1646,9 @@ class WeaponsStrip extends Control:
 			queue_redraw()
 
 	func block_rect(i: int) -> Rect2:
-		var n := weapons.size()
-		if n <= 0:
+		if i < 0 or i >= weapons.size():
 			return Rect2()
-		var w := maxf((size.x - GAP * float(n - 1)) / float(n), 1.0)
-		return Rect2(i * (w + GAP), 0.0, w, size.y)
+		return Rect2(float(i) * (block_width + GAP), 0.0, block_width, size.y)
 
 	func _index_at(pos: Vector2) -> int:
 		for i in weapons.size():

@@ -22,6 +22,10 @@ const SHADOW_ITEMS := ["low", "high", "off"]
 @onready var back_button: Button = %BackButton
 ## PERF-4: тумблер WORLD_THROTTLE (создаётся кодом, чтобы не менять .tscn).
 var world_throttle_check: CheckBox = null
+## Разрешение окна и эксклюзивный fullscreen (тоже создаются кодом).
+var resolution_row: HBoxContainer = null
+var resolution_option: OptionButton = null
+var exclusive_fullscreen_check: CheckBox = null
 
 
 func _ready() -> void:
@@ -38,6 +42,7 @@ func _ready() -> void:
 	shadows_option.add_item("off")
 
 	_build_world_throttle_check()
+	_build_window_controls()
 	_sync_from_settings()
 
 	preset_option.item_selected.connect(_on_preset_selected)
@@ -49,6 +54,10 @@ func _ready() -> void:
 	vertex_snap_check.toggled.connect(_on_vertex_snap_toggled)
 	if world_throttle_check != null:
 		world_throttle_check.toggled.connect(_on_world_throttle_toggled)
+	if resolution_option != null:
+		resolution_option.item_selected.connect(_on_resolution_selected)
+	if exclusive_fullscreen_check != null:
+		exclusive_fullscreen_check.toggled.connect(_on_exclusive_fullscreen_toggled)
 	apply_button.pressed.connect(_on_apply_pressed)
 	back_button.pressed.connect(_on_back_pressed)
 
@@ -67,6 +76,49 @@ func _build_world_throttle_check() -> void:
 	graphics_tab.move_child(world_throttle_check, vertex_snap_check.get_index() + 1)
 
 
+## Разрешение окна (HBox Label + OptionButton) и чекбокс «Exclusive fullscreen»
+## в «Графике» после world_throttle_check. Создаются кодом, .tscn не правим.
+func _build_window_controls() -> void:
+	var graphics_tab := tabs.get_node_or_null("GraphicsTab") as VBoxContainer
+	if graphics_tab == null:
+		return
+
+	resolution_row = HBoxContainer.new()
+	resolution_row.name = "ResolutionRow"
+	resolution_row.add_theme_constant_override("separation", 12)
+
+	var resolution_label := Label.new()
+	resolution_label.name = "ResolutionLabel"
+	resolution_label.text = "Разрешение"
+	resolution_label.custom_minimum_size = Vector2(200, 0)
+	resolution_row.add_child(resolution_label)
+
+	resolution_option = OptionButton.new()
+	resolution_option.name = "ResolutionOption"
+	resolution_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	resolution_row.add_child(resolution_option)
+
+	for resolution in Settings.RESOLUTIONS:
+		resolution_option.add_item("%d x %d" % [resolution.x, resolution.y])
+
+	graphics_tab.add_child(resolution_row)
+
+	exclusive_fullscreen_check = CheckBox.new()
+	exclusive_fullscreen_check.name = "ExclusiveFullscreenCheck"
+	exclusive_fullscreen_check.text = "Exclusive fullscreen"
+	exclusive_fullscreen_check.tooltip_text = (
+		"Запускать игру в эксклюзивном полноэкранном режиме "
+		+ "(разрешение берётся из списка выше)."
+	)
+	graphics_tab.add_child(exclusive_fullscreen_check)
+
+	# Ставим оба контрола сразу после тумблера throttle.
+	var anchor_index := world_throttle_check.get_index() if world_throttle_check != null else -1
+	if anchor_index >= 0:
+		graphics_tab.move_child(resolution_row, anchor_index + 1)
+		graphics_tab.move_child(exclusive_fullscreen_check, anchor_index + 2)
+
+
 func _sync_from_settings() -> void:
 	scale_slider.set_value_no_signal(Settings.render_scale)
 	_update_scale_label()
@@ -78,7 +130,27 @@ func _sync_from_settings() -> void:
 	vertex_snap_check.set_pressed_no_signal(Settings.vertex_snap)
 	if world_throttle_check != null:
 		world_throttle_check.set_pressed_no_signal(Settings.world_throttle)
+	if resolution_option != null:
+		var index := _find_resolution_index(Settings.window_width, Settings.window_height)
+		if index < 0:
+			index = _find_resolution_index(
+				Settings.WINDOW_WIDTH_DEFAULT,
+				Settings.WINDOW_HEIGHT_DEFAULT
+			)
+		resolution_option.select(index if index >= 0 else 0)
+	if exclusive_fullscreen_check != null:
+		exclusive_fullscreen_check.set_pressed_no_signal(Settings.exclusive_fullscreen)
 	_refresh_preset_selection()
+
+
+## Индекс разрешения в Settings.RESOLUTIONS или -1.
+func _find_resolution_index(width: int, height: int) -> int:
+	var resolutions: Array = Settings.RESOLUTIONS
+	for i in resolutions.size():
+		var resolution: Vector2i = resolutions[i]
+		if resolution.x == width and resolution.y == height:
+			return i
+	return -1
 
 
 func _refresh_preset_selection() -> void:
@@ -137,6 +209,25 @@ func _on_vertex_snap_toggled(pressed: bool) -> void:
 ## PERF-4: применяется сразу, как остальные опции (боёвка читает при старте).
 func _on_world_throttle_toggled(pressed: bool) -> void:
 	Settings.world_throttle = pressed
+
+
+## Разрешение применяется сразу, чтобы изменение окна было видно.
+func _on_resolution_selected(index: int) -> void:
+	if resolution_option == null:
+		return
+	var resolutions: Array = Settings.RESOLUTIONS
+	if index < 0 or index >= resolutions.size():
+		return
+	var resolution: Vector2i = resolutions[index]
+	Settings.window_width = resolution.x
+	Settings.window_height = resolution.y
+	Settings.apply()
+
+
+## Галочка эксклюзивного fullscreen; сохраняется на «Применить».
+func _on_exclusive_fullscreen_toggled(pressed: bool) -> void:
+	Settings.exclusive_fullscreen = pressed
+	Settings.apply()
 
 
 func _on_apply_pressed() -> void:
