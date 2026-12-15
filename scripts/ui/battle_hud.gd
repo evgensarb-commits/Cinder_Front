@@ -64,6 +64,8 @@ const STRIP_H_MIN := 90.0
 const STRIP_H_MAX := 130.0
 const ROW_LINE_H := 1.0
 const WEAPON_BOX_W := 150.0
+## UI-9c: окно тактической карты — все текущие размеры /1.5.
+const MAP_SCALE := 2.0 / 3.0
 
 const THEME_BATTLE := "res://assets/theme/battle_theme.tres"
 const THEME_BASE := "res://assets/theme/cinder_theme.tres"
@@ -108,7 +110,9 @@ var _minimap_frame: FrameDecor
 var _minimap_marker: ColorRect
 var _minimap_buttons: HBoxContainer
 var _map_label: Label
+var _map_title: Label
 var _readout_label: Label
+var _top_left_frame: FrameDecor
 ## UI-3/UI-8: нижняя сборка (LAYOUT v2): левая панель командира, правая —
 ## действий, центр — строка оружия + строка состава.
 var _squad_panel: Panel
@@ -295,11 +299,12 @@ func _label(text: String, font_size: int, color: Color) -> Label:
 	return l
 
 
-func _add_frame(panel: Control) -> void:
+func _add_frame(panel: Control) -> FrameDecor:
 	var f := FrameDecor.new()
 	f.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(f)
 	f.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	return f
 
 
 ## UI-3: дешёвые угловые скобки #66ff99 (8 линий, без градиента/сканлайнов)
@@ -353,9 +358,10 @@ func _build_top_left() -> void:
 	_top_left.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(_top_left)
 
-	var title := _label("ТАКТИЧЕСКАЯ КАРТА", 11, PAL_TEXT)
-	title.position = Vector2(12.0, 8.0)
-	_top_left.add_child(title)
+	# UI-9c: размеры окна карты /1.5; шрифты = max(10, текущий/1.5).
+	_map_title = _label("ТАКТИЧЕСКАЯ КАРТА", maxi(10, int(round(11.0 / 1.5))), PAL_TEXT)
+	_map_title.position = Vector2(12.0, 8.0)
+	_top_left.add_child(_map_title)
 
 	_minimap = TextureRect.new()
 	_minimap.name = "Minimap"
@@ -378,33 +384,39 @@ func _build_top_left() -> void:
 	_minimap_marker.name = "CameraMarker"
 	_minimap_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_minimap_marker.color = PAL_MAIN
-	_minimap_marker.size = Vector2(8.0, 8.0)
+	_minimap_marker.size = Vector2(8.0, 8.0) * MAP_SCALE
 	_top_left.add_child(_minimap_marker)
 
 	_minimap_buttons = HBoxContainer.new()
-	_minimap_buttons.add_theme_constant_override("separation", 6)
+	_minimap_buttons.add_theme_constant_override("separation", 4)
 	_minimap_buttons.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_left.add_child(_minimap_buttons)
 
-	var menu_btn := _make_button("МЕНЮ", "Внутреннее меню (Esc).")
+	var menu_btn := _make_button("МЕНЮ", "Внутреннее меню (Esc).", 18.0)
+	menu_btn.add_theme_font_size_override("font_size", 12)
 	menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	menu_btn.pressed.connect(toggle_pause)
 	_minimap_buttons.add_child(menu_btn)
 
-	var journal_btn := _make_button("ЖУРНАЛ", "Полевой журнал: условия сценария.")
+	var journal_btn := _make_button("ЖУРНАЛ", "Полевой журнал: условия сценария.", 18.0)
+	journal_btn.add_theme_font_size_override("font_size", 12)
 	journal_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	journal_btn.pressed.connect(_toggle_journal)
 	_minimap_buttons.add_child(journal_btn)
 
-	_map_label = _label("КАРТА: —", 9, PAL_DIM.lightened(0.35))
+	_map_label = _label("КАРТА: —", 10, PAL_DIM.lightened(0.35))
 	_map_label.clip_text = true
 	_top_left.add_child(_map_label)
 
-	_readout_label = _label("FPS —", 9, PAL_DIM.lightened(0.35))
+	_readout_label = _label("FPS —", 10, PAL_DIM.lightened(0.35))
 	_readout_label.clip_text = true
 	_top_left.add_child(_readout_label)
 
-	_add_frame(_top_left)
+	_top_left_frame = _add_frame(_top_left)
+	if _top_left_frame != null:
+		_top_left_frame.decor_scale = MAP_SCALE
+	if _minimap_frame != null:
+		_minimap_frame.decor_scale = MAP_SCALE
 
 
 # --- верх-право: вызов подкреплений (UI-4) ---------------------------------
@@ -1087,23 +1099,19 @@ func _layout() -> void:
 	_center_h = _left_h
 	_weapon_h = (_center_h - ROW_LINE_H) * 0.5
 	_roster_h = _center_h - ROW_LINE_H - _weapon_h
-	# Панель действий уменьшаем ровно на ту же величину (delta): её верх
-	# опускается, сетка 6×6 сжимается, сокетов по-прежнему 36.
-	var grid_old := (
-		float(SOCKET_COLS)
-		* ((side_w - PANEL_PAD * 2.0 - float(SOCKET_COLS - 1) * SOCKET_GAP) / float(SOCKET_COLS))
-		+ float(SOCKET_COLS - 1) * SOCKET_GAP
-	)
+	# v5: сетка действий растягивается на ВЕСЬ внутренний rect панели:
+	# cell = (side_w - 2*margin - 5*gap)/6, высота панели = по сетке.
 	var delta := maxf(prev_center_h - _center_h, 0.0)
-	var grid_side := maxf(
-		grid_old - delta, float(SOCKET_COLS) * 10.0 + float(SOCKET_COLS - 1) * SOCKET_GAP
-	)
 	_socket_cell = maxf(
-		(grid_side - float(SOCKET_COLS - 1) * SOCKET_GAP) / float(SOCKET_COLS), 8.0
+		(side_w - PANEL_PAD * 2.0 - float(SOCKET_COLS - 1) * SOCKET_GAP)
+		/ float(SOCKET_COLS),
+		8.0
 	)
-	grid_side = float(SOCKET_COLS) * _socket_cell + float(SOCKET_COLS - 1) * SOCKET_GAP
+	var grid_side := float(SOCKET_COLS) * _socket_cell + float(SOCKET_COLS - 1) * SOCKET_GAP
 	_right_h = PANEL_PAD + TITLE_H + TITLE_GAP + grid_side + PANEL_PAD
 	_icon_side = clampf(2.0 * _socket_cell + SOCKET_GAP, 24.0, 140.0)
+	# Опорная высота правой панели ДО v5 (нужна только для /1.5 карты).
+	var map_ref_right_h := maxf(_right_h - delta, 0.0)
 	if _left_panel != null:
 		_left_panel.position = Vector2(0.0, h - _left_h)
 		_left_panel.size = Vector2(side_w, _left_h)
@@ -1127,24 +1135,29 @@ func _layout() -> void:
 		_row_separator.size = Vector2(center_w, ROW_LINE_H)
 	_apply_layout_metrics()
 
-	# Верх-лево: миникарта (квадрат, вписанный в свободную полосу).
-	var bottom_h := maxf(_center_h, maxf(_left_h, _right_h))
-	var top_h := maxf(h - bottom_h - h * 0.20 - MARGIN * 2.0, 120.0)
-	var mm := clampf(top_h - 98.0, 96.0, 256.0)
+	# Верх-лево: окно тактической карты — все текущие размеры /1.5.
+	# Якорь top-left и позиция (MARGIN, MARGIN) не меняются.
+	var s := MAP_SCALE
+	var ref_bottom := maxf(maxf(_left_h, _center_h), map_ref_right_h)
+	var ref_top_h := maxf(h - ref_bottom - h * 0.20 - MARGIN * 2.0, 120.0)
+	var ref_mm := clampf(ref_top_h - 98.0, 96.0, 256.0)
+	var mm := ref_mm * s
 	_top_left.position = Vector2(MARGIN, MARGIN)
-	_top_left.size = Vector2(mm + 24.0, mm + 98.0)
-	_minimap.position = Vector2(12.0, 26.0)
+	_top_left.size = Vector2(mm + 24.0 * s, mm + 98.0 * s)
+	_map_title.position = Vector2(12.0 * s, 8.0 * s)
+	_minimap.position = Vector2(12.0 * s, 26.0 * s)
 	_minimap.size = Vector2(mm, mm)
 	_minimap_tint.position = _minimap.position
 	_minimap_tint.size = _minimap.size
 	_minimap_frame.position = _minimap.position
 	_minimap_frame.size = _minimap.size
-	_minimap_buttons.position = Vector2(12.0, 26.0 + mm + 8.0)
-	_minimap_buttons.size = Vector2(mm, 26.0)
-	_map_label.position = Vector2(12.0, 26.0 + mm + 8.0 + 26.0 + 4.0)
-	_map_label.size = Vector2(mm, 13.0)
-	_readout_label.position = Vector2(12.0, 26.0 + mm + 8.0 + 26.0 + 4.0 + 13.0)
-	_readout_label.size = Vector2(mm, 13.0)
+	_minimap_marker.size = Vector2(8.0, 8.0) * s
+	_minimap_buttons.position = Vector2(12.0 * s, (26.0 + ref_mm + 8.0) * s)
+	_minimap_buttons.size = Vector2(mm, 26.0 * s)
+	_map_label.position = Vector2(12.0 * s, (26.0 + ref_mm + 8.0 + 26.0 + 4.0) * s)
+	_map_label.size = Vector2(mm, 13.0 * s)
+	_readout_label.position = Vector2(12.0 * s, (26.0 + ref_mm + 8.0 + 26.0 + 4.0 + 13.0) * s)
+	_readout_label.size = Vector2(mm, 13.0 * s)
 
 	# Верх-право: кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» + подсказка режима вызова.
 	if _top_right != null:
@@ -1407,12 +1420,16 @@ func _build_journal_overlay() -> Control:
 class FrameDecor extends Control:
 	const C_FRAME := Color(0.4, 1.0, 0.6, 1.0)
 	const C_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)
+	## UI-9c: масштаб декора (1/1.5 для уменьшенного окна карты).
+	var decor_scale := 1.0
 
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
 		if w < 4.0 or h < 4.0:
 			return
+		var s := decor_scale
+		var lw := maxf(2.0 * s, 1.0)
 		# Градиент до половины панели (декоративная заливка).
 		var steps := 8
 		var gh := h * 0.5
@@ -1426,27 +1443,29 @@ class FrameDecor extends Control:
 		var sy := 2.0
 		while sy < h - 2.0:
 			draw_line(Vector2(1.0, sy), Vector2(w - 1.0, sy), Color(0.4, 1.0, 0.6, 0.028), 1.0)
-			sy += 4.0
+			sy += 4.0 * s
 		# Угловые скобки: двойная линия (толстая + тонкая внутри).
-		var l := minf(18.0, minf(w, h) * 0.22)
-		draw_line(Vector2(0.0, 0.0), Vector2(l, 0.0), C_FRAME, 2.0)
-		draw_line(Vector2(0.0, 0.0), Vector2(0.0, l), C_FRAME, 2.0)
-		draw_line(Vector2(w, 0.0), Vector2(w - l, 0.0), C_FRAME, 2.0)
-		draw_line(Vector2(w, 0.0), Vector2(w, l), C_FRAME, 2.0)
-		draw_line(Vector2(0.0, h), Vector2(l, h), C_FRAME, 2.0)
-		draw_line(Vector2(0.0, h), Vector2(0.0, h - l), C_FRAME, 2.0)
-		draw_line(Vector2(w, h), Vector2(w - l, h), C_FRAME, 2.0)
-		draw_line(Vector2(w, h), Vector2(w, h - l), C_FRAME, 2.0)
-		var l2 := maxf(l - 6.0, 4.0)
+		var l := minf(18.0 * s, minf(w, h) * 0.22)
+		draw_line(Vector2(0.0, 0.0), Vector2(l, 0.0), C_FRAME, lw)
+		draw_line(Vector2(0.0, 0.0), Vector2(0.0, l), C_FRAME, lw)
+		draw_line(Vector2(w, 0.0), Vector2(w - l, 0.0), C_FRAME, lw)
+		draw_line(Vector2(w, 0.0), Vector2(w, l), C_FRAME, lw)
+		draw_line(Vector2(0.0, h), Vector2(l, h), C_FRAME, lw)
+		draw_line(Vector2(0.0, h), Vector2(0.0, h - l), C_FRAME, lw)
+		draw_line(Vector2(w, h), Vector2(w - l, h), C_FRAME, lw)
+		draw_line(Vector2(w, h), Vector2(w, h - l), C_FRAME, lw)
+		var inset := 4.0 * s
+		var l2 := maxf(l - 6.0 * s, 4.0 * s)
 		var soft := Color(0.4, 1.0, 0.6, 0.45)
-		draw_line(Vector2(4.0, 4.0), Vector2(4.0 + l2, 4.0), soft, 1.0)
-		draw_line(Vector2(4.0, 4.0), Vector2(4.0, 4.0 + l2), soft, 1.0)
-		draw_line(Vector2(w - 4.0, 4.0), Vector2(w - 4.0 - l2, 4.0), soft, 1.0)
-		draw_line(Vector2(w - 4.0, 4.0), Vector2(w - 4.0, 4.0 + l2), soft, 1.0)
-		draw_line(Vector2(4.0, h - 4.0), Vector2(4.0 + l2, h - 4.0), soft, 1.0)
-		draw_line(Vector2(4.0, h - 4.0), Vector2(4.0, h - 4.0 - l2), soft, 1.0)
-		draw_line(Vector2(w - 4.0, h - 4.0), Vector2(w - 4.0 - l2, h - 4.0), soft, 1.0)
-		draw_line(Vector2(w - 4.0, h - 4.0), Vector2(w - 4.0, h - 4.0 - l2), soft, 1.0)
+		var soft_w := maxf(s, 0.6)
+		draw_line(Vector2(inset, inset), Vector2(inset + l2, inset), soft, soft_w)
+		draw_line(Vector2(inset, inset), Vector2(inset, inset + l2), soft, soft_w)
+		draw_line(Vector2(w - inset, inset), Vector2(w - inset - l2, inset), soft, soft_w)
+		draw_line(Vector2(w - inset, inset), Vector2(w - inset, inset + l2), soft, soft_w)
+		draw_line(Vector2(inset, h - inset), Vector2(inset + l2, h - inset), soft, soft_w)
+		draw_line(Vector2(inset, h - inset), Vector2(inset, h - inset - l2), soft, soft_w)
+		draw_line(Vector2(w - inset, h - inset), Vector2(w - inset - l2, h - inset), soft, soft_w)
+		draw_line(Vector2(w - inset, h - inset), Vector2(w - inset, h - inset - l2), soft, soft_w)
 
 
 ## Вертикальная шкала (HP / мораль / опыт): заголовок, трек, зелёная заливка, значение.

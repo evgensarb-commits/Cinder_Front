@@ -18,8 +18,9 @@ enum Kind { FIRE, STOP, MG, DIG }
 
 const ICON_DIR := "res://assets/ui/icons/"
 const ICON_RES := 64
-## Иконка занимает 90% стороны кнопки (крупнее для читаемости лент/деталей).
-const ICON_FILL := 0.90
+## Иконка занимает 70% стороны кнопки (v5); обрезка полей сохраняет крупный
+## рисунок, поэтому детали (ленты) остаются читаемыми.
+const ICON_FILL := 0.70
 const FLASH_TIME := 0.08
 const HOVER_MODULATE := 1.25
 const FLASH_MODULATE := 1.6
