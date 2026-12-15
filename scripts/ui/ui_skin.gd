@@ -14,29 +14,58 @@ const FONT_CANDIDATES := [
 const TOOLTIP_BG := Color(0.023529, 0.137255, 0.058824, 1.0) # #06230f
 const TOOLTIP_BORDER := Color(0.4, 1.0, 0.6, 1.0) # #66ff99
 
-## Один общий материал на весь UI (v8): сканы не должны плодиться при
-## пересоздании панелей/боксов.
+## Один общий материал на весь UI (v8/v10): сканы не должны плодиться при
+## пересоздании панелей/боксов. noise_tex 4x256 создаётся один раз на процесс.
+const SCANLINE_STRENGTH_DEFAULT := 0.30
 static var _scanline_material: ShaderMaterial = null
+static var _scanline_noise: NoiseTexture2D = null
+static var _scanline_strength := SCANLINE_STRENGTH_DEFAULT
 
 
-## v8: наложить динамические скан-линии на Control (панель/бокс/кнопку/карту).
-## Дочерится ColorRect на весь rect, мышь не ловит; материал общий.
+## v10: наложить зелёные additive-скан-линии на Control (только топ-панели).
+## Дочерится ColorRect на весь rect, мышь не ловит; материал/текстура общие.
 static func add_scanlines(ctrl: Control) -> void:
 	if ctrl == null or ctrl.has_node("Scanlines"):
 		return
+	_ensure_scanline_material()
 	if _scanline_material == null:
-		var shader := load(SCANLINES_SHADER) as Shader
-		if shader == null:
-			return
-		_scanline_material = ShaderMaterial.new()
-		_scanline_material.shader = shader
+		return
 	var rect := ColorRect.new()
 	rect.name = "Scanlines"
 	rect.color = Color(1.0, 1.0, 1.0, 1.0)
 	rect.material = _scanline_material
+	rect.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl.add_child(rect)
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## v10: сила сканов (0.0 = выключить полностью). Для замеров/слабого железа.
+static func set_scanlines_strength(value: float) -> void:
+	_scanline_strength = clampf(value, 0.0, 1.0)
+	if _scanline_material != null:
+		_scanline_material.set_shader_parameter("strength", _scanline_strength)
+
+
+static func _ensure_scanline_material() -> void:
+	if _scanline_material != null:
+		return
+	var shader := load(SCANLINES_SHADER) as Shader
+	if shader == null:
+		return
+	if _scanline_noise == null:
+		var fnl := FastNoiseLite.new()
+		fnl.frequency = 0.35
+		_scanline_noise = NoiseTexture2D.new()
+		_scanline_noise.width = 4
+		_scanline_noise.height = 256
+		_scanline_noise.seamless = true
+		_scanline_noise.generate_mipmaps = false
+		_scanline_noise.noise = fnl
+	_scanline_material = ShaderMaterial.new()
+	_scanline_material.shader = shader
+	_scanline_material.set_shader_parameter("noise_tex", _scanline_noise)
+	_scanline_material.set_shader_parameter("strength", _scanline_strength)
 
 
 static func apply_font(theme: Theme) -> void:

@@ -1,20 +1,27 @@
 shader_type canvas_item;
-render_mode blend_mul;
+render_mode blend_add;
 
-// v9: CRT-реализм — случайные быстрые линии, а не регулярная сетка.
-// Линии 2px, случайны по y и яркости (~6% строк), живут ~1/14 с, дрейф 260 px/s;
-// плюс одна быстрая катящаяся полоса. Один общий ShaderMaterial на весь UI.
-float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+// v10: зелёные светящиеся CRT-линии (additive). Случайные по y (noise 4x256,
+// REPEAT), живут ~1/14 с, дрейф 260 px/s + катящаяся полоса.
+// strength=0 полностью выключает линии (для замеров/слабого железа).
+uniform sampler2D noise_tex : repeat_enable;
+uniform float strength : hint_range(0.0, 1.0) = 0.30;
+uniform float speed = 260.0;
+
+varying float off;
+
+void vertex() {
+	off = fract(sin(floor(TIME * 14.0) * 12.9898) * 43758.5453);
 }
 
 void fragment() {
-	float y = FRAGCOORD.y + TIME * 260.0;          // быстрый дрейф вверх
-	float cell = floor(y / 2.0);
-	float tick = floor(TIME * 14.0);                // перерандом ~14 Гц
-	float r = hash(vec2(cell, tick));
-	float line = step(0.94, r) * (0.4 + 0.6 * hash(vec2(cell + 13.7, tick)));
+	float y = (FRAGCOORD.y + TIME * speed) / 256.0 + off;
+	// Колонка 1 из 4 (UV 0.375): в сгенерированном noise 4x256 именно она даёт
+	// ~6% строк > 0.78 (как в ТЗ); UV 0.5 попадает на границу колонок и гасит
+	// яркость lines из-за линейной фильтрации.
+	float n = texture(noise_tex, vec2(0.375, y)).r;
+	float line = smoothstep(0.78, 0.96, n);
 	float roll = fract(FRAGCOORD.y / 900.0 + TIME * 0.7);
 	float band = smoothstep(0.0, 0.015, roll) * (1.0 - smoothstep(0.03, 0.05, roll));
-	COLOR = vec4(vec3(1.0 - 0.25 * line - 0.12 * band), 1.0);
+	COLOR = vec4(vec3(0.21, 1.0, 0.44) * strength * (line + 0.35 * band), 1.0);
 }

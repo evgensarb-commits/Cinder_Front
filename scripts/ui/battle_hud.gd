@@ -1159,7 +1159,7 @@ func _layout() -> void:
 	var ref_mm := clampf(ref_top_h - 98.0, 96.0, 256.0)
 	var mm := ref_mm * s
 	_top_left.position = Vector2(MARGIN, MARGIN)
-	_top_left.size = Vector2(mm + 24.0 * s, mm + 98.0 * s)
+	_top_left.size = Vector2(mm + 24.0 * s, mm + 98.0 * s + 6.0)
 	_map_title.position = Vector2(12.0 * s, 8.0 * s)
 	_minimap.position = Vector2(12.0 * s, 26.0 * s)
 	_minimap.size = Vector2(mm, mm)
@@ -1170,10 +1170,12 @@ func _layout() -> void:
 	_minimap_marker.size = Vector2(8.0, 8.0) * s
 	_minimap_buttons.position = Vector2(12.0 * s, (26.0 + ref_mm + 8.0) * s)
 	_minimap_buttons.size = Vector2(mm, 26.0 * s)
-	_map_label.position = Vector2(12.0 * s, (26.0 + ref_mm + 8.0 + 26.0 + 4.0) * s)
-	_map_label.size = Vector2(mm, 13.0 * s)
-	_readout_label.position = Vector2(12.0 * s, (26.0 + ref_mm + 8.0 + 26.0 + 4.0 + 13.0) * s)
-	_readout_label.size = Vector2(mm, 13.0 * s)
+	# Шрифты ≥10px: строки не масштабируем ниже высоты шрифта, иначе наложение.
+	var labels_y := (26.0 + ref_mm + 8.0) * s + 18.0 + 5.0
+	_map_label.position = Vector2(12.0 * s, labels_y)
+	_map_label.size = Vector2(mm, 12.0)
+	_readout_label.position = Vector2(12.0 * s, labels_y + 12.0)
+	_readout_label.size = Vector2(mm, 12.0)
 
 	# Верх-право: кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» + подсказка режима вызова.
 	if _top_right != null:
@@ -1782,13 +1784,15 @@ class WeaponsStrip extends Control:
 	static func _gradient_style() -> StyleBoxTexture:
 		if _grad_style != null:
 			return _grad_style
-		var c := Color(0.207843, 1.0, 0.435294, 1.0)  # #35ff6f
+		# v10: тёмная полупрозрачная база + приглушённый зелёный снизу;
+		# мир сквозь верх бокса виден (~58% пропускания), но бокс не сливается
+		# с пустыней. Белый силуэт (blend_add) и ammo-заливка — как раньше.
 		var grad := Gradient.new()
-		grad.offsets = PackedFloat32Array([0.0, 0.45, 1.0])
+		grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
 		grad.colors = PackedColorArray([
-			Color(c.r, c.g, c.b, 0.0),
-			Color(c.r, c.g, c.b, 0.10),
-			Color(c.r, c.g, c.b, 0.32),
+			Color(0.016, 0.086, 0.039, 0.42),
+			Color(0.040, 0.160, 0.080, 0.40),
+			Color(0.090, 0.500, 0.230, 0.52),
 		])
 		var tex := GradientTexture2D.new()
 		tex.gradient = grad
