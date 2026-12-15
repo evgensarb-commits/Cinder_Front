@@ -128,6 +128,7 @@ var _center_panel: Panel
 var _backdrop_rects: Array[ColorRect] = []
 var _monolith_frame: MonolithFrame = null
 var _bar_overlay: Control = null
+var _roster_scan: Control = null
 var _tower_overlay: Control = null
 var _weapon_row: Panel
 var _roster_row: Panel
@@ -827,12 +828,11 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
-	# v11: МОНОЛИТНАЯ нижняя сборка. Один полупрозрачный фон (мир виден ~58%)
-	# под всеми блоками: плита низа на всю ширину + «башня» действий справа.
-	# Чёрных opaque-заплаток нет; отдельные панели своих фонов не имеют.
-	const MONOLITH_BG := Color(0.020, 0.100, 0.050, 0.42)
+	# v12: фон только у командира/ростера/башни действий. Строка оружия
+	# остаётся прозрачной справа от последнего бокса — чистый мир без тинта.
+	const MONOLITH_BG := Color(0.012, 0.060, 0.030, 0.70)
 	_backdrop_rects.clear()
-	for i in 2:
+	for i in 3:
 		var bd := ColorRect.new()
 		bd.name = "MonolithBackdrop%d" % i
 		bd.color = MONOLITH_BG
@@ -873,12 +873,16 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_child(_roster_row)
 	_roster_margin = _make_row_margin(_roster_row)
 
-	# Общие скан-линии: одна плита (низ) + башня действий (справа сверху).
-	# Два оверлея на всю сборку вместо оверлеев на каждом блоке.
+	# Скан-линии: зона левее/равно последнему боксу + ростер + башня.
+	# Справа от боксов — чистый мир без оверлея и без тинта.
 	_bar_overlay = Control.new()
 	_bar_overlay.name = "MonolithBarScan"
 	_bar_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_squad_panel.add_child(_bar_overlay)
+	_roster_scan = Control.new()
+	_roster_scan.name = "RosterScan"
+	_roster_scan.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_child(_roster_scan)
 	_tower_overlay = Control.new()
 	_tower_overlay.name = "MonolithTowerScan"
 	_tower_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -886,8 +890,9 @@ func _build_squad_panel() -> void:
 
 	_rebuild_squad_content()
 	_layout()
-	# v10c: по одному оверлею на монолитную плиту и на башню действий.
+	# v10c: оверлеи на зоны монолита (материал общий).
 	UISkin.add_scanlines(_bar_overlay)
+	UISkin.add_scanlines(_roster_scan)
 	UISkin.add_scanlines(_tower_overlay)
 
 
@@ -1179,29 +1184,41 @@ func _layout() -> void:
 	if _roster_row != null:
 		_roster_row.position = Vector2(center_x, center_y + _weapon_h)
 		_roster_row.size = Vector2(center_w, _roster_h)
-	# v11: фон монолита — 2 неперекрывающихся прямоугольника (низ + башня),
-	# один полупрозрачный цвет; «окно» строки оружия больше не нужно.
-	if _backdrop_rects.size() == 2:
+	# v12: фон только у командира/ростера/действий. Оружейная строка не
+	# затемняется справа от последнего бокса: там должен быть чистый мир.
+	if _backdrop_rects.size() == 3:
 		var right_top := h - _right_h
 		var right_left := vp.x - side_w
+		var weapon_end := center_x + (
+			_weapon_row.size.x if (_weapon_row != null and _weapon_row.visible) else 0.0
+		)
+		weapon_end = clampf(weapon_end, center_x, right_left)
 		var roster_y := center_y + _weapon_h
+		# командир: левая зона до низа;
 		_backdrop_rects[0].position = Vector2(0.0, center_y)
-		_backdrop_rects[0].size = Vector2(vp.x, h - center_y)
-		_backdrop_rects[1].position = Vector2(right_left, right_top)
-		_backdrop_rects[1].size = Vector2(side_w, maxf(center_y - right_top, 0.0))
-		# Единая рамка/разделители и общие скан-оверлеи монолита.
+		_backdrop_rects[0].size = Vector2(center_x, h - center_y)
+		# ростер: с верха ростера до низа на всю ширину;
+		_backdrop_rects[1].position = Vector2(center_x, roster_y)
+		_backdrop_rects[1].size = Vector2(vp.x - center_x, h - roster_y)
+		# действия: башня от верха действий до верха ростера;
+		_backdrop_rects[2].position = Vector2(right_left, right_top)
+		_backdrop_rects[2].size = Vector2(side_w, maxf(roster_y - right_top, 0.0))
 		if _monolith_frame != null:
 			_monolith_frame.position = Vector2.ZERO
 			_monolith_frame.size = vp
 			_monolith_frame.set_geometry(
-				center_y, right_top, right_left, h, center_x, roster_y, vp.x
+				center_y, right_top, right_left, h, center_x, roster_y, weapon_end, vp.x
 			)
+		# Скан-линии только над зонами с фоном (мир справа от боксов — чистый).
 		if _bar_overlay != null:
 			_bar_overlay.position = Vector2(0.0, center_y)
-			_bar_overlay.size = Vector2(vp.x, h - center_y)
+			_bar_overlay.size = Vector2(weapon_end, h - center_y)
+		if _roster_scan != null:
+			_roster_scan.position = Vector2(weapon_end, roster_y)
+			_roster_scan.size = Vector2(vp.x - weapon_end, h - roster_y)
 		if _tower_overlay != null:
 			_tower_overlay.position = Vector2(right_left, right_top)
-			_tower_overlay.size = Vector2(side_w, maxf(center_y - right_top, 0.0))
+			_tower_overlay.size = Vector2(side_w, maxf(roster_y - right_top, 0.0))
 	_apply_layout_metrics()
 
 	# Верх-лево: окно тактической карты — все текущие размеры /1.5.
@@ -1596,11 +1613,13 @@ class MonolithFrame extends Control:
 	var bar_bottom := 0.0
 	var side_x := 0.0
 	var roster_y := 0.0
+	var weapon_end := 0.0
 	var right_edge := 0.0
 
 	func set_geometry(
 			bar_top_: float, tower_top_: float, tower_left_: float,
-			bar_bottom_: float, side_x_: float, roster_y_: float, right_edge_: float
+			bar_bottom_: float, side_x_: float, roster_y_: float,
+			weapon_end_: float, right_edge_: float
 		) -> void:
 		bar_top = bar_top_
 		tower_top = tower_top_
@@ -1608,6 +1627,7 @@ class MonolithFrame extends Control:
 		bar_bottom = bar_bottom_
 		side_x = side_x_
 		roster_y = roster_y_
+		weapon_end = weapon_end_
 		right_edge = right_edge_
 		queue_redraw()
 
@@ -1616,12 +1636,15 @@ class MonolithFrame extends Control:
 			return
 		# Внутренние стыки блоков — РОВНО одна линия 1px (#17803a).
 		draw_line(Vector2(side_x, bar_top), Vector2(side_x, bar_bottom), C_LINE, 1.0)
-		draw_line(Vector2(tower_left, tower_top), Vector2(tower_left, bar_bottom), C_LINE, 1.0)
-		draw_line(Vector2(side_x, roster_y), Vector2(tower_left, roster_y), C_LINE, 1.0)
-		# Внешний силуэт: ДВОЙНАЯ линия #35ff6f 1px с зазором 2px.
+		draw_line(Vector2(tower_left, roster_y), Vector2(tower_left, bar_bottom), C_LINE, 1.0)
+		draw_line(Vector2(side_x, roster_y), Vector2(weapon_end, roster_y), C_LINE, 1.0)
+		# Внешний силуэт: ОДНА линия #35ff6f 1px, ступенька после последнего
+		# оружейного бокса вниз до верха ростера; башня действий выше центра.
 		var outer := PackedVector2Array([
 			Vector2(0.0, bar_top),
-			Vector2(tower_left, bar_top),
+			Vector2(weapon_end, bar_top),
+			Vector2(weapon_end, roster_y),
+			Vector2(tower_left, roster_y),
 			Vector2(tower_left, tower_top),
 			Vector2(right_edge, tower_top),
 			Vector2(right_edge, bar_bottom),
@@ -1629,18 +1652,10 @@ class MonolithFrame extends Control:
 			Vector2(0.0, bar_top),
 		])
 		draw_polyline(outer, C_OUTER, 1.0, true)
-		var inner := PackedVector2Array([
-			Vector2(2.0, bar_top + 2.0),
-			Vector2(tower_left - 2.0, bar_top + 2.0),
-			Vector2(tower_left - 2.0, tower_top + 2.0),
-			Vector2(right_edge - 2.0, tower_top + 2.0),
-			Vector2(right_edge - 2.0, bar_bottom - 2.0),
-			Vector2(2.0, bar_bottom - 2.0),
-			Vector2(2.0, bar_top + 2.0),
-		])
-		draw_polyline(inner, C_OUTER, 1.0, true)
 		# Угловые скобки по внешним углам (ui_corner-стиль).
 		_corner(Vector2(0.0, bar_top), Vector2(1.0, 1.0))
+		_corner(Vector2(weapon_end, bar_top), Vector2(-1.0, 1.0))
+		_corner(Vector2(weapon_end, roster_y), Vector2(-1.0, -1.0))
 		_corner(Vector2(tower_left, tower_top), Vector2(1.0, 1.0))
 		_corner(Vector2(right_edge, tower_top), Vector2(-1.0, 1.0))
 		_corner(Vector2(right_edge, bar_bottom), Vector2(-1.0, -1.0))
