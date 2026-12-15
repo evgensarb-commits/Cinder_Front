@@ -65,10 +65,14 @@ static func _adapt(w: Dictionary) -> Dictionary:
 
 
 ## Правило вывода класса: type, иначе — по наличию ленты/режимов vs пула.
+## type="rpg"/"ugl" и прочие — НЕ винтовка и НЕ пулемёт (kind "other"), иначе
+## placeholder-РПГ с ammo_pool=0 ошибочно попадал в rifle-блоки.
 static func _kind_of(w: Dictionary) -> String:
 	var t := String(w.get("type", "")).to_lower()
 	if t == RIFLE_KIND or t == MG_KIND:
 		return t
+	if t != "":
+		return OTHER_KIND
 	if w.has("belt_capacity") or w.has("spare_belts") or w.has("fire_modes"):
 		return MG_KIND
 	if w.has("ammo_pool"):

@@ -17,6 +17,8 @@ extends Node3D
 
 var _camera_rig: FreeCameraRig = null
 var _global_post_was_visible := true
+## UI-4: «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — тестовый дружественный отряд (выделение/UI).
+var _reinforcements: ReinforcementController = null
 
 
 func _ready() -> void:
@@ -70,6 +72,31 @@ func _ready() -> void:
 
 	# CPU-GPU-SPLIT: аддитивные dev-флаги диагностики (дефолт — ничего не делает).
 	_apply_dev_flags()
+
+	# UI-4: вызов подкреплений — тестовый отряд для выделения и проверки UI.
+	_setup_reinforcements()
+
+
+## UI-4: контроллер «ВЫЗОВ ПОДКРЕПЛЕНИЙ» (пауза → круг под курсором → ЛКМ →
+## дружественный тестовый отряд squad_nsr_rifle). Данные — из data/*.json.
+func _setup_reinforcements() -> void:
+	if hud == null or camera == null or world_viewport == null:
+		return
+	_reinforcements = ReinforcementController.new()
+	_reinforcements.name = "Reinforcements"
+	add_child(_reinforcements)
+	_reinforcements.setup(self, camera, world_viewport, hud, terrain.map_size)
+	hud.set_reinforcement_controller(_reinforcements)
+
+
+## UI-4: перерисовать мир вне движения камеры (круг под курсором, спавн/выделение
+## отряда). При включённом throttle — UPDATE_ONCE; при выключенном мир и так
+## UPDATE_ALWAYS. Работает и на паузе (рендер не останавливается).
+func request_world_redraw() -> void:
+	if world_viewport == null or DevFlags.no_world():
+		return
+	if _throttle_enabled():
+		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 ## CPU-GPU-SPLIT + PERF-60-AUDIT + PERF-4: аддитивные dev-флаги диагностики.

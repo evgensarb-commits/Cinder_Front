@@ -18,14 +18,19 @@ extends CanvasLayer
 ##                     БК внутри бокса; блок «БОЕЗАПАС» справа убран);
 ##                  Б4 «Действия» — режимы пулемёта, СТОП, режимы огня, ОКОПАТЬСЯ;
 ##   Esc / МЕНЮ — внутреннее меню паузы; ЖУРНАЛ — окно условий сценария.
+##   верх-право  — кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» (UI-4): пауза, круг под курсором,
+##                 ЛКМ — поставить тестовый отряд squad_nsr_rifle, ПКМ/Esc — отмена.
 ##
 ## README §5.3: боковых панелей командира и действий НЕТ — всё внутри полосы.
 ## README §5.2: панель отряда скрыта до выбора; показ — set_squad_selected().
 ## UI-3: реального выбора отряда НЕТ (геймплей, отдельная задача). Мок-отряд
 ## для визуальной оценки — только под dev-флагом CINDER_FAKE_SQUAD / --fake-squad
 ## (дефолт OFF; без флага панель скрыта, как раньше).
+## UI-4: выделение тестового отряда (spawn по кнопке) показывает в полосе его
+## реальные данные (squads.json/soldiers.json/weapons.json), а не мок.
 ##
-## Внешний API: setup(map_name, map_size, map_dir), set_camera(cam).
+## Внешний API: setup(map_name, map_size, map_dir), set_camera(cam),
+## set_reinforcement_controller(ctrl), show_squad_data(data), clear_squad_data().
 ## Камера боя живёт в WorldViewport — HUD получает её явно, не из root viewport.
 
 const PAL_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)      # #35ff6f
@@ -112,6 +117,12 @@ var _actions_box: HBoxContainer
 var _squad_data: Dictionary = {}
 var _pause_overlay: Control = null
 var _journal_overlay: Control = null
+## UI-4: верх-право (кнопка вызова подкреплений) и контроллер вызова.
+var _top_right: Panel = null
+var _reinforce_btn: Button = null
+var _hint_label: Label = null
+var _reinforcements: ReinforcementController = null
+var _placement_active := false
 
 var _map_name := "—"
 var _map_size := 2000.0
@@ -185,6 +196,10 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# UI-4: режим вызова/выделение тестового отряда (пауза, круг, спавн, клик).
+	if _reinforcements != null and _reinforcements.handle_input(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		if _journal_overlay != null and _journal_overlay.visible:
@@ -205,6 +220,7 @@ func _build() -> void:
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_apply_theme()
 	_build_top_left()
+	_build_top_right()
 	_build_squad_panel()
 	# README §5.2: панель отряда видна ТОЛЬКО при выбранном отряде.
 	# UI-3: реального выбора отряда нет; мок-отряд для визуальной оценки —
@@ -284,6 +300,9 @@ func _make_button(text: String, tip: String, min_h: float = 26.0) -> Button:
 
 func _build_top_left() -> void:
 	_top_left = _make_panel("TopLeft")
+	# STOP: клик по миникарте/панели не должен проваливаться в мир и снимать
+	# выделение тестового отряда (UI-4).
+	_top_left.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(_top_left)
 
 	var title := _label("ТАКТИЧЕСКАЯ КАРТА", 11, PAL_TEXT)
@@ -340,11 +359,69 @@ func _build_top_left() -> void:
 	_add_frame(_top_left)
 
 
+# --- верх-право: вызов подкреплений (UI-4) ---------------------------------
+
+## Кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» + подсказка режима. Всегда видна (как блок 5.1).
+## По нажатию — пауза, курсор-стрелка, круг под курсором на поле; ЛКМ ставит
+## тестовый отряд squad_nsr_rifle, ПКМ/Esc отменяют (см. ReinforcementController).
+func _build_top_right() -> void:
+	_top_right = _make_panel("TopRight")
+	# STOP: клики по панели кнопки не проваливаются в мир (UI-4).
+	_top_right.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_top_right)
+
+	_reinforce_btn = _make_button(
+		"ВЫЗОВ ПОДКРЕПЛЕНИЙ",
+		"Тестовый дружественный отряд: пауза, круг под курсором; ЛКМ — поставить, ПКМ / Esc — отмена.",
+		28.0
+	)
+	_reinforce_btn.name = "ReinforceButton"
+	_reinforce_btn.toggle_mode = true
+	_reinforce_btn.toggled.connect(_on_reinforce_toggled)
+	_top_right.add_child(_reinforce_btn)
+
+	_hint_label = _label("ПАУЗА · ЛКМ — ПОСТАВИТЬ · ПКМ / ESC — ОТМЕНА", 9, PAL_TEXT)
+	_hint_label.name = "PlacementHint"
+	_hint_label.visible = false
+	_hint_label.clip_text = true
+	_top_right.add_child(_hint_label)
+
+	_add_frame(_top_right)
+
+
+## UI-4: контроллер вызова (ставит battle.gd после создания).
+func set_reinforcement_controller(ctrl: ReinforcementController) -> void:
+	_reinforcements = ctrl
+
+
+## UI-4: состояние режима вызова (кнопка/подсказка/высота панели).
+func set_placement_active(active: bool) -> void:
+	_placement_active = active
+	if _reinforce_btn != null:
+		_reinforce_btn.set_pressed_no_signal(active)
+	if _hint_label != null:
+		_hint_label.visible = active
+	_layout()
+
+
+func _on_reinforce_toggled(pressed: bool) -> void:
+	if _reinforcements == null:
+		if _reinforce_btn != null:
+			_reinforce_btn.set_pressed_no_signal(false)
+		return
+	if pressed:
+		if not _reinforcements.begin_placement():
+			if _reinforce_btn != null:
+				_reinforce_btn.set_pressed_no_signal(false)
+	else:
+		_reinforcements.cancel_placement()
+
+
 # --- Б1: командир (портрет + шкалы) внутри нижней полосы (README §5.3) -----
 
 ## Строит содержимое Б1 в переданный контейнер (VBox блока «КОМАНДИР»).
 func _build_commander_panel(body: VBoxContainer) -> void:
-	_build_portrait()
+	_ensure_portrait()
 
 	var row := HBoxContainer.new()
 	row.name = "CommanderRow"
@@ -355,7 +432,9 @@ func _build_commander_panel(body: VBoxContainer) -> void:
 
 	_portrait = TextureRect.new()
 	_portrait.name = "CommanderPortrait"
-	_portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# PASS (не IGNORE): нужен tooltip со статами отряда; клики всё равно
+	# уходят в полосу и не влияют на выделение.
+	_portrait.mouse_filter = Control.MOUSE_FILTER_PASS
 	_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_portrait.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -404,13 +483,29 @@ func _build_commander_panel(body: VBoxContainer) -> void:
 		_bars.append(bar)
 
 	# Задел Б1: при гибели командира портрет/подпись переходят к следующему
-	# по порядку потерь (порядок ростера = порядок потерь). Пока данные — из мока;
-	# реальной симуляции нет, поэтому меняется только tooltip-подпись.
+	# по порядку потерь (порядок ростера = порядок потерь). Пока данные — из мока
+	# или из выбранного тестового отряда; реальной симуляции нет, поэтому
+	# меняется только tooltip-подпись.
 	var cmd := _current_commander()
 	if cmd >= 0 and _portrait != null:
 		var c: Dictionary = _soldiers()[cmd]
-		_portrait.tooltip_text = "Командир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
-			cmd + 1, String(c.get("role", "?")), int(c.get("hp", 0)), int(c.get("max_hp", 0))]
+		var tip := "Отделение: %s\nКомандир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
+			String(_squad_data.get("squad_id", "—")), cmd + 1, String(c.get("role", "?")),
+			int(c.get("hp", 0)), int(c.get("max_hp", 0))]
+		var squad_stats: Dictionary = _squad_data.get("stats", {})
+		if not squad_stats.is_empty():
+			tip += "\nБроня %d · точность %d · скорость %.1f м/с" % [
+				int(squad_stats.get("armor", 0)), int(squad_stats.get("accuracy", 0)),
+				float(squad_stats.get("move_speed", 0.0))]
+		_portrait.tooltip_text = tip
+
+
+## Портрет создаётся один раз (SubViewport + таймер на HUD); при пересборке
+## содержимого полосы (смена выбранного отряда) переиспользуется.
+func _ensure_portrait() -> void:
+	if _portrait_vp != null and is_instance_valid(_portrait_vp):
+		return
+	_build_portrait()
 
 
 ## Задел Б1: текущий командир — первый живой по порядку потерь (порядок
@@ -625,6 +720,9 @@ func _build_squad_panel() -> void:
 	_squad_panel.offset_right = 0.0
 	_squad_panel.offset_top = -140.0
 	_squad_panel.offset_bottom = 0.0
+	# STOP: клики по пустым местам полосы не проваливаются в мир и не снимают
+	# выделение (UI-4); клики по кнопкам/плиткам ловят сами дочерние контролы.
+	_squad_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	# Фон полосы: непрозрачный тёмный + рамка #66ff99 (одна заливка на
 	# всю полосу вместо пяти полупрозрачных панелей — экономия fill-rate).
 	var bar_sb := StyleBoxFlat.new()
@@ -651,6 +749,32 @@ func _build_squad_panel() -> void:
 	_bar_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(_bar_hbox)
 
+	_add_corners(_squad_panel)
+	_rebuild_squad_content()
+
+
+## UI-3/UI-4: пересобрать содержимое полосы (Б1..Б4) из _squad_data.
+## Вызывается при старте и при смене выбранного отряда (show_squad_data /
+## clear_squad_data): данные отряда меняются — блоки перестраиваются.
+func _rebuild_squad_content() -> void:
+	if _bar_hbox == null:
+		return
+	for child in _bar_hbox.get_children():
+		_bar_hbox.remove_child(child)
+		child.queue_free()
+	_bars.clear()
+	_fighter_tiles.clear()
+	_weapon_tiles.clear()
+	_roster = null
+	_weapons_strip = null
+	_mg_mode_btn = null
+	_b1 = null
+	_b2 = null
+	_b3 = null
+	_b4 = null
+	_commander_panel = null
+	_actions_panel = null
+
 	# Б1: командир — портрет + 3 вертикальные шкалы.
 	var b1 := _make_block("CommanderBlock", "КОМАНДИР")
 	_b1 = b1["panel"]
@@ -664,7 +788,7 @@ func _build_squad_panel() -> void:
 	var b2 := _make_block("RosterBlock", "СОСТАВ")
 	_b2 = b2["panel"]
 	_b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_b2.size_flags_stretch_ratio = 2.4
+	_b2.size_flags_stretch_ratio = 2.2
 	_bar_hbox.add_child(_b2)
 	_build_roster_block(b2["body"])
 
@@ -672,7 +796,7 @@ func _build_squad_panel() -> void:
 	var b3 := _make_block("WeaponsBlock", "ОРУЖИЕ")
 	_b3 = b3["panel"]
 	_b3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_b3.size_flags_stretch_ratio = 1.0
+	_b3.size_flags_stretch_ratio = 1.15
 	_bar_hbox.add_child(_b3)
 	_build_weapons_block(b3["body"])
 
@@ -685,7 +809,21 @@ func _build_squad_panel() -> void:
 	_build_actions_panel(b4["body"])
 	_actions_panel = _b4
 
-	_add_corners(_squad_panel)
+
+## UI-4: показать данные выбранного отряда в нижней полосе (и показать саму
+## полосу). Вызывается контроллером подкреплений при выделении тестового отряда.
+func show_squad_data(data: Dictionary) -> void:
+	_squad_data = data
+	_rebuild_squad_content()
+	set_squad_selected(true)
+
+
+## UI-4: снять выделение. Если включён CINDER_FAKE_SQUAD — вернуть мок-отряд,
+## иначе полоса скрывается (README §5.2: нет выбранного отряда — нет полосы).
+func clear_squad_data() -> void:
+	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
+	_rebuild_squad_content()
+	set_squad_selected(DevFlags.fake_squad())
 
 
 ## Блок нижней полосы: Panel + отступы + VBox с заголовком. Возвращает
@@ -775,7 +913,9 @@ func _build_weapons_block(body: VBoxContainer) -> void:
 		var st: Dictionary = state_by_id.get(String(entry["id"]), {})
 		var data := {
 			"id": String(entry["id"]),
-			"name": String(entry["name"]),
+			# Суффикс «(placeholder)» — служебный; в узком боксе показываем
+			# короткое имя (полное остаётся в tooltip-данных оружия).
+			"name": String(entry["name"]).replace(" (placeholder)", ""),
 			"kind": String(entry["kind"]),
 			"enabled": bool(entry["enabled"]),
 			"ammo_max": WeaponDisplay.capacity(entry),
@@ -806,8 +946,9 @@ func _build_weapons_block(body: VBoxContainer) -> void:
 
 
 ## README §5.2: нижняя полоса показывается ТОЛЬКО при выбранном отряде.
-## UI-3: мок-отряд включается только dev-флагом CINDER_FAKE_SQUAD (дефолт OFF);
-## реальный выбор отряда не реализован — без флага полоса скрыта (C4).
+## UI-3: мок-отряд включается только dev-флагом CINDER_FAKE_SQUAD (дефолт OFF).
+## UI-4: реальный выбор отряда по-прежнему не реализован; полоса показывает
+## данные тестового отряда, поставленного кнопкой «ВЫЗОВ ПОДКРЕПЛЕНИЙ».
 func set_squad_selected(selected: bool) -> void:
 	_squad_selected = selected
 	if _squad_panel != null:
@@ -864,6 +1005,19 @@ func _layout() -> void:
 	_readout_label.position = Vector2(12.0, 26.0 + mm + 8.0 + 26.0 + 4.0 + 13.0)
 	_readout_label.size = Vector2(mm, 13.0)
 
+	# Верх-право: кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» + подсказка режима вызова.
+	if _top_right != null:
+		var tr_w := clampf(vp.x * 0.22, 230.0, 300.0)
+		var tr_h := 42.0 + (16.0 if _placement_active else 0.0)
+		_top_right.position = Vector2(vp.x - MARGIN - tr_w, MARGIN)
+		_top_right.size = Vector2(tr_w, tr_h)
+		if _reinforce_btn != null:
+			_reinforce_btn.position = Vector2(8.0, 6.0)
+			_reinforce_btn.size = Vector2(tr_w - 16.0, 28.0)
+		if _hint_label != null:
+			_hint_label.position = Vector2(8.0, 38.0)
+			_hint_label.size = Vector2(tr_w - 16.0, 14.0)
+
 
 # ============================================================================
 # ДЕЙСТВИЯ (WIP-заглушки: меняют только визуальное состояние; геймплей позже)
@@ -917,6 +1071,10 @@ func _on_weapon_clicked(index: int) -> void:
 
 ## Внутреннее меню скирмиша (Esc / кнопка МЕНЮ). Не выходит из игры сам по себе.
 func toggle_pause() -> void:
+	# UI-4: во время выбора точки вызова МЕНЮ сначала отменяет вызов.
+	if _reinforcements != null and _reinforcements.is_placing():
+		_reinforcements.cancel_placement()
+		return
 	if _pause_overlay == null:
 		_pause_overlay = _build_pause_overlay()
 		_pause_overlay.visible = false
@@ -993,6 +1151,9 @@ func _exit_to_menu() -> void:
 
 
 func _toggle_journal() -> void:
+	# UI-4: во время выбора точки вызова журнал не открываем.
+	if _reinforcements != null and _reinforcements.is_placing():
+		return
 	if _journal_overlay == null:
 		_journal_overlay = _build_journal_overlay()
 		_journal_overlay.visible = false
