@@ -827,14 +827,15 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
-	# v10c: МОНОЛИТНАЯ нижняя сборка. Одна тёмная плита (фон панелей) под
-	# командиром/строкой оружия/составом/действиями; «окно» строки оружия
-	# остаётся прозрачным (мир сквозь боксы v10). Вокруг окна — 4 прямоугольника.
+	# v11: МОНОЛИТНАЯ нижняя сборка. Один полупрозрачный фон (мир виден ~58%)
+	# под всеми блоками: плита низа на всю ширину + «башня» действий справа.
+	# Чёрных opaque-заплаток нет; отдельные панели своих фонов не имеют.
+	const MONOLITH_BG := Color(0.020, 0.100, 0.050, 0.42)
 	_backdrop_rects.clear()
-	for i in 4:
+	for i in 2:
 		var bd := ColorRect.new()
 		bd.name = "MonolithBackdrop%d" % i
-		bd.color = Color(0.012, 0.05, 0.025, 1.0)
+		bd.color = MONOLITH_BG
 		bd.mouse_filter = Control.MOUSE_FILTER_STOP
 		_squad_panel.add_child(bd)
 		_backdrop_rects.append(bd)
@@ -932,10 +933,11 @@ func _make_row_margin(panel: Panel) -> MarginContainer:
 	margin.name = "RowMargin"
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 2)
-	margin.add_theme_constant_override("margin_right", 2)
-	margin.add_theme_constant_override("margin_top", 2)
-	margin.add_theme_constant_override("margin_bottom", 2)
+	# v11: ячейки встык — без внешних отступов строки.
+	margin.add_theme_constant_override("margin_left", 0)
+	margin.add_theme_constant_override("margin_right", 0)
+	margin.add_theme_constant_override("margin_top", 0)
+	margin.add_theme_constant_override("margin_bottom", 0)
 	panel.add_child(margin)
 	return margin
 
@@ -1168,8 +1170,7 @@ func _layout() -> void:
 		var weapon_count := _weapon_tiles.size()
 		var content_w := (
 			float(weapon_count) * WEAPON_BOX_W
-			+ float(maxi(weapon_count - 1, 0)) * 6.0
-			+ 4.0
+			+ float(maxi(weapon_count - 1, 0)) * 1.0
 		)
 		content_w = clampf(content_w, 8.0, center_w)
 		_weapon_row.visible = weapon_count > 0
@@ -1178,28 +1179,16 @@ func _layout() -> void:
 	if _roster_row != null:
 		_roster_row.position = Vector2(center_x, center_y + _weapon_h)
 		_roster_row.size = Vector2(center_w, _roster_h)
-	# v10c: МОНОЛИТ — плита-«Г»: низ 0..W от center_y до H (с окном под строку
-	# оружия) + башня действий справа (right_left..W от right_top до center_y).
-	if _backdrop_rects.size() == 4:
+	# v11: фон монолита — 2 неперекрывающихся прямоугольника (низ + башня),
+	# один полупрозрачный цвет; «окно» строки оружия больше не нужно.
+	if _backdrop_rects.size() == 2:
 		var right_top := h - _right_h
 		var right_left := vp.x - side_w
-		var weapon_end := center_x + (
-			_weapon_row.size.x if (_weapon_row != null and _weapon_row.visible) else 0.0
-		)
-		weapon_end = clampf(weapon_end, center_x, right_left)
 		var roster_y := center_y + _weapon_h
-		# R0: левая колонка (под командиром).
 		_backdrop_rects[0].position = Vector2(0.0, center_y)
-		_backdrop_rects[0].size = Vector2(center_x, h - center_y)
-		# R1: под «окном» строки оружия.
-		_backdrop_rects[1].position = Vector2(center_x, roster_y)
-		_backdrop_rects[1].size = Vector2(weapon_end - center_x, h - roster_y)
-		# R2: всё правее окна оружия (до низа).
-		_backdrop_rects[2].position = Vector2(weapon_end, center_y)
-		_backdrop_rects[2].size = Vector2(vp.x - weapon_end, h - center_y)
-		# R3: верх башни действий (справа от центра, выше плиты).
-		_backdrop_rects[3].position = Vector2(right_left, right_top)
-		_backdrop_rects[3].size = Vector2(side_w, maxf(center_y - right_top, 0.0))
+		_backdrop_rects[0].size = Vector2(vp.x, h - center_y)
+		_backdrop_rects[1].position = Vector2(right_left, right_top)
+		_backdrop_rects[1].size = Vector2(side_w, maxf(center_y - right_top, 0.0))
 		# Единая рамка/разделители и общие скан-оверлеи монолита.
 		if _monolith_frame != null:
 			_monolith_frame.position = Vector2.ZERO
@@ -1598,8 +1587,8 @@ class Bar extends Control:
 ## «Г»-образной плиты (низ на всю ширину + башня действий справа), угловые
 ## скобки и тонкие внутренние разделители (#17803a) между зонами.
 class MonolithFrame extends Control:
-	const C_FRAME := Color(0.4, 1.0, 0.6, 0.95)
-	const C_LINE := Color(0.090196, 0.501961, 0.227451, 1.0)
+	const C_OUTER := Color(0.207843, 1.0, 0.435294, 1.0)  # #35ff6f (двойная)
+	const C_LINE := Color(0.090196, 0.501961, 0.227451, 1.0)  # #17803a (стыки)
 
 	var bar_top := 0.0
 	var tower_top := 0.0
@@ -1625,12 +1614,12 @@ class MonolithFrame extends Control:
 	func _draw() -> void:
 		if bar_bottom <= bar_top or right_edge <= 0.0:
 			return
-		# Внутренние разделители зон (тонкие, приглушённый зелёный).
+		# Внутренние стыки блоков — РОВНО одна линия 1px (#17803a).
 		draw_line(Vector2(side_x, bar_top), Vector2(side_x, bar_bottom), C_LINE, 1.0)
 		draw_line(Vector2(tower_left, tower_top), Vector2(tower_left, bar_bottom), C_LINE, 1.0)
 		draw_line(Vector2(side_x, roster_y), Vector2(tower_left, roster_y), C_LINE, 1.0)
-		# Внешний контур монолита («Г»): низ на всю ширину + башня справа.
-		var pts := PackedVector2Array([
+		# Внешний силуэт: ДВОЙНАЯ линия #35ff6f 1px с зазором 2px.
+		var outer := PackedVector2Array([
 			Vector2(0.0, bar_top),
 			Vector2(tower_left, bar_top),
 			Vector2(tower_left, tower_top),
@@ -1639,8 +1628,18 @@ class MonolithFrame extends Control:
 			Vector2(0.0, bar_bottom),
 			Vector2(0.0, bar_top),
 		])
-		draw_polyline(pts, C_FRAME, 1.5, true)
-		# Угловые скобки (как у панелей HUD) — только на внешних углах.
+		draw_polyline(outer, C_OUTER, 1.0, true)
+		var inner := PackedVector2Array([
+			Vector2(2.0, bar_top + 2.0),
+			Vector2(tower_left - 2.0, bar_top + 2.0),
+			Vector2(tower_left - 2.0, tower_top + 2.0),
+			Vector2(right_edge - 2.0, tower_top + 2.0),
+			Vector2(right_edge - 2.0, bar_bottom - 2.0),
+			Vector2(2.0, bar_bottom - 2.0),
+			Vector2(2.0, bar_top + 2.0),
+		])
+		draw_polyline(inner, C_OUTER, 1.0, true)
+		# Угловые скобки по внешним углам (ui_corner-стиль).
 		_corner(Vector2(0.0, bar_top), Vector2(1.0, 1.0))
 		_corner(Vector2(tower_left, tower_top), Vector2(1.0, 1.0))
 		_corner(Vector2(right_edge, tower_top), Vector2(-1.0, 1.0))
@@ -1649,8 +1648,8 @@ class MonolithFrame extends Control:
 
 	func _corner(origin: Vector2, dir: Vector2) -> void:
 		var arm := 12.0
-		draw_line(origin, origin + Vector2(dir.x * arm, 0.0), C_FRAME, 2.0)
-		draw_line(origin, origin + Vector2(0.0, dir.y * arm), C_FRAME, 2.0)
+		draw_line(origin, origin + Vector2(dir.x * arm, 0.0), C_OUTER, 2.0)
+		draw_line(origin, origin + Vector2(0.0, dir.y * arm), C_OUTER, 2.0)
 
 
 ## UI-9: сетка 6×6 сокетов правой панели. Пустые сокеты — резерв; кнопки-
@@ -1737,7 +1736,9 @@ class RosterStrip extends Control:
 	const C_ALERT := Color(1.0, 0.333333, 0.2, 1.0)
 	const C_DEAD := Color(0.415686, 0.415686, 0.415686, 1.0)
 	const C_OFF := Color(0.16, 0.19, 0.17, 1.0)
-	const GAP := 3.0
+	const C_DIV := Color(0.090196, 0.501961, 0.227451, 1.0)  # #17803a
+	## v11: ячейки встык, разделитель 1px.
+	const GAP := 1.0
 
 	var fighters: Array = []
 	var hover_index := -1
@@ -1809,6 +1810,10 @@ class RosterStrip extends Control:
 			if rect.size.x < 8.0 or rect.size.y < 16.0:
 				continue
 			_draw_tile_bg(rect, fighters[i], i)
+		# v11: разделители 1px между ячейками (без собственных рамок ячеек).
+		for i in range(1, fighters.size()):
+			var sx := tile_rect(i).position.x - 1.0
+			draw_line(Vector2(sx, 0.0), Vector2(sx, size.y), C_DIV, 1.0)
 		for i in fighters.size():
 			var rect := tile_rect(i)
 			if rect.size.x < 8.0 or rect.size.y < 16.0:
@@ -1851,7 +1856,6 @@ class RosterStrip extends Control:
 		var frac := float(c["frac"])
 		if bool(c["alive"]) and frac > 0.0:
 			draw_rect(Rect2(x + 1.0, y + 1.0, (w - 2.0) * frac, 3.0), c["hp_col"])
-		draw_rect(Rect2(x, y, w, h), c["border"], false, 1.0)
 
 	func _draw_tile_text(font: Font, rect: Rect2, f: Dictionary, index: int) -> void:
 		var w := rect.size.x
@@ -1880,7 +1884,9 @@ class WeaponsStrip extends Control:
 	const C_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)
 	const C_TEXT := Color(0.8, 1.0, 0.866667, 1.0)
 	const C_DEAD := Color(0.415686, 0.415686, 0.415686, 1.0)
-	const GAP := 6.0
+	const C_DIV := Color(0.090196, 0.501961, 0.227451, 1.0)  # #17803a
+	## v11: ячейки оружия встык, разделитель 1px, без собственных рамок.
+	const GAP := 1.0
 	const RIFLE_PARTS := [
 		Rect2(0.30, 0.46, 0.62, 0.06),
 		Rect2(0.20, 0.42, 0.36, 0.15),
@@ -2001,6 +2007,10 @@ class WeaponsStrip extends Control:
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
 				continue
 			_draw_block_bg(rect, weapons[i])
+		# v11: разделители 1px между ячейками оружия (без рамок боксов).
+		for i in range(1, weapons.size()):
+			var sx := block_rect(i).position.x - 1.0
+			draw_line(Vector2(sx, 0.0), Vector2(sx, size.y), C_DIV, 1.0)
 		for i in weapons.size():
 			var rect := block_rect(i)
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
@@ -2024,12 +2034,8 @@ class WeaponsStrip extends Control:
 		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
 
 		var empty := ammo_total <= 0 and not reloading
-		var border := Color(0.4, 1.0, 0.6, 0.55)
-		if not enabled:
-			border = Color(0.4, 1.0, 0.6, 0.16)  # выключено: без контура
-		elif empty:
-			border = Color(0.95, 1.0, 0.97, 0.9)  # =0: белый контур
-		draw_rect(Rect2(x, y, bw, bh), border, false, 1.0)
+		# v11: собственной рамки у ячейки нет (внешний силуэт — у монолита,
+		# стыки — тонкие линии #17803a).
 
 		# Заливка белого: % БК; при перезарядке — растёт от 0.
 		var fill := 0.0
