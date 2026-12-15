@@ -122,6 +122,9 @@ var _callsign_label: Label
 var _right_panel: Panel
 var _right_body: VBoxContainer
 var _center_panel: Panel
+## v10b: чёрная подложка, соединяющая окно командира, строку состава и блок
+## действий в одно целое (4 прямоугольника вокруг «окна» строки оружия).
+var _backdrop_rects: Array[ColorRect] = []
 var _weapon_row: Panel
 var _roster_row: Panel
 var _weapon_margin: MarginContainer
@@ -820,6 +823,19 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
+	# v10b: чёрная подложка ПОД нижней сборкой (окно командира, строка состава,
+	# блок действий), чтобы интерфейс читался одним целым. Вокруг строки оружия
+	# оставлено «окно» — сквозь него виден мир (прозрачные боксы v10).
+	# Клики по подложке не проваливаются в мир (STOP), мышь-курсор не меняется.
+	_backdrop_rects.clear()
+	for i in 4:
+		var bd := ColorRect.new()
+		bd.name = "Backdrop%d" % i
+		bd.color = Color(0.0, 0.0, 0.0, 1.0)
+		bd.mouse_filter = Control.MOUSE_FILTER_STOP
+		_squad_panel.add_child(bd)
+		_backdrop_rects.append(bd)
+
 	# Левая панель: командир.
 	_left_panel = _make_box_panel("CommanderPanel")
 	_squad_panel.add_child(_left_panel)
@@ -1149,6 +1165,28 @@ func _layout() -> void:
 	if _roster_row != null:
 		_roster_row.position = Vector2(center_x, center_y + _weapon_h)
 		_roster_row.size = Vector2(center_w, _roster_h)
+	# v10b: подложка-подкова вокруг «окна» строки оружия. Координаты:
+	# left 0..side_w (под командиром), верх 196..W от right_top до center_y,
+	# низ под строкой оружия, право 506..W от center_y до H.
+	if _backdrop_rects.size() == 4:
+		var right_top := h - _right_h
+		var weapon_end := center_x + (
+			_weapon_row.size.x if (_weapon_row != null and _weapon_row.visible) else 0.0
+		)
+		weapon_end = clampf(weapon_end, center_x, vp.x)
+		var roster_y := center_y + _weapon_h
+		# R0: под окном командира (левая колонка до низа).
+		_backdrop_rects[0].position = Vector2(0.0, center_y)
+		_backdrop_rects[0].size = Vector2(center_x, h - center_y)
+		# R1: над «окном» оружия — от его левого края до правого края экрана.
+		_backdrop_rects[1].position = Vector2(center_x, right_top)
+		_backdrop_rects[1].size = Vector2(vp.x - center_x, maxf(center_y - right_top, 0.0))
+		# R2: под «окном» оружия (до низа).
+		_backdrop_rects[2].position = Vector2(center_x, roster_y)
+		_backdrop_rects[2].size = Vector2(weapon_end - center_x, h - roster_y)
+		# R3: справа от «окна» оружия (до низа, под действиями/составом).
+		_backdrop_rects[3].position = Vector2(weapon_end, center_y)
+		_backdrop_rects[3].size = Vector2(vp.x - weapon_end, h - center_y)
 	_apply_layout_metrics()
 
 	# Верх-лево: окно тактической карты — все текущие размеры /1.5.
