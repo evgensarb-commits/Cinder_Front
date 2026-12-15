@@ -1,7 +1,7 @@
 class_name ReinforcementController
 extends Node
-## UI-4: «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — тестовый дружественный отряд для выделения
-## и проверки UI. НЕ геймплей: без ИИ, стрельбы, приказов, сетки и урона.
+## UI-4/UI-5: «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — тестовый дружественный отряд для
+## выделения и проверки UI. НЕ геймплей: без ИИ, стрельбы, приказов, сетки и урона.
 ##
 ## Поток:
 ##   1) кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» (HUD, верх-право) → begin_placement();
@@ -9,19 +9,33 @@ extends Node
 ##      под курсором на земле (y=0) круг-превью (TorusMesh + диск);
 ##   3) ЛКМ — отряд squad_nsr_rifle появляется в точке круга, пауза снимается,
 ##      отряд сразу выделяется (нижняя полоса UI-3 показывает его данные);
-##      ПКМ / Esc — отмена; клик по земле вне отряда — снять выделение.
+##      ПКМ / Esc — отмена.
+##
+## UI-5 (выделение и курсор в бою):
+##   • курсор в игре — СВОЙ (не системный): стрелка в мире; зелёные «уголки»
+##     при наведении на отряд; стрелка в режиме вызова; над кнопками HUD —
+##     системный «палец» (mouse_default_cursor_shape в battle_hud.gd);
+##   • ЛКМ зажать и потянуть — зелёная полупрозрачная рамка выделения; при
+##     отпускании выделяются ВСЕ отряды, попавшие в рамку (мультивыбор);
+##     короткий клик — выбор одного отряда (по рамке-уголкам или кругу);
+##   • вокруг отряда — квадратная рамка «углами» как в System Shock 2
+##     (2D, экранные координаты, видна на любом зуме).
 ##
 ## Данные — из data/squads.json, data/soldiers.json, data/weapons.json.
 ## Выделение — только для этого тестового отряда (реальный выбор отряда
 ## в геймплее по-прежнему не реализован).
 
 const SQUAD_DEF_ID := "squad_nsr_rifle"
-const MARKER_PICK_RADIUS := 38.0
+## Порог, после которого нажатие ЛКМ считается рамкой выделения (px).
+const DRAG_THRESHOLD := 6.0
 ## Превью-круг на дальнем зуме не меньше этого углового размера (м):
 ## радиус = clamp(max(footprint, dist * factor), footprint, max).
 const PREVIEW_DISTANCE_FACTOR := 0.045
 const PREVIEW_MAX_RADIUS := 40.0
-const PLACEMENT_MARGIN := 0.5
+## Экранная рамка-уголки: половина стороны не меньше/не больше этих px.
+const FRAME_MIN_HALF := 16.0
+const FRAME_MAX_HALF := 130.0
+const FRAME_PADDING := 1.25
 
 var _battle: Node = null
 var _camera: Camera3D = null
@@ -37,6 +51,7 @@ var _footprint_radius := ReinforcementSquad.DEFAULT_FOOTPRINT_RADIUS
 var _squads_root: Node3D = null
 var _squads: Array[ReinforcementSquad] = []
 var _selected: ReinforcementSquad = null
+var _selected_list: Array[ReinforcementSquad] = []
 
 var _placing := false
 var _paused_by_placement := false
@@ -45,8 +60,18 @@ var _preview: Node3D = null
 var _preview_disc: MeshInstance3D = null
 var _preview_ring: MeshInstance3D = null
 var _arrow_cursor: ImageTexture = null
+var _hover_cursor: ImageTexture = null
+## Текущее состояние курсора: "arrow" | "hover" | "placement".
+var _cursor_state := ""
+var _hovered: ReinforcementSquad = null
 var _markers_layer: CanvasLayer = null
 var _markers: ReinforcementMarkers = null
+
+## UI-5: рамка выделения при зажатой ЛКМ (координаты canvas HUD).
+var _pressing := false
+var _dragging := false
+var _press_pos := Vector2.ZERO
+var _drag_pos := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -85,8 +110,31 @@ func setup(
 	_build_preview()
 	_build_markers()
 	_arrow_cursor = ImageTexture.create_from_image(_make_arrow_cursor_image())
+	_hover_cursor = ImageTexture.create_from_image(_make_hover_cursor_image())
+	# UI-5: в бою свой курсор-стрелка (не системный); дальше он динамический.
+	_set_cursor_state("arrow")
 	print("[UI-4] готов: отряд '%s' (%d бойцов), радиус круга %.2f м" % [
 		SQUAD_DEF_ID, _soldier_count(), _footprint_radius])
+
+
+func _process(_delta: float) -> void:
+	# UI-5: курсор следует за камерой/мышью и вне движения мыши (камера едет
+	# W/колесом — наведённый отряд меняется). В режиме вызова и на паузе
+	# (меню/журнал) состояние курсора не трогаем.
+	if _placing or _pressing:
+		return
+	if get_tree().paused:
+		return
+	if _hover_cursor == null:
+		return
+	var mouse := get_viewport().get_mouse_position()
+	if mouse.x < 0.0 or mouse.y < 0.0:
+		return
+	if _hud != null and (_hud.is_modal_open() or _hud.is_mouse_over_hud(mouse)):
+		_hovered = null
+		_set_cursor_state("arrow")
+		return
+	_update_hover_cursor(mouse)
 
 
 func _soldier_count() -> int:
@@ -173,6 +221,26 @@ func get_selected_squad() -> ReinforcementSquad:
 	return _selected
 
 
+func get_selected_squads() -> Array:
+	return _selected_list.duplicate()
+
+
+## UI-5: отряд под курсором (для подсветки рамки-уголков).
+func get_hovered_squad() -> ReinforcementSquad:
+	return _hovered
+
+
+func is_dragging() -> bool:
+	return _dragging
+
+
+## Текущая рамка выделения (canvas HUD) или Rect2() если не тянем.
+func get_drag_rect() -> Rect2:
+	if not _dragging:
+		return Rect2()
+	return Rect2(_press_pos, Vector2.ZERO).expand(_drag_pos).abs()
+
+
 ## Переключить режим вызова (кнопка HUD).
 func toggle_placement() -> void:
 	if _placing:
@@ -193,11 +261,13 @@ func begin_placement() -> bool:
 	if _world_viewport == null or _camera == null:
 		return false
 	clear_selection()
+	_reset_drag()
 	_placing = true
+	_hovered = null
 	_paused_by_placement = true
 	get_tree().paused = true
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-	Input.set_custom_mouse_cursor(_arrow_cursor, Input.CURSOR_ARROW, Vector2(2.0, 2.0))
+	_set_cursor_state("placement")
 	_mouse_canvas = get_viewport().get_mouse_position()
 	if _hud != null:
 		_hud.set_placement_active(true)
@@ -219,36 +289,69 @@ func _end_placement_state() -> void:
 	_placing = false
 	if _preview != null:
 		_preview.visible = false
-	Input.set_custom_mouse_cursor(null)
 	if _paused_by_placement:
 		_paused_by_placement = false
 		get_tree().paused = false
 	if _hud != null:
 		_hud.set_placement_active(false)
+	# UI-5: после выхода из вызова — снова свой курсор-стрелка (не системный).
+	_set_cursor_state("arrow")
 
 
 func select_squad(squad: ReinforcementSquad) -> void:
-	if squad == _selected:
-		if squad != null and _hud != null:
-			_hud.show_squad_data(squad.get_ui_data())
+	if squad == null:
+		clear_selection()
 		return
-	if _selected != null and is_instance_valid(_selected):
-		_selected.set_selected(false)
-	_selected = squad
-	if _selected != null:
-		_selected.set_selected(true)
-		if _hud != null:
-			_hud.show_squad_data(_selected.get_ui_data())
-		print("[UI-4] выбран тестовый отряд '%s'" % _selected.squad_id)
-	else:
+	var list: Array = [squad]
+	select_squads(list, squad)
+
+
+## UI-5: выделить группу отрядов (рамка ЛКМ). primary — главный для нижней
+## полосы; остальные тоже подсвечиваются (Selected).
+func select_squads(squads: Array, primary: ReinforcementSquad = null) -> void:
+	var clean: Array = []
+	for squad in squads:
+		if squad != null and is_instance_valid(squad) and not clean.has(squad):
+			clean.append(squad)
+	var new_primary: ReinforcementSquad = primary
+	if new_primary == null and not clean.is_empty():
+		new_primary = clean[0]
+	# Снимаем подсветку со старых, ставим новым.
+	for old in _selected_list:
+		if old != null and is_instance_valid(old) and not clean.has(old):
+			old.set_selected(false)
+	_selected_list.clear()
+	for squad in clean:
+		_selected_list.append(squad)
+		squad.set_selected(true)
+	_selected = new_primary
+	if _selected == null:
 		if _hud != null:
 			_hud.clear_squad_data()
 		print("[UI-4] выделение снято")
+	else:
+		if _hud != null:
+			_hud.show_squad_data(_selected.get_ui_data())
+		if _selected_list.size() > 1:
+			print("[UI-4] выделено отрядов: %d (главный '%s')" % [
+				_selected_list.size(), _selected.squad_id])
+		else:
+			print("[UI-4] выбран тестовый отряд '%s'" % _selected.squad_id)
 	_request_redraw()
 
 
 func clear_selection() -> void:
-	select_squad(null)
+	if _selected_list.is_empty() and _selected == null:
+		return
+	for old in _selected_list:
+		if old != null and is_instance_valid(old):
+			old.set_selected(false)
+	_selected_list.clear()
+	_selected = null
+	if _hud != null:
+		_hud.clear_squad_data()
+	print("[UI-4] выделение снято")
+	_request_redraw()
 
 
 ## Проекция мира в координаты корневого viewport (canvas-единицы HUD).
@@ -272,11 +375,23 @@ func world_to_canvas(world: Vector3) -> Vector2:
 ## true — событие обработано (HUD помечает input как handled).
 func handle_input(event: InputEvent) -> bool:
 	if event is InputEventMouseMotion:
-		_mouse_canvas = event.position
+		var motion := event as InputEventMouseMotion
+		_mouse_canvas = motion.position
 		if _placing:
 			_update_preview(_mouse_canvas)
 			return true
-		return false
+		if _pressing:
+			# UI-5: зажатая ЛКМ → рамка выделения после порога.
+			if not _dragging and motion.position.distance_to(_press_pos) > DRAG_THRESHOLD:
+				_dragging = true
+				_set_cursor_state("arrow")
+			if _dragging:
+				_drag_pos = motion.position
+				_sync_selection_box()
+			return true
+		# Наведение: динамический курсор (стрелка ↔ зелёные уголки).
+		_update_hover_cursor(motion.position)
+		return false  # не съедаем движение — камера (СКМ) должна его видеть
 
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -295,10 +410,15 @@ func handle_input(event: InputEvent) -> bool:
 			if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
 				return true
 			return false
-		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-			_mouse_canvas = mb.position
-			_handle_click_select(_mouse_canvas)
-			return true
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_mouse_canvas = mb.position
+				_begin_drag(mb.position)
+				return true
+			if _pressing:
+				_mouse_canvas = mb.position
+				_end_drag(mb.position)
+				return true
 		return false
 
 	if event is InputEventKey:
@@ -309,18 +429,88 @@ func handle_input(event: InputEvent) -> bool:
 	return false
 
 
+# ============================================================================
+# UI-5: РАМКА ВЫДЕЛЕНИЯ (drag-ЛКМ) И КУРСОР
+# ============================================================================
+
+func _begin_drag(position: Vector2) -> void:
+	_pressing = true
+	_dragging = false
+	_press_pos = position
+	_drag_pos = position
+	_set_cursor_state("arrow")
+
+
+func _end_drag(position: Vector2) -> void:
+	if not _pressing:
+		return
+	_pressing = false
+	_drag_pos = position
+	if _dragging:
+		_dragging = false
+		var rect := Rect2(_press_pos, Vector2.ZERO).expand(position).abs()
+		_clear_selection_box()
+		var found := _squads_in_rect(rect)
+		if found.is_empty():
+			clear_selection()
+		else:
+			select_squads(found, found[0])
+		_update_hover_cursor(position)
+		_request_redraw()
+		return
+	# Короткий клик — выбор одного отряда.
+	_handle_click_select(_press_pos)
+	_update_hover_cursor(position)
+
+
+func _reset_drag() -> void:
+	_pressing = false
+	_dragging = false
+	_clear_selection_box()
+
+
+func _sync_selection_box() -> void:
+	if _markers == null:
+		return
+	if _dragging:
+		_markers.set_selection_box(get_drag_rect(), true)
+	else:
+		_markers.set_selection_box(Rect2(), false)
+
+
+func _clear_selection_box() -> void:
+	if _markers != null:
+		_markers.set_selection_box(Rect2(), false)
+
+
+func _squads_in_rect(rect: Rect2) -> Array:
+	var found: Array = []
+	if rect.size.x < 2.0 and rect.size.y < 2.0:
+		return found
+	for squad in _squads:
+		if squad == null or not is_instance_valid(squad):
+			continue
+		var frame := squad_frame_rect(squad)
+		if frame.size.x <= 0.0:
+			continue
+		# Отряд попал в рамку: центр или рамка-уголки пересекаются с рамкой.
+		if frame.has_point(rect.get_center()) or frame.intersects(rect) \
+				or rect.has_point(frame.get_center()):
+			found.append(squad)
+	return found
+
+
 func _handle_click_select(mouse_canvas: Vector2) -> void:
 	var hit := _squad_at(mouse_canvas)
 	if hit != null:
 		select_squad(hit)
-	elif _selected != null:
+	else:
 		clear_selection()
 
 
 ## Радиус круга-площади для клика/2D-маркера: на дальнем зуме (камера ~700 м)
-## реальный круг 3.85 м — меньше 6 px, поэтому экранный радиус не меньше
-## dist * factor (как у превью-круга при выборе точки). Возвращает (radius,
-## is_scaled); реальный радиус — squad.get_footprint_radius().
+## реальный круг ~3.65 м — меньше 6 px, поэтому экранный радиус не меньше
+## dist * factor (как у превью-круга при выборе точки).
 func visual_radius(squad: ReinforcementSquad) -> float:
 	var dist := _camera.global_position.distance_to(squad.get_center()) if _camera != null else 0.0
 	return clampf(
@@ -329,30 +519,65 @@ func visual_radius(squad: ReinforcementSquad) -> float:
 	)
 
 
-## Отряд под курсором: 2D-маркер (стрелка/подпись) или круг на земле.
+## UI-5: экранная квадратная рамка вокруг отряда (как в System Shock 2).
+## Центр — над отрядом (y=1 м), половина стороны — по проекции visual_radius
+## (минимум FRAME_MIN_HALF px, чтобы уголки читались на дальнем зуме).
+func squad_frame_rect(squad: ReinforcementSquad) -> Rect2:
+	if squad == null or not is_instance_valid(squad):
+		return Rect2()
+	var center_w := squad.get_center()
+	var c := world_to_canvas(center_w + Vector3(0.0, 1.0, 0.0))
+	if c == Vector2.INF:
+		return Rect2()
+	var radius := visual_radius(squad)
+	var ex := world_to_canvas(center_w + Vector3(radius, 0.0, 0.0)) - c
+	var ez := world_to_canvas(center_w + Vector3(0.0, 0.0, radius)) - c
+	var half := clampf(maxf(ex.length(), ez.length()) * FRAME_PADDING, FRAME_MIN_HALF, FRAME_MAX_HALF)
+	# На очень дальнем зуме радиус уже раздут visual_radius; вертикальный
+	# размер на земле сжат перспективой — квадрат берём по большему измерению.
+	return Rect2(c - Vector2(half, half), Vector2(half * 2.0, half * 2.0))
+
+
+## Курсор в мире: обычная стрелка ↔ зелёные «уголки» над выделяемым отрядом.
+func _update_hover_cursor(mouse_canvas: Vector2) -> void:
+	if _placing:
+		_set_cursor_state("placement")
+		return
+	if _hud != null and _hud.is_mouse_over_hud(mouse_canvas):
+		_hovered = null
+		_set_cursor_state("arrow")
+		return
+	_hovered = _squad_at_marker(mouse_canvas)
+	_set_cursor_state("hover" if _hovered != null else "arrow")
+
+
+func _set_cursor_state(state: String) -> void:
+	if state == _cursor_state:
+		return
+	if state == "hover" and _hover_cursor != null:
+		_cursor_state = state
+		Input.set_custom_mouse_cursor(_hover_cursor, Input.CURSOR_ARROW, Vector2(16.0, 16.0))
+		return
+	if _arrow_cursor != null:
+		_cursor_state = state
+		Input.set_custom_mouse_cursor(_arrow_cursor, Input.CURSOR_ARROW, Vector2(2.0, 2.0))
+	else:
+		_cursor_state = state
+
+
+## Отряд под курсором: 2D-рамка-уголки (как видит игрок) или круг на земле.
 func _squad_at(mouse_canvas: Vector2) -> ReinforcementSquad:
+	var by_frame := _squad_at_marker(mouse_canvas)
+	if by_frame != null:
+		return by_frame
 	if _squads.is_empty():
 		return null
-	var best: ReinforcementSquad = null
-	var best_score := INF
-
-	for squad in _squads:
-		if squad == null or not is_instance_valid(squad):
-			continue
-		var marker_pos := world_to_canvas(squad.get_center() + Vector3(0.0, 1.0, 0.0))
-		if marker_pos == Vector2.INF:
-			continue
-		var d := mouse_canvas.distance_to(marker_pos + Vector2(0.0, -22.0))
-		if d <= MARKER_PICK_RADIUS and d < best_score:
-			best_score = d
-			best = squad
-	if best != null:
-		return best
-
 	var ground: Variant = _ground_point_at(mouse_canvas, 0.0)
 	if ground == null:
 		return null
 	var gp: Vector3 = ground
+	var best: ReinforcementSquad = null
+	var best_score := INF
 	for squad in _squads:
 		if squad == null or not is_instance_valid(squad):
 			continue
@@ -362,6 +587,27 @@ func _squad_at(mouse_canvas: Vector2) -> ReinforcementSquad:
 		if delta.length() <= pick_radius and delta.length() < best_score:
 			best_score = delta.length()
 			best = squad
+	return best
+
+
+## Отряд под курсором по экранной рамке-уголкам (и стрелке над ней).
+func _squad_at_marker(mouse_canvas: Vector2) -> ReinforcementSquad:
+	if _squads.is_empty():
+		return null
+	var best: ReinforcementSquad = null
+	var best_dist := INF
+	for squad in _squads:
+		if squad == null or not is_instance_valid(squad):
+			continue
+		var frame := squad_frame_rect(squad)
+		if frame.size.x <= 0.0:
+			continue
+		var arrow_zone := Rect2(frame.position.x, frame.position.y - 30.0, frame.size.x, 34.0)
+		if frame.has_point(mouse_canvas) or arrow_zone.has_point(mouse_canvas):
+			var d := mouse_canvas.distance_to(frame.get_center())
+			if d < best_dist:
+				best_dist = d
+				best = squad
 	return best
 
 
@@ -393,6 +639,7 @@ func _finish_placement_at(point: Vector3) -> void:
 	var squad := _spawn_squad(point)
 	if squad != null:
 		select_squad(squad)
+	_update_hover_cursor(_mouse_canvas)
 	_request_redraw()
 
 
@@ -459,11 +706,11 @@ func _request_redraw() -> void:
 
 
 # ============================================================================
-# КУРСОР-СТРЕЛКА
+# КУРСОРЫ (UI-5: свой курсор в игре, динамический)
 # ============================================================================
 
 ## Обычная стрелка (как в SelectionController): белый треугольник с чёрным
-## контуром, горячая точка (2, 2). Ставится на время режима вызова.
+## контуром, горячая точка (2, 2). Курсор мира по умолчанию и в режиме вызова.
 func _make_arrow_cursor_image() -> Image:
 	var size := 32
 	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
@@ -479,8 +726,34 @@ func _make_arrow_cursor_image() -> Image:
 	return image
 
 
+## Курсор «наведение на отряд»: зелёные уголки-скобки (как рамка System Shock 2)
+## + центральная точка. Горячая точка — центр (16, 16).
+func _make_hover_cursor_image() -> Image:
+	var size := 32
+	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var green := Color(0.4, 1.0, 0.6, 1.0)
+	var dark := Color(0.0, 0.0, 0.0, 0.9)
+	# Внешние уголки (с тёмной подложкой для читаемости на светлом песке).
+	for corner in [Vector2i(4, 4), Vector2i(27, 4), Vector2i(4, 27), Vector2i(27, 27)]:
+		var sx := 1 if corner.x < 16 else -1
+		var sy := 1 if corner.y < 16 else -1
+		for arm in range(0, 7):
+			image.set_pixel(corner.x + sx * arm, corner.y, dark)
+			image.set_pixel(corner.x, corner.y + sy * arm, dark)
+		for arm in range(0, 6):
+			image.set_pixel(corner.x + sx * arm, corner.y, green)
+			image.set_pixel(corner.x, corner.y + sy * arm, green)
+	# Центральная точка (2x2).
+	for dy in range(-1, 1):
+		for dx in range(-1, 1):
+			image.set_pixel(16 + dx, 16 + dy, green)
+	return image
+
+
 func _exit_tree() -> void:
-	# Не оставить игру на паузе с чужим курсором при выходе из сцены.
+	# Не оставить игру на паузе/с чужим курсором при выходе из сцены.
+	Input.set_custom_mouse_cursor(null)
 	if _placing:
 		Input.set_custom_mouse_cursor(null)
 		if _paused_by_placement:

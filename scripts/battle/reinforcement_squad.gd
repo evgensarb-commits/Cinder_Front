@@ -18,10 +18,13 @@ const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)
 const SOLDIER_ROUGHNESS := 0.95
 const DEFAULT_ACCENT := Color(0.36, 0.42, 0.28, 1.0)
 const SELECTED_TINT := Color(1.0, 0.86, 0.25, 1.0)
-const CIRCLE_COLOR := Color(0.4, 1.0, 0.6, 0.85)
-const CIRCLE_SELECTED_COLOR := Color(1.0, 0.92, 0.42, 0.95)
-const DEFAULT_FOOTPRINT_RADIUS := 3.9
-const RING_LIFT := 0.06
+const DEFAULT_FOOTPRINT_RADIUS := 3.7
+## Построение: НЕ идеальная сетка, а равномерный случайный паттерн внутри круга
+## (как в старом Squad: best-candidate / Poisson-disk, детерминированный seed от
+## squad_id + имя узла). Бойцы не кучкуются и не ходят идеальным строем.
+const FORMATION_CIRCLE_MARGIN := 0.2
+const SOLDIER_SEPARATION := 1.05
+const SCATTER_CANDIDATES := 24
 
 ## Роли из data/soldiers.json → подписи UI (README §5.3: «с подписанной ролью»).
 const ROLE_LABELS := {
@@ -52,28 +55,21 @@ var _selected := false
 var _accent := DEFAULT_ACCENT
 var _multimesh: MultiMesh = null
 var _multimesh_instance: MultiMeshInstance3D = null
-var _ring_mat: StandardMaterial3D = null
-var _outer_ring: MeshInstance3D = null
-var _inner_ring: MeshInstance3D = null
 var _initialized := false
 
 
-## Радиус круга-площади по formation из squads.json (columns/spacing/rank_gap)
-## + габарит бойца. Тот же радиус использует превью-круг под курсором.
+## Радиус круга-площади: как в старом Squad — по числу бойцов и номинальному
+## интервалу (spacing из formation), с запасом 1.15 + габарит бойца + margin.
+## Тот же радиус используют превью-круг под курсором, 2D-рамка и hit-test.
 static func compute_footprint_radius(definition: Dictionary, count: int) -> float:
 	if count <= 0:
 		return 1.5
-	var formation: Dictionary = {}
+	var spacing := 1.5
 	if definition.get("formation") is Dictionary:
-		formation = definition["formation"]
-	var columns := maxi(int(formation.get("columns", 5)), 1)
-	var spacing := float(formation.get("spacing", 1.5))
-	var rank_gap := float(formation.get("rank_gap", 1.6))
-	var rows := int(ceil(float(count) / float(columns)))
-	var half_w := float(columns - 1) * 0.5 * spacing
-	var half_d := float(rows - 1) * 0.5 * rank_gap
-	var max_d := sqrt(half_w * half_w + half_d * half_d)
-	return maxf(max_d + 0.75, 1.5)
+		spacing = float((definition["formation"] as Dictionary).get("spacing", spacing))
+	var soldier_radius := Vector2(SOLDIER_SIZE.x, SOLDIER_SIZE.z).length() * 0.5
+	var nominal := sqrt(float(count) / PI) * spacing * 1.15
+	return maxf(nominal + soldier_radius + FORMATION_CIRCLE_MARGIN, 0.75)
 
 
 ## Инициализация тестового отряда в мировой точке center (y=0).
@@ -114,28 +110,55 @@ func setup(
 	_initialized = true
 
 
+## Построение: равномерный случайный паттерн внутри круга (best-candidate).
+## Seed = squad_id + имя узла: два отряда одного типа получают разные паттерны,
+## повторный расчёт для того же узла даёт тот же результат (детерминизм).
 func _build_formation() -> void:
 	_soldier_positions.clear()
 	var count := soldier_defs.size()
 	if count <= 0:
 		return
-	var formation: Dictionary = {}
+	var spacing := 1.5
 	if squad_def.get("formation") is Dictionary:
-		formation = squad_def["formation"]
-	var columns := maxi(int(formation.get("columns", 5)), 1)
-	var spacing := float(formation.get("spacing", 1.5))
-	var rank_gap := float(formation.get("rank_gap", 1.6))
-	var rows := int(ceil(float(count) / float(columns)))
+		spacing = float((squad_def["formation"] as Dictionary).get("spacing", spacing))
+	var soldier_radius := Vector2(SOLDIER_SIZE.x, SOLDIER_SIZE.z).length() * 0.5
+	var limit := maxf(_footprint_radius - FORMATION_CIRCLE_MARGIN - soldier_radius, 0.35)
+	var min_gap := minf(SOLDIER_SEPARATION, limit * 0.9)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = _make_seed(squad_id + "|" + name)
+	var placed: Array[Vector2] = []
+	# Первый боец — ближе к центру, чтобы паттерн не «уезжал».
+	placed.append(Vector2(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0)) * limit * 0.25)
+	for index in range(1, count):
+		var best_point := Vector2.ZERO
+		var best_score := -1.0
+		for attempt in range(SCATTER_CANDIDATES):
+			var angle := rng.randf_range(0.0, TAU)
+			var radius := limit * sqrt(rng.randf())
+			var candidate := Vector2(cos(angle), sin(angle)) * radius
+			var nearest := INF
+			for other in placed:
+				nearest = minf(nearest, candidate.distance_to(other))
+			var score := nearest
+			if nearest < min_gap:
+				score = nearest - min_gap
+			if score > best_score:
+				best_score = score
+				best_point = candidate
+		placed.append(best_point)
 	var right := Vector3(cos(_facing_yaw), 0.0, -sin(_facing_yaw))
 	var forward := Vector3(-sin(_facing_yaw), 0.0, -cos(_facing_yaw))
-	for i in count:
-		var row := int(floor(float(i) / float(columns)))
-		var col := i % columns
-		var local_x := (float(col) - float(columns - 1) * 0.5) * spacing
-		var local_z := (float(row) - float(rows - 1) * 0.5) * rank_gap
-		var pos := _center + right * local_x - forward * local_z
+	for offset in placed:
+		var pos := _center + right * offset.x - forward * offset.y
 		pos.y = 0.0
 		_soldier_positions.append(pos)
+
+
+func _make_seed(id: String) -> int:
+	var value := 1337
+	for character in id:
+		value = (value * 31 + character.unicode_at(0)) & 0x7FFFFFFF
+	return value
 
 
 func _build_visuals() -> void:
@@ -160,7 +183,6 @@ func _build_visuals() -> void:
 	_multimesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_multimesh_instance)
 	_push_soldier_transforms()
-	_build_rings()
 
 
 func _push_soldier_transforms() -> void:
@@ -175,35 +197,9 @@ func _push_soldier_transforms() -> void:
 		_multimesh.set_instance_color(i, color)
 
 
-func _build_rings() -> void:
-	_ring_mat = StandardMaterial3D.new()
-	_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_ring_mat.albedo_color = CIRCLE_COLOR
-	_outer_ring = _make_ring("FootprintRing", _footprint_radius, 0.10, _ring_mat)
-	_inner_ring = _make_ring("FootprintInner", _footprint_radius * 0.52, 0.04, _ring_mat)
-
-
-func _make_ring(node_name: String, radius: float, thickness: float, material: Material) -> MeshInstance3D:
-	var torus := TorusMesh.new()
-	torus.inner_radius = maxf(radius - thickness, 0.05)
-	torus.outer_radius = radius
-	torus.rings = 48
-	torus.ring_segments = 4
-	var mi := MeshInstance3D.new()
-	mi.name = node_name
-	mi.mesh = torus
-	mi.material_override = material
-	mi.position = Vector3(_center.x, RING_LIFT, _center.z)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
-	return mi
-
-
+## Подсветка выделения: только цвет бойцов. Круг-площадь и рамка выделения —
+## 2D-маркер в ReinforcementMarkers (квадратные «углы» как в System Shock 2).
 func _refresh_highlight() -> void:
-	if _ring_mat != null:
-		_ring_mat.albedo_color = CIRCLE_SELECTED_COLOR if _selected else CIRCLE_COLOR
 	_push_soldier_transforms()
 
 

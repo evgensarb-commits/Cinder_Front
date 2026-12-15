@@ -293,7 +293,30 @@ func _make_button(text: String, tip: String, min_h: float = 26.0) -> Button:
 	b.tooltip_text = tip
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(0.0, min_h)
+	# UI-5: динамический курсор — над кнопками HUD системный «палец»
+	# (свой курсор-стрелка мира при этом остаётся для поля боя).
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	return b
+
+
+## UI-5: открыто модальное окно (пауза/журнал) — курсор мира не обновляем.
+func is_modal_open() -> bool:
+	if _pause_overlay != null and _pause_overlay.visible:
+		return true
+	if _journal_overlay != null and _journal_overlay.visible:
+		return true
+	return false
+
+
+## UI-5: курсор над панелью HUD (миникарта/кнопки/полоса) — мир не подсвечиваем.
+## Координаты — canvas-единицы HUD.
+func is_mouse_over_hud(pos: Vector2) -> bool:
+	for panel in [_top_left, _top_right, _squad_panel]:
+		if panel == null or not is_instance_valid(panel) or not panel.visible:
+			continue
+		if panel.get_global_rect().has_point(pos):
+			return true
+	return false
 
 
 # --- верх-лево: миникарта и кнопки (README §5.1) ---------------------------
@@ -1371,6 +1394,7 @@ class RosterStrip extends Control:
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mouse_exited.connect(_on_mouse_exited)
 
 	func _on_mouse_exited() -> void:
@@ -1528,6 +1552,7 @@ class WeaponsStrip extends Control:
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mouse_exited.connect(_on_mouse_exited)
 
 	func _on_mouse_exited() -> void:
