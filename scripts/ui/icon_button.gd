@@ -1,48 +1,58 @@
 class_name IconButton
 extends Control
-## UI-8 (bottom UI v2): квадратная кнопка-иконка для правого блока действий.
+## UI-9 (bottom UI v4): квадратная кнопка-предмет 2×2 сокета в правой сетке.
 ##
-## Тонкая рамка #35ff6f, иконка рисуется _draw() по центру (линии 2 px).
-## Состояния: обычное, hover (рамка #66ff99), нажатие (короткая вспышка
-## яркости), неактивна (35% alpha). Тултип — штатный Control.tooltip_text
-## (тема HUD: фон #06230f, рамка #66ff99).
+## Рамка — ui_skin-стиль (#35ff6f 1px, фон #06230f; hover #66ff99).
+## Иконка — TextureRect по центру (70% стороны), PNG грузится ОДИН РАЗ в _ready
+## из res://assets/ui/icons/icon_<name>.png: FileAccess.get_file_as_bytes →
+## Image.load_png_from_buffer → resize(64,64, INTERPOLATE_NEAREST) →
+## ImageTexture; texture_filter = NEAREST, CanvasItemMaterial blend_add (чёрный
+## фон PNG исчезает). _draw иконок/текстовых кнопок НЕТ.
 ##
-## Перерисовка _draw только при смене состояния (set_*, hover, вспышка),
-## НЕ каждый кадр. Вспышка гасится в _process, пока не закончится.
+## Состояния: hover — modulate 1.25 + тултип; нажатие — вспышка modulate 1.6
+## на 80 мс; неактивна — alpha 0.35. Перерисовки по кадрам нет (кроме вспышки).
 
 signal pressed
 
 enum Kind { FIRE, STOP, MG, DIG }
 
-const C_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)   # #35ff6f
-const C_HOVER := Color(0.4, 1.0, 0.6, 1.0)            # #66ff99
-const C_TEXT := Color(0.8, 1.0, 0.866667, 1.0)
-const FLASH_TIME := 0.12
+const ICON_DIR := "res://assets/ui/icons/"
+const ICON_RES := 64
+const FLASH_TIME := 0.08
+const HOVER_MODULATE := 1.25
+const FLASH_MODULATE := 1.6
 const DISABLED_ALPHA := 0.35
+
+## Кэш текстур: каждая PNG грузится один раз на процесс.
+static var _texture_cache: Dictionary = {}
 
 var kind: Kind = Kind.FIRE:
 	set(value):
 		kind = value
 		_refresh_tooltip()
-		queue_redraw()
 var enabled := true:
 	set(value):
 		enabled = value
+		_apply_state()
 		_refresh_tooltip()
-		queue_redraw()
-## Длительный toggle-статус (MG длинные/короткие, ОКОПАТЬСЯ).
 var toggled := false:
 	set(value):
 		toggled = value
 		_refresh_tooltip()
-		queue_redraw()
 ## Режим огня: 0 = не стрелять, 1 = ответный, 2 = без приказа (индекс FIRE_MODES).
 var fire_mode := 1:
 	set(value):
 		fire_mode = value
 		_refresh_tooltip()
-		queue_redraw()
+## Имя иконки без префикса: "fire_free", "stop", "mg_long", "dig"…
+var icon_name := "":
+	set(value):
+		icon_name = value
+		if _icon_rect != null:
+			_set_texture(_texture_for(value))
 
+var _frame: Panel = null
+var _icon_rect: TextureRect = null
 var _hover := false
 var _flash := 0.0
 
@@ -52,18 +62,75 @@ func _ready() -> void:
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
+	_build_children()
 	set_process(false)
+	_apply_state()
 	_refresh_tooltip()
+
+
+func _build_children() -> void:
+	_frame = Panel.new()
+	_frame.name = "Frame"
+	_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.023529, 0.137255, 0.058824, 1.0)  # #06230f
+	style.border_color = Color(0.207843, 1.0, 0.435294, 1.0)   # #35ff6f
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(0)
+	_frame.add_theme_stylebox_override("panel", style)
+	add_child(_frame)
+
+	_icon_rect = TextureRect.new()
+	_icon_rect.name = "Icon"
+	_icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_icon_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_icon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var mat := CanvasItemMaterial.new()
+	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	_icon_rect.material = mat
+	add_child(_icon_rect)
+	if icon_name != "":
+		_set_texture(_texture_for(icon_name))
+
+
+func _set_texture(texture: Texture2D) -> void:
+	if _icon_rect == null:
+		return
+	_icon_rect.texture = texture
+	_icon_rect.visible = texture != null
+
+
+func _layout_icon() -> void:
+	if _icon_rect == null:
+		return
+	var side := minf(size.x, size.y) * 0.7
+	var offset := (size - Vector2(side, side)) * 0.5
+	_icon_rect.position = offset
+	_icon_rect.size = Vector2(side, side)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED:
+		_layout_icon()
+
+
+func _process(delta: float) -> void:
+	_flash = maxf(_flash - delta, 0.0)
+	_apply_state()
+	if _flash <= 0.0:
+		set_process(false)
 
 
 func _on_mouse_entered() -> void:
 	_hover = true
-	queue_redraw()
+	_apply_state()
 
 
 func _on_mouse_exited() -> void:
 	_hover = false
-	queue_redraw()
+	_apply_state()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -72,16 +139,31 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		_flash = FLASH_TIME
 		set_process(true)
-		queue_redraw()
+		_apply_state()
 		pressed.emit()
 		accept_event()
 
 
-func _process(delta: float) -> void:
-	_flash = maxf(_flash - delta, 0.0)
-	if _flash <= 0.0:
-		set_process(false)
-	queue_redraw()
+## Применить modulate/alpha кнопки и рамки без перерисовки _draw.
+func _apply_state() -> void:
+	if _frame != null:
+		var style := _frame.get_theme_stylebox("panel") as StyleBoxFlat
+		if style != null:
+			var border := Color(0.4, 1.0, 0.6, 1.0) if (_hover and enabled) else Color(0.207843, 1.0, 0.435294, 1.0)
+			style.border_color = border
+	if _icon_rect == null:
+		return
+	if not enabled:
+		_icon_rect.modulate = Color(1.0, 1.0, 1.0, 1.0)
+		modulate = Color(1.0, 1.0, 1.0, DISABLED_ALPHA)
+		return
+	modulate = Color(1.0, 1.0, 1.0, 1.0)
+	if _flash > 0.0:
+		_icon_rect.modulate = Color(FLASH_MODULATE, FLASH_MODULATE, FLASH_MODULATE, 1.0)
+	elif _hover:
+		_icon_rect.modulate = Color(HOVER_MODULATE, HOVER_MODULATE, HOVER_MODULATE, 1.0)
+	else:
+		_icon_rect.modulate = Color(1.0, 1.0, 1.0, 1.0)
 
 
 func _refresh_tooltip() -> void:
@@ -111,117 +193,19 @@ func _fire_mode_title() -> String:
 			return "ОТВЕТНЫЙ ОГОНЬ"
 
 
-# ============================================================================
-# ОТРИСОВКА
-# ============================================================================
-
-func _draw() -> void:
-	var s := minf(size.x, size.y)
-	if s < 12.0:
-		return
-	var alpha := DISABLED_ALPHA if not enabled else 1.0
-	var frame_col := C_HOVER if (_hover and enabled) else C_MAIN
-	frame_col.a *= alpha
-	var icon_col := C_MAIN
-	icon_col.a *= alpha
-	if _flash > 0.0:
-		var k := _flash / FLASH_TIME
-		icon_col = icon_col.lerp(Color(0.95, 1.0, 0.97, icon_col.a), k)
-	# Рамка: внешняя + внутренняя тонкая (двойная линия в стиле HUD).
-	draw_rect(Rect2(0.0, 0.0, size.x, size.y), frame_col, false, 1.0)
-	if _hover and enabled:
-		draw_rect(Rect2(2.0, 2.0, size.x - 4.0, size.y - 4.0), Color(frame_col.r, frame_col.g, frame_col.b, 0.35), false, 1.0)
-	var center := size * 0.5
-	match kind:
-		Kind.FIRE:
-			_draw_fire(center, s, icon_col)
-		Kind.STOP:
-			_draw_stop(center, s, icon_col)
-		Kind.MG:
-			_draw_mg(center, s, icon_col)
-		Kind.DIG:
-			_draw_dig(center, s, icon_col)
-
-
-func _draw_fire(c: Vector2, s: float, col: Color) -> void:
-	var cross := s * 0.24
-	match fire_mode:
-		2:
-			# Без приказа: прицел (окружность + крест) + 3 расходящихся луча.
-			_draw_crosshair(c, cross, col)
-			for i in 3:
-				var angle := deg_to_rad(-150.0 + 30.0 * float(i))
-				var from := c + Vector2(cos(angle), sin(angle)) * cross * 1.15
-				var to := c + Vector2(cos(angle), sin(angle)) * s * 0.44
-				draw_line(from, to, col, 2.0)
-		1:
-			# Ответный огонь: U-образная стрелка возврата.
-			var r := s * 0.22
-			var pts := PackedVector2Array([
-				c + Vector2(-r, -r * 0.55),
-				c + Vector2(-r, r * 0.5),
-				c + Vector2(0.0, r * 0.95),
-				c + Vector2(r, r * 0.5),
-				c + Vector2(r, -r * 0.55),
-			])
-			draw_polyline(pts, col, 2.0, true)
-			# Наконечник стрелки у левого верхнего конца.
-			draw_colored_polygon(PackedVector2Array([
-				c + Vector2(-r, -r * 1.15),
-				c + Vector2(-r - s * 0.13, -r * 0.55),
-				c + Vector2(-r + s * 0.13, -r * 0.55),
-			]), col)
-		_:
-			# Не стрелять: прицел + диагональная перечёркивающая линия.
-			_draw_crosshair(c, cross, col)
-			var d := s * 0.34
-			draw_line(c + Vector2(-d, -d), c + Vector2(d, d), col, 2.0)
-
-
-func _draw_crosshair(c: Vector2, radius: float, col: Color) -> void:
-	draw_arc(c, radius, 0.0, TAU, 20, col, 2.0, true)
-	draw_line(c + Vector2(-radius * 1.35, 0.0), c + Vector2(radius * 1.35, 0.0), col, 2.0)
-	draw_line(c + Vector2(0.0, -radius * 1.35), c + Vector2(0.0, radius * 1.35), col, 2.0)
-
-
-func _draw_stop(c: Vector2, s: float, col: Color) -> void:
-	var side := s * 0.4
-	draw_rect(Rect2(c - Vector2(side, side) * 0.5, Vector2(side, side)), col, true)
-
-
-func _draw_mg(c: Vector2, s: float, col: Color) -> void:
-	# Лента: N патронов (прямоугольники 6x14), соединённые верхней линией.
-	var count := 6 if toggled else 3
-	var bullet_w := s * 0.075
-	var bullet_h := s * 0.22
-	var step := bullet_w * 1.8
-	var total := step * float(count - 1)
-	var start := c + Vector2(-total * 0.5, -bullet_h * 0.1)
-	for i in count:
-		var x := start.x + step * float(i)
-		draw_rect(Rect2(x - bullet_w * 0.5, start.y, bullet_w, bullet_h), col, false, 2.0)
-	draw_line(
-		start + Vector2(-bullet_w * 0.5, 0.0),
-		start + Vector2(total + bullet_w * 0.5, 0.0),
-		col, 2.0
-	)
-
-
-func _draw_dig(c: Vector2, s: float, col: Color) -> void:
-	# Лопата: вертикальный черенок + T-рукоять + трапеция лезвия.
-	var top := c.y - s * 0.30
-	var bottom := c.y + s * 0.12
-	draw_line(Vector2(c.x, top), Vector2(c.x, bottom), col, 2.0)
-	draw_line(Vector2(c.x - s * 0.11, top), Vector2(c.x + s * 0.11, top), col, 2.0)
-	# T-рукоять (короткие стойки вниз).
-	draw_line(Vector2(c.x - s * 0.11, top), Vector2(c.x - s * 0.11, top + s * 0.06), col, 2.0)
-	draw_line(Vector2(c.x + s * 0.11, top), Vector2(c.x + s * 0.11, top + s * 0.06), col, 2.0)
-	# Лезвие-трапеция.
-	var bw := s * 0.17
-	var bh := s * 0.18
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(c.x - bw * 0.55, bottom),
-		Vector2(c.x + bw * 0.55, bottom),
-		Vector2(c.x + bw, bottom + bh),
-		Vector2(c.x - bw, bottom + bh),
-	]), col)
+## Загрузка PNG один раз на процесс (кэш), resize 64×64 nearest.
+static func _texture_for(name: String) -> ImageTexture:
+	if name == "":
+		return null
+	if _texture_cache.has(name):
+		return _texture_cache[name]
+	var path := ICON_DIR + "icon_" + name + ".png"
+	var texture: ImageTexture = null
+	if FileAccess.file_exists(path):
+		var bytes := FileAccess.get_file_as_bytes(path)
+		var image := Image.new()
+		if image.load_png_from_buffer(bytes) == OK:
+			image.resize(ICON_RES, ICON_RES, Image.INTERPOLATE_NEAREST)
+			texture = ImageTexture.create_from_image(image)
+	_texture_cache[name] = texture
+	return texture
