@@ -4,6 +4,7 @@ extends RefCounted
 
 const THEME_PATH := "res://assets/theme/cinder_theme.tres"
 const CORNER_SCRIPT_PATH := "res://scripts/ui/ui_corner.gd"
+const SCANLINES_SHADER := "res://assets/shaders/ui_scanlines.gdshader"
 const FONT_CANDIDATES := [
 	"res://assets/fonts/terminus.ttf",
 	"res://assets/fonts/Terminus.ttf",
@@ -12,6 +13,30 @@ const FONT_CANDIDATES := [
 ]
 const TOOLTIP_BG := Color(0.023529, 0.137255, 0.058824, 1.0) # #06230f
 const TOOLTIP_BORDER := Color(0.4, 1.0, 0.6, 1.0) # #66ff99
+
+## Один общий материал на весь UI (v8): сканы не должны плодиться при
+## пересоздании панелей/боксов.
+static var _scanline_material: ShaderMaterial = null
+
+
+## v8: наложить динамические скан-линии на Control (панель/бокс/кнопку/карту).
+## Дочерится ColorRect на весь rect, мышь не ловит; материал общий.
+static func add_scanlines(ctrl: Control) -> void:
+	if ctrl == null or ctrl.has_node("Scanlines"):
+		return
+	if _scanline_material == null:
+		var shader := load(SCANLINES_SHADER) as Shader
+		if shader == null:
+			return
+		_scanline_material = ShaderMaterial.new()
+		_scanline_material.shader = shader
+	var rect := ColorRect.new()
+	rect.name = "Scanlines"
+	rect.color = Color(1.0, 1.0, 1.0, 1.0)
+	rect.material = _scanline_material
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ctrl.add_child(rect)
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
 static func apply_font(theme: Theme) -> void:

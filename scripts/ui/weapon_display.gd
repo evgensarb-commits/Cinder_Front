@@ -109,6 +109,11 @@ static func for_squad(ids: Array) -> Array:
 		var entry := by_id(key)
 		if entry.is_empty():
 			continue
+		# v8: бокс — только для реального оружия отряда. Выключенные
+		# placeholder'ы (например rpg_placeholder, enabled=false) не занимают
+		# бокс/рамку; настоящее оружие с ammo=0 остаётся (серое состояние).
+		if String(entry["kind"]) == OTHER_KIND and not bool(entry.get("enabled", false)):
+			continue
 		seen[key] = true
 		match String(entry["kind"]):
 			RIFLE_KIND:

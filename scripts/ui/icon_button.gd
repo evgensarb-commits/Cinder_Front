@@ -18,9 +18,11 @@ enum Kind { FIRE, STOP, MG, DIG }
 
 const ICON_DIR := "res://assets/ui/icons/"
 const ICON_RES := 64
-## Иконка занимает 70% стороны кнопки (v5); обрезка полей сохраняет крупный
-## рисунок, поэтому детали (ленты) остаются читаемыми.
-const ICON_FILL := 0.70
+## v8: без кропа/стретча. Целая картинка 1024→64 (ровно /16, NEAREST);
+## TextureRect квадрат 64 screen-px (32 если кнопка <72 screen-px), по центру.
+const ICON_SCREEN_SIZE := 64.0
+const ICON_SCREEN_SIZE_SMALL := 32.0
+const SMALL_BUTTON_SCREEN := 72.0
 const FLASH_TIME := 0.08
 const HOVER_MODULATE := 1.25
 const FLASH_MODULATE := 1.6
@@ -108,10 +110,21 @@ func _set_texture(texture: Texture2D) -> void:
 func _layout_icon() -> void:
 	if _icon_rect == null:
 		return
-	var side := minf(size.x, size.y) * ICON_FILL
-	var offset := (size - Vector2(side, side)) * 0.5
+	var side := minf(size.x, size.y)
+	var screen_per_canvas := 1.0
+	var window := get_window()
+	var vp := get_viewport()
+	if window != null and vp != null and vp.get_visible_rect().size.x > 0.0:
+		screen_per_canvas = float(window.size.x) / vp.get_visible_rect().size.x
+	var button_screen := side * screen_per_canvas
+	var target_screen := (
+		ICON_SCREEN_SIZE if button_screen >= SMALL_BUTTON_SCREEN
+		else ICON_SCREEN_SIZE_SMALL
+	)
+	var icon_side := minf(target_screen / maxf(screen_per_canvas, 0.001), side)
+	var offset := (size - Vector2(icon_side, icon_side)) * 0.5
 	_icon_rect.position = offset
-	_icon_rect.size = Vector2(side, side)
+	_icon_rect.size = Vector2(icon_side, icon_side)
 
 
 func _notification(what: int) -> void:
@@ -208,38 +221,9 @@ static func _texture_for(name: String) -> ImageTexture:
 		var bytes := FileAccess.get_file_as_bytes(path)
 		var image := Image.new()
 		if image.load_png_from_buffer(bytes) == OK:
+			# v8: НЕ кропаем и НЕ растягиваем глиф — только целая картинка
+			# 1024→64 (ровно /16) nearest. Чёрные поля невидимы при additive.
 			image.resize(ICON_RES, ICON_RES, Image.INTERPOLATE_NEAREST)
-			# Обрезать чёрные/пустые поля и растянуть рисунок на весь 64×64:
-			# additive-блендинг делает чёрный фон невидимым, а детали (ленты)
-			# становятся заметно крупнее без изменения кода/файлов.
-			var bbox := _content_bbox(image)
-			if bbox.size.x > 4 and bbox.size.y > 4 and bbox.size.x < ICON_RES:
-				image = image.get_region(bbox)
-				image.resize(ICON_RES, ICON_RES, Image.INTERPOLATE_NEAREST)
 			texture = ImageTexture.create_from_image(image)
 	_texture_cache[name] = texture
 	return texture
-
-
-## Bounding box непустых пикселей (alpha>0 и не чёрный) для обрезки полей.
-static func _content_bbox(image: Image) -> Rect2i:
-	var w := image.get_width()
-	var h := image.get_height()
-	var min_x := w
-	var min_y := h
-	var max_x := -1
-	var max_y := -1
-	for y in h:
-		for x in w:
-			var c := image.get_pixel(x, y)
-			if c.a < 0.02:
-				continue
-			if c.r + c.g + c.b < 0.04:
-				continue
-			min_x = mini(min_x, x)
-			min_y = mini(min_y, y)
-			max_x = maxi(max_x, x)
-			max_y = maxi(max_y, y)
-	if max_x < min_x or max_y < min_y:
-		return Rect2i(0, 0, w, h)
-	return Rect2i(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)

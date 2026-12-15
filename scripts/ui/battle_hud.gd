@@ -122,7 +122,6 @@ var _callsign_label: Label
 var _right_panel: Panel
 var _right_body: VBoxContainer
 var _center_panel: Panel
-var _row_separator: ColorRect
 var _weapon_row: Panel
 var _roster_row: Panel
 var _weapon_margin: MarginContainer
@@ -417,6 +416,8 @@ func _build_top_left() -> void:
 		_top_left_frame.decor_scale = MAP_SCALE
 	if _minimap_frame != null:
 		_minimap_frame.decor_scale = MAP_SCALE
+	# v8: скан-линии на всё окно карты (миникарта/кнопки/текст — внутри).
+	UISkin.add_scanlines(_top_left)
 
 
 # --- верх-право: вызов подкреплений (UI-4) ---------------------------------
@@ -447,6 +448,8 @@ func _build_top_right() -> void:
 	_top_right.add_child(_hint_label)
 
 	_add_frame(_top_right)
+	# v8: скан-линии на верхнюю кнопку/панель.
+	UISkin.add_scanlines(_top_right)
 
 
 ## UI-4: контроллер вызова (ставит battle.gd после создания).
@@ -830,24 +833,27 @@ func _build_squad_panel() -> void:
 	_right_body = _make_box_body(_right_panel, int(PANEL_PAD))
 	_right_body.add_theme_constant_override("separation", int(TITLE_GAP))
 
-	# Центр: ОДНА панель; строки оружия/состава — прозрачные оверлеи внутри.
-	_center_panel = _make_box_panel("CenterPanel")
+	# Центр: строка оружия — панель по контенту (справа прозрачно); строка
+	# состава — панель на всю ширину; стык без зазора.
+	_center_panel = _make_panel("CenterPanel")
+	_center_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_squad_panel.add_child(_center_panel)
-	_row_separator = ColorRect.new()
-	_row_separator.name = "RowSeparator"
-	_row_separator.color = Color(0.090196, 0.501961, 0.227451, 1.0)  # #17803a
-	_row_separator.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_squad_panel.add_child(_row_separator)
 
-	_weapon_row = _make_plain_row("WeaponRow")
+	_weapon_row = _make_box_panel("WeaponRow")
 	_squad_panel.add_child(_weapon_row)
 	_weapon_margin = _make_row_margin(_weapon_row)
-	_roster_row = _make_plain_row("RosterRow")
+	_roster_row = _make_box_panel("RosterRow")
 	_squad_panel.add_child(_roster_row)
 	_roster_margin = _make_row_margin(_roster_row)
 
 	_rebuild_squad_content()
 	_layout()
+	# v8: общие динамические скан-линии на зелёные панели (материал общий).
+	UISkin.add_scanlines(_left_panel)
+	UISkin.add_scanlines(_right_panel)
+	UISkin.add_scanlines(_weapon_row)
+	UISkin.add_scanlines(_roster_row)
 
 
 ## Панель LAYOUT v4: непрозрачный тёмный фон + рамка #66ff99 + уголки.
@@ -880,14 +886,6 @@ func _make_box_body(panel: Panel, pad: int) -> VBoxContainer:
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(v)
 	return v
-
-
-## Прозрачная строка центра (без своей панели/рамки): фон даёт CenterPanel.
-func _make_plain_row(node_name: String) -> Panel:
-	var p := _make_panel(node_name)
-	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	p.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
-	return p
 
 
 func _make_row_margin(panel: Panel) -> MarginContainer:
@@ -1097,8 +1095,8 @@ func _layout() -> void:
 	var base_strip := clampf(h * STRIP_H_RATIO, STRIP_H_MIN, STRIP_H_MAX)
 	var prev_center_h := 2.0 * base_strip + ROW_LINE_H
 	_center_h = _left_h
-	_weapon_h = (_center_h - ROW_LINE_H) * 0.5
-	_roster_h = _center_h - ROW_LINE_H - _weapon_h
+	_weapon_h = _center_h * 0.5
+	_roster_h = _center_h - _weapon_h
 	# v5: сетка действий растягивается на ВЕСЬ внутренний rect панели:
 	# cell = (side_w - 2*margin - 5*gap)/6, высота панели = по сетке.
 	var delta := maxf(prev_center_h - _center_h, 0.0)
@@ -1125,14 +1123,22 @@ func _layout() -> void:
 		_center_panel.position = Vector2(center_x, center_y)
 		_center_panel.size = Vector2(center_w, _center_h)
 	if _weapon_row != null:
+		# v8: ширина строки оружия — по контенту (боксы + зазоры + отступы),
+		# слева; правее прозрачно (мир виден, фона/рамки нет). Нет оружия —
+		# строки нет вообще (никаких пустых рамок-плейсхолдеров).
+		var weapon_count := _weapon_tiles.size()
+		var content_w := (
+			float(weapon_count) * WEAPON_BOX_W
+			+ float(maxi(weapon_count - 1, 0)) * 6.0
+			+ 4.0
+		)
+		content_w = clampf(content_w, 8.0, center_w)
+		_weapon_row.visible = weapon_count > 0
 		_weapon_row.position = Vector2(center_x, center_y)
-		_weapon_row.size = Vector2(center_w, _weapon_h)
+		_weapon_row.size = Vector2(content_w, _weapon_h)
 	if _roster_row != null:
-		_roster_row.position = Vector2(center_x, center_y + _weapon_h + ROW_LINE_H)
+		_roster_row.position = Vector2(center_x, center_y + _weapon_h)
 		_roster_row.size = Vector2(center_w, _roster_h)
-	if _row_separator != null:
-		_row_separator.position = Vector2(center_x, center_y + _weapon_h)
-		_row_separator.size = Vector2(center_w, ROW_LINE_H)
 	_apply_layout_metrics()
 
 	# Верх-лево: окно тактической карты — все текущие размеры /1.5.
@@ -1760,6 +1766,30 @@ class WeaponsStrip extends Control:
 	## Фиксированная ширина бокса (LAYOUT v2): 150 px, слева направо.
 	var block_width := 150.0
 	signal weapon_clicked(index: int)
+	## v8: общий градиент боксов (создаётся один раз на процесс).
+	static var _grad_style: StyleBoxTexture = null
+
+	static func _gradient_style() -> StyleBoxTexture:
+		if _grad_style != null:
+			return _grad_style
+		var c := Color(0.207843, 1.0, 0.435294, 1.0)  # #35ff6f
+		var grad := Gradient.new()
+		grad.offsets = PackedFloat32Array([0.0, 0.45, 1.0])
+		grad.colors = PackedColorArray([
+			Color(c.r, c.g, c.b, 0.0),
+			Color(c.r, c.g, c.b, 0.10),
+			Color(c.r, c.g, c.b, 0.32),
+		])
+		var tex := GradientTexture2D.new()
+		tex.gradient = grad
+		tex.width = 8
+		tex.height = 64
+		tex.fill_from = Vector2(0.0, 0.0)
+		tex.fill_to = Vector2(0.0, 1.0)
+		_grad_style = StyleBoxTexture.new()
+		_grad_style.texture = tex
+		_grad_style.draw_center = true
+		return _grad_style
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
@@ -1851,17 +1881,9 @@ class WeaponsStrip extends Control:
 		var reloading := bool(w.get("reloading", false))
 		var reload_progress := float(w.get("reload_progress", 0.0))
 
-		# Фон + градиент до половины (декоративная заливка UI-цветом).
-		draw_rect(Rect2(x, y, bw, bh), Color(0.0, 0.0, 0.0, 0.42))
-		var half_h := bh * 0.5
-		var steps := 2
-		for s in steps:
-			var t := float(s) / float(steps)
-			var strip_h := half_h / float(steps)
-			draw_rect(
-				Rect2(x + 1.0, y + bh - half_h + strip_h * s, bw - 2.0, strip_h + 0.5),
-				Color(0.207843, 1.0, 0.435294, 0.16 * (1.0 - t * 0.85))
-			)
+		# v8: градиент зелёный снизу → прозрачный сверху (StyleBoxTexture +
+		# вертикальный GradientTexture2D): без чёрного фона и резкой половины.
+		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
 
 		var empty := ammo_total <= 0 and not reloading
 		var border := Color(0.4, 1.0, 0.6, 0.55)
