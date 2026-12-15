@@ -122,9 +122,13 @@ var _callsign_label: Label
 var _right_panel: Panel
 var _right_body: VBoxContainer
 var _center_panel: Panel
-## v10b: чёрная подложка, соединяющая окно командира, строку состава и блок
-## действий в одно целое (4 прямоугольника вокруг «окна» строки оружия).
+## v10c: монолитная нижняя сборка (одна плита + одна рамка): фон-подложка из
+## 4 прямоугольников вокруг «окна» строки оружия, единая рамка/разделители и
+## общие скан-линии на всю плиту. Отдельных рамок у блоков больше нет.
 var _backdrop_rects: Array[ColorRect] = []
+var _monolith_frame: MonolithFrame = null
+var _bar_overlay: Control = null
+var _tower_overlay: Control = null
 var _weapon_row: Panel
 var _roster_row: Panel
 var _weapon_margin: MarginContainer
@@ -343,7 +347,7 @@ func is_modal_open() -> bool:
 ## UI-5: курсор над панелью HUD (миникарта/кнопки/полоса) — мир не подсвечиваем.
 ## Координаты — canvas-единицы HUD.
 func is_mouse_over_hud(pos: Vector2) -> bool:
-	for panel in [_top_left, _top_right, _squad_panel]:
+	for panel in [_top_left, _top_right, _left_panel, _right_panel, _weapon_row, _roster_row]:
 		if panel == null or not is_instance_valid(panel) or not panel.visible:
 			continue
 		if panel.get_global_rect().has_point(pos):
@@ -823,20 +827,25 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
-	# v10b: чёрная подложка ПОД нижней сборкой (окно командира, строка состава,
-	# блок действий), чтобы интерфейс читался одним целым. Вокруг строки оружия
-	# оставлено «окно» — сквозь него виден мир (прозрачные боксы v10).
-	# Клики по подложке не проваливаются в мир (STOP), мышь-курсор не меняется.
+	# v10c: МОНОЛИТНАЯ нижняя сборка. Одна тёмная плита (фон панелей) под
+	# командиром/строкой оружия/составом/действиями; «окно» строки оружия
+	# остаётся прозрачным (мир сквозь боксы v10). Вокруг окна — 4 прямоугольника.
 	_backdrop_rects.clear()
 	for i in 4:
 		var bd := ColorRect.new()
-		bd.name = "Backdrop%d" % i
-		bd.color = Color(0.0, 0.0, 0.0, 1.0)
+		bd.name = "MonolithBackdrop%d" % i
+		bd.color = Color(0.012, 0.05, 0.025, 1.0)
 		bd.mouse_filter = Control.MOUSE_FILTER_STOP
 		_squad_panel.add_child(bd)
 		_backdrop_rects.append(bd)
 
-	# Левая панель: командир.
+	# Единая рамка/разделители монолита (рисуются поверх плиты, под контентом).
+	_monolith_frame = MonolithFrame.new()
+	_monolith_frame.name = "MonolithFrame"
+	_monolith_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_child(_monolith_frame)
+
+	# Левая панель: командир (без собственной рамки/фона — монолит).
 	_left_panel = _make_box_panel("CommanderPanel")
 	_squad_panel.add_child(_left_panel)
 	_left_body = _make_box_body(_left_panel, int(PANEL_PAD))
@@ -863,26 +872,30 @@ func _build_squad_panel() -> void:
 	_squad_panel.add_child(_roster_row)
 	_roster_margin = _make_row_margin(_roster_row)
 
+	# Общие скан-линии: одна плита (низ) + башня действий (справа сверху).
+	# Два оверлея на всю сборку вместо оверлеев на каждом блоке.
+	_bar_overlay = Control.new()
+	_bar_overlay.name = "MonolithBarScan"
+	_bar_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_child(_bar_overlay)
+	_tower_overlay = Control.new()
+	_tower_overlay.name = "MonolithTowerScan"
+	_tower_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_child(_tower_overlay)
+
 	_rebuild_squad_content()
 	_layout()
-	# v8: общие динамические скан-линии на зелёные панели (материал общий).
-	UISkin.add_scanlines(_left_panel)
-	UISkin.add_scanlines(_right_panel)
-	UISkin.add_scanlines(_weapon_row)
-	UISkin.add_scanlines(_roster_row)
+	# v10c: по одному оверлею на монолитную плиту и на башню действий.
+	UISkin.add_scanlines(_bar_overlay)
+	UISkin.add_scanlines(_tower_overlay)
 
 
-## Панель LAYOUT v4: непрозрачный тёмный фон + рамка #66ff99 + уголки.
+## Панель-блок: без своей рамки/фона/уголков — фон даёт монолитная плита
+## (v10c: нижний UI должен читаться одним куском, а не набором панелей).
 func _make_box_panel(node_name: String) -> Panel:
 	var p := _make_panel(node_name)
 	p.mouse_filter = Control.MOUSE_FILTER_STOP
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.012, 0.05, 0.025, 0.94)
-	sb.border_color = Color(0.4, 1.0, 0.6, 0.9)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(0)
-	p.add_theme_stylebox_override("panel", sb)
-	_add_corners(p)
+	p.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	return p
 
 
@@ -1165,28 +1178,41 @@ func _layout() -> void:
 	if _roster_row != null:
 		_roster_row.position = Vector2(center_x, center_y + _weapon_h)
 		_roster_row.size = Vector2(center_w, _roster_h)
-	# v10b: подложка-подкова вокруг «окна» строки оружия. Координаты:
-	# left 0..side_w (под командиром), верх 196..W от right_top до center_y,
-	# низ под строкой оружия, право 506..W от center_y до H.
+	# v10c: МОНОЛИТ — плита-«Г»: низ 0..W от center_y до H (с окном под строку
+	# оружия) + башня действий справа (right_left..W от right_top до center_y).
 	if _backdrop_rects.size() == 4:
 		var right_top := h - _right_h
+		var right_left := vp.x - side_w
 		var weapon_end := center_x + (
 			_weapon_row.size.x if (_weapon_row != null and _weapon_row.visible) else 0.0
 		)
-		weapon_end = clampf(weapon_end, center_x, vp.x)
+		weapon_end = clampf(weapon_end, center_x, right_left)
 		var roster_y := center_y + _weapon_h
-		# R0: под окном командира (левая колонка до низа).
+		# R0: левая колонка (под командиром).
 		_backdrop_rects[0].position = Vector2(0.0, center_y)
 		_backdrop_rects[0].size = Vector2(center_x, h - center_y)
-		# R1: над «окном» оружия — от его левого края до правого края экрана.
-		_backdrop_rects[1].position = Vector2(center_x, right_top)
-		_backdrop_rects[1].size = Vector2(vp.x - center_x, maxf(center_y - right_top, 0.0))
-		# R2: под «окном» оружия (до низа).
-		_backdrop_rects[2].position = Vector2(center_x, roster_y)
-		_backdrop_rects[2].size = Vector2(weapon_end - center_x, h - roster_y)
-		# R3: справа от «окна» оружия (до низа, под действиями/составом).
-		_backdrop_rects[3].position = Vector2(weapon_end, center_y)
-		_backdrop_rects[3].size = Vector2(vp.x - weapon_end, h - center_y)
+		# R1: под «окном» строки оружия.
+		_backdrop_rects[1].position = Vector2(center_x, roster_y)
+		_backdrop_rects[1].size = Vector2(weapon_end - center_x, h - roster_y)
+		# R2: всё правее окна оружия (до низа).
+		_backdrop_rects[2].position = Vector2(weapon_end, center_y)
+		_backdrop_rects[2].size = Vector2(vp.x - weapon_end, h - center_y)
+		# R3: верх башни действий (справа от центра, выше плиты).
+		_backdrop_rects[3].position = Vector2(right_left, right_top)
+		_backdrop_rects[3].size = Vector2(side_w, maxf(center_y - right_top, 0.0))
+		# Единая рамка/разделители и общие скан-оверлеи монолита.
+		if _monolith_frame != null:
+			_monolith_frame.position = Vector2.ZERO
+			_monolith_frame.size = vp
+			_monolith_frame.set_geometry(
+				center_y, right_top, right_left, h, center_x, roster_y, vp.x
+			)
+		if _bar_overlay != null:
+			_bar_overlay.position = Vector2(0.0, center_y)
+			_bar_overlay.size = Vector2(vp.x, h - center_y)
+		if _tower_overlay != null:
+			_tower_overlay.position = Vector2(right_left, right_top)
+			_tower_overlay.size = Vector2(side_w, maxf(center_y - right_top, 0.0))
 	_apply_layout_metrics()
 
 	# Верх-лево: окно тактической карты — все текущие размеры /1.5.
@@ -1565,6 +1591,66 @@ class Bar extends Control:
 		draw_string(font, Vector2(0.0, 10.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
 		draw_string(font, Vector2(0.0, h - 3.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
 
+
+
+## v10c: единая рамка/разделители монолитной нижней сборки. Рисуется в
+## абсолютных координатах HUD поверх плиты и под контентом: внешний контур
+## «Г»-образной плиты (низ на всю ширину + башня действий справа), угловые
+## скобки и тонкие внутренние разделители (#17803a) между зонами.
+class MonolithFrame extends Control:
+	const C_FRAME := Color(0.4, 1.0, 0.6, 0.95)
+	const C_LINE := Color(0.090196, 0.501961, 0.227451, 1.0)
+
+	var bar_top := 0.0
+	var tower_top := 0.0
+	var tower_left := 0.0
+	var bar_bottom := 0.0
+	var side_x := 0.0
+	var roster_y := 0.0
+	var right_edge := 0.0
+
+	func set_geometry(
+			bar_top_: float, tower_top_: float, tower_left_: float,
+			bar_bottom_: float, side_x_: float, roster_y_: float, right_edge_: float
+		) -> void:
+		bar_top = bar_top_
+		tower_top = tower_top_
+		tower_left = tower_left_
+		bar_bottom = bar_bottom_
+		side_x = side_x_
+		roster_y = roster_y_
+		right_edge = right_edge_
+		queue_redraw()
+
+	func _draw() -> void:
+		if bar_bottom <= bar_top or right_edge <= 0.0:
+			return
+		# Внутренние разделители зон (тонкие, приглушённый зелёный).
+		draw_line(Vector2(side_x, bar_top), Vector2(side_x, bar_bottom), C_LINE, 1.0)
+		draw_line(Vector2(tower_left, tower_top), Vector2(tower_left, bar_bottom), C_LINE, 1.0)
+		draw_line(Vector2(side_x, roster_y), Vector2(tower_left, roster_y), C_LINE, 1.0)
+		# Внешний контур монолита («Г»): низ на всю ширину + башня справа.
+		var pts := PackedVector2Array([
+			Vector2(0.0, bar_top),
+			Vector2(tower_left, bar_top),
+			Vector2(tower_left, tower_top),
+			Vector2(right_edge, tower_top),
+			Vector2(right_edge, bar_bottom),
+			Vector2(0.0, bar_bottom),
+			Vector2(0.0, bar_top),
+		])
+		draw_polyline(pts, C_FRAME, 1.5, true)
+		# Угловые скобки (как у панелей HUD) — только на внешних углах.
+		_corner(Vector2(0.0, bar_top), Vector2(1.0, 1.0))
+		_corner(Vector2(tower_left, tower_top), Vector2(1.0, 1.0))
+		_corner(Vector2(right_edge, tower_top), Vector2(-1.0, 1.0))
+		_corner(Vector2(right_edge, bar_bottom), Vector2(-1.0, -1.0))
+		_corner(Vector2(0.0, bar_bottom), Vector2(1.0, -1.0))
+
+	func _corner(origin: Vector2, dir: Vector2) -> void:
+		var arm := 12.0
+		draw_line(origin, origin + Vector2(dir.x * arm, 0.0), C_FRAME, 2.0)
+		draw_line(origin, origin + Vector2(0.0, dir.y * arm), C_FRAME, 2.0)
 
 
 ## UI-9: сетка 6×6 сокетов правой панели. Пустые сокеты — резерв; кнопки-
