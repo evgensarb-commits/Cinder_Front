@@ -114,72 +114,46 @@ func _draw_bracket_frame(rect: Rect2, col: Color, selected: bool) -> void:
 	draw_line(Vector2(ix1, iy1), Vector2(ix1, iy1 - iarm), soft, 1.0)
 
 
-## Тактический знак Шварцвальденской армии над отрядом: треугольник вершиной
-## ВНИЗ с черепом внутри (мотострелковое отделение); над верхней гранью —
-## позывной отряда (из списка, закреплён за отрядом). Подписей «ОТДЕЛЕНИЕ»
-## больше нет. Знак рисуется НАД отрядом, верхней гранью к позывному:
-## рамка-уголки начинается ниже знака, чтобы они не перекрывались.
-const SIGN_HALF_W := 15.0
-const SIGN_H := 27.0
+## Тактический знак Шварцвальденской армии над отрядом: РОМБ (пустой внутри),
+## обозначение мотострелкового отделения; над верхней вершиной — позывной
+## отряда (из списка, закреплён за отрядом), БЕЗ фона, с отступом от знака.
+## Подписей «ОТДЕЛЕНИЕ» нет. Знак рисуется НАД отрядом, рамка-уголки начинается
+## ниже знака.
+const SIGN_HALF_W := 13.0
+const SIGN_HALF_H := 15.0
 const SIGN_GAP := 5.0
+## Зазор между нижней точкой текста позывного и верхней вершиной ромба:
+## имя не должно пересекаться со знаком.
+const CALLSIGN_GAP := 12.0
 
 func _draw_tactical_sign(frame: Rect2, col: Color, selected: bool, squad) -> void:
 	var cx := frame.get_center().x
-	var top := frame.position.y - SIGN_GAP - SIGN_H
-	var half_w := SIGN_HALF_W
-	var sign_h := SIGN_H
-	var tip := Vector2(cx, top + sign_h)
-	var left := Vector2(cx - half_w, top)
-	var right := Vector2(cx + half_w, top)
-	# Тёмная подложка треугольника + заливка цветом состояния (полупрозрачно).
-	draw_colored_polygon(PackedVector2Array([left, right, tip]), Color(0.02, 0.09, 0.04, 0.82))
-	draw_colored_polygon(
-		PackedVector2Array([left, right, tip]), Color(col.r, col.g, col.b, 0.18)
-	)
-	draw_polyline(PackedVector2Array([left, right, tip, left]), col, 1.5 if not selected else 2.0, true)
-	# Череп внутри треугольника.
-	_draw_skull(Vector2(cx, top + 12.0), col, selected)
-	# Позывной над верхней (смотрящей вверх) гранью — НАД знаком.
+	var sign_h := SIGN_HALF_H * 2.0
+	var top := frame.position.y - SIGN_GAP - sign_h
+	var cy := top + SIGN_HALF_H
+	var points := PackedVector2Array([
+		Vector2(cx, top),
+		Vector2(cx + SIGN_HALF_W, cy),
+		Vector2(cx, top + sign_h),
+		Vector2(cx - SIGN_HALF_W, cy),
+		Vector2(cx, top),
+	])
+	# Пустой внутри ромб: только контур (тёмная подложка для контраста + цвет).
+	draw_polyline(points, Color(0.02, 0.09, 0.04, 0.9), 4.0 if not selected else 4.5, true)
+	draw_polyline(points, col, 2.0 if not selected else 2.5, true)
+	# Позывной над верхней вершиной — БЕЗ фона, с зазором до знака.
 	var callsign := ""
 	if squad != null and is_instance_valid(squad) and squad.has_method("get_callsign"):
 		callsign = String(squad.get_callsign())
 	if callsign != "":
 		var font_size := 9
 		var text_size: Vector2 = _font.get_string_size(callsign, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
-		var pos := Vector2(cx - text_size.x * 0.5, top - 5.0)
-		draw_rect(
-			Rect2(pos + Vector2(-3.0, -text_size.y + 2.0), text_size + Vector2(6.0, 4.0)),
-			C_LABEL_BG
-		)
+		var pos := Vector2(cx - text_size.x * 0.5, top - CALLSIGN_GAP)
+		# Тень-обводка (не фон): смещённый тёмный текст под основным.
+		var shadow := Color(0.02, 0.09, 0.04, 0.85)
+		for offset in [Vector2(1.0, 0.0), Vector2(-1.0, 0.0), Vector2(0.0, 1.0), Vector2(0.0, -1.0)]:
+			draw_string(_font, pos + offset, callsign, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, shadow)
 		draw_string(_font, pos, callsign, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
-
-
-## Череп: черепная коробка, челюсть, глазницы, нос, зубы. Размер ~15×14 px.
-func _draw_skull(center: Vector2, col: Color, selected: bool) -> void:
-	var dark := Color(0.02, 0.09, 0.04, 0.95)
-	var r := 5.2
-	# Черепная коробка.
-	draw_circle(center + Vector2(0.0, -1.2), r, col)
-	# Челюсть (уже коробки).
-	draw_rect(Rect2(center.x - 2.6, center.y + 2.2, 5.2, 3.6), col)
-	# Глазницы.
-	draw_circle(center + Vector2(-2.1, -1.0), 1.75, dark)
-	draw_circle(center + Vector2(2.1, -1.0), 1.75, dark)
-	# Нос (треугольник).
-	draw_colored_polygon(
-		PackedVector2Array([
-			center + Vector2(0.0, 0.6),
-			center + Vector2(-1.1, 2.3),
-			center + Vector2(1.1, 2.3),
-		]), dark
-	)
-	# Зубы (вертикальные прорези в челюсти).
-	for i in range(-1, 2):
-		draw_line(
-			center + Vector2(float(i) * 1.5, 3.0),
-			center + Vector2(float(i) * 1.5, 5.3),
-			dark, 0.9
-		)
 
 
 ## Зелёная полупрозрачная рамка выделения (зажатая ЛКМ): заливка + контур +

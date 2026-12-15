@@ -512,9 +512,9 @@ func _build_commander_panel(body: VBoxContainer) -> void:
 	var cmd := _current_commander()
 	if cmd >= 0 and _portrait != null:
 		var c: Dictionary = _soldiers()[cmd]
-		var tip := "Отделение: %s\nКомандир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
-			String(_squad_data.get("squad_id", "—")), cmd + 1, String(c.get("role", "?")),
-			int(c.get("hp", 0)), int(c.get("max_hp", 0))]
+		var tip := "Позывной: %s\nКомандир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
+			String(_squad_data.get("callsign", _squad_data.get("squad_id", "—"))), cmd + 1,
+			String(c.get("role", "?")), int(c.get("hp", 0)), int(c.get("max_hp", 0))]
 		var squad_stats: Dictionary = _squad_data.get("stats", {})
 		if not squad_stats.is_empty():
 			tip += "\nБроня %d · точность %d · скорость %.1f м/с" % [
@@ -798,8 +798,10 @@ func _rebuild_squad_content() -> void:
 	_commander_panel = null
 	_actions_panel = null
 
-	# Б1: командир — портрет + 3 вертикальные шкалы.
-	var b1 := _make_block("CommanderBlock", "КОМАНДИР")
+	# Б1: имя отделения (позывной) вместо «КОМАНДИР» — портрет + 3 шкалы.
+	var callsign := String(_squad_data.get("callsign", ""))
+	var commander_title := callsign.to_upper() if callsign != "" else "КОМАНДИР"
+	var b1 := _make_block("CommanderBlock", commander_title)
 	_b1 = b1["panel"]
 	_b1.custom_minimum_size = Vector2(190.0, 0.0)
 	_b1.size_flags_horizontal = Control.SIZE_FILL
@@ -808,12 +810,7 @@ func _rebuild_squad_content() -> void:
 	_commander_panel = _b1
 
 	# Б2: состав — ряд плиток бойцов (expand под число бойцов).
-	# Позывной отряда закреплён за ним и выводится в заголовке блока (ростер).
-	var roster_title := "СОСТАВ"
-	var callsign := String(_squad_data.get("callsign", ""))
-	if callsign != "":
-		roster_title = "СОСТАВ · " + callsign.to_upper()
-	var b2 := _make_block("RosterBlock", roster_title)
+	var b2 := _make_block("RosterBlock", "СОСТАВ")
 	_b2 = b2["panel"]
 	_b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_b2.size_flags_stretch_ratio = 2.2
