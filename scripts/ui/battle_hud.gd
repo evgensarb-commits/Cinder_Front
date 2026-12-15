@@ -1967,6 +1967,7 @@ class WeaponsStrip extends Control:
 		var mat := CanvasItemMaterial.new()
 		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 		_art_layer.material = mat
+		_art_layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		_art_layer.set("strip", self)
 		add_child(_art_layer)
 		_art_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2104,12 +2105,9 @@ class WeaponsStrip extends Control:
 		if img.load_png_from_buffer(bytes) != OK:
 			_art_cache[kind] = null
 			return null
-		# Вписываем в слот с сохранением пропорций (без кропа/стретча).
-		var slot := Vector2(142.0, 62.0)
-		var scale := minf(slot.x / float(img.get_width()), slot.y / float(img.get_height()))
-		var tw := maxi(1, int(round(float(img.get_width()) * scale)))
-		var th := maxi(1, int(round(float(img.get_height()) * scale)))
-		img.resize(tw, th, Image.INTERPOLATE_BILINEAR)
+		# v13b: грузим в ПОЛНОМ разрешении (1152x864) без сжатия при загрузке;
+		# масштабирование делает GPU при отрисовке (KEEP_ASPECT + mipmaps).
+		img.generate_mipmaps()
 		var tex := ImageTexture.create_from_image(img)
 		_art_cache[kind] = tex
 		return tex
