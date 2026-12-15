@@ -590,7 +590,8 @@ func _squad_at(mouse_canvas: Vector2) -> ReinforcementSquad:
 	return best
 
 
-## Отряд под курсором по экранной рамке-уголкам (и стрелке над ней).
+## Отряд под курсором по экранной рамке-уголкам и тактическому знаку над ней
+## (треугольник с черепом + позывной; зона ~16 px в стороны и ~58 px вверх).
 func _squad_at_marker(mouse_canvas: Vector2) -> ReinforcementSquad:
 	if _squads.is_empty():
 		return null
@@ -602,8 +603,8 @@ func _squad_at_marker(mouse_canvas: Vector2) -> ReinforcementSquad:
 		var frame := squad_frame_rect(squad)
 		if frame.size.x <= 0.0:
 			continue
-		var arrow_zone := Rect2(frame.position.x, frame.position.y - 30.0, frame.size.x, 34.0)
-		if frame.has_point(mouse_canvas) or arrow_zone.has_point(mouse_canvas):
+		var sign_zone := Rect2(frame.get_center().x - 20.0, frame.position.y - 58.0, 40.0, 62.0)
+		if frame.has_point(mouse_canvas) or sign_zone.has_point(mouse_canvas):
 			var d := mouse_canvas.distance_to(frame.get_center())
 			if d < best_dist:
 				best_dist = d

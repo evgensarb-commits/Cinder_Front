@@ -25,6 +25,11 @@ const DEFAULT_FOOTPRINT_RADIUS := 3.7
 const FORMATION_CIRCLE_MARGIN := 0.2
 const SOLDIER_SEPARATION := 1.05
 const SCATTER_CANDIDATES := 24
+## Позывные для тактического знака (над верхней гранью треугольника).
+## Случайно выбирается один при появлении отряда и закрепляется за ним.
+## Пока список из одного; история отделения не сохраняется — при перезапуске
+## позывной выбирается заново.
+const CALLSIGNS := ["test_dummy"]
 
 ## Роли из data/soldiers.json → подписи UI (README §5.3: «с подписанной ролью»).
 const ROLE_LABELS := {
@@ -42,6 +47,8 @@ const ROLE_LABELS := {
 
 var squad_id := ""
 var squad_type := ""
+## Позывной отряда (для тактического знака и ростера), выбирается из CALLSIGNS.
+var callsign := ""
 var squad_def: Dictionary = {}
 var soldier_defs: Array = []
 var weapon_defs: Dictionary = {}
@@ -83,6 +90,7 @@ func setup(
 	squad_def = definition
 	squad_id = str(definition.get("id", "squad"))
 	squad_type = str(definition.get("type", ""))
+	callsign = _roll_callsign()
 	weapon_defs = weapon_pool
 	_center = Vector3(center.x, 0.0, center.z)
 	var facing := facing_deg
@@ -222,6 +230,17 @@ func get_footprint_radius() -> float:
 	return _footprint_radius
 
 
+func get_callsign() -> String:
+	return callsign
+
+
+## Случайный позывной из CALLSIGNS; закрепляется за отрядом до его удаления.
+static func _roll_callsign() -> String:
+	if CALLSIGNS.is_empty():
+		return ""
+	return String(CALLSIGNS[randi() % CALLSIGNS.size()])
+
+
 func get_soldier_positions() -> Array[Vector3]:
 	return _soldier_positions.duplicate()
 
@@ -298,6 +317,7 @@ func get_ui_data() -> Dictionary:
 	return {
 		"squad_id": squad_id,
 		"squad_type": str(squad_def.get("type", "")),
+		"callsign": callsign,
 		"soldiers": soldiers,
 		"morale": morale,
 		"xp": float(squad_def.get("xp", 0.0)),

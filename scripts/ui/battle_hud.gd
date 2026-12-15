@@ -808,7 +808,12 @@ func _rebuild_squad_content() -> void:
 	_commander_panel = _b1
 
 	# Б2: состав — ряд плиток бойцов (expand под число бойцов).
-	var b2 := _make_block("RosterBlock", "СОСТАВ")
+	# Позывной отряда закреплён за ним и выводится в заголовке блока (ростер).
+	var roster_title := "СОСТАВ"
+	var callsign := String(_squad_data.get("callsign", ""))
+	if callsign != "":
+		roster_title = "СОСТАВ · " + callsign.to_upper()
+	var b2 := _make_block("RosterBlock", roster_title)
 	_b2 = b2["panel"]
 	_b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_b2.size_flags_stretch_ratio = 2.2
