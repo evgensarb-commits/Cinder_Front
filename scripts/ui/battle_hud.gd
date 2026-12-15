@@ -840,7 +840,7 @@ func _build_squad_panel() -> void:
 	_center_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_squad_panel.add_child(_center_panel)
 
-	_weapon_row = _make_box_panel("WeaponRow")
+	_weapon_row = _make_transparent_row("WeaponRow")
 	_squad_panel.add_child(_weapon_row)
 	_weapon_margin = _make_row_margin(_weapon_row)
 	_roster_row = _make_box_panel("RosterRow")
@@ -886,6 +886,16 @@ func _make_box_body(panel: Panel, pad: int) -> VBoxContainer:
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(v)
 	return v
+
+
+## v9: прозрачная строка оружия. Единственный фон боксов — градиентный
+## StyleBoxTexture (v8) внутри WeaponsStrip; opaque-подложки и рамки строки нет,
+## поэтому мир виден сквозь верх бокса.
+func _make_transparent_row(node_name: String) -> Panel:
+	var p := _make_panel(node_name)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	return p
 
 
 func _make_row_margin(panel: Panel) -> MarginContainer:
