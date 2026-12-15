@@ -1959,11 +1959,15 @@ class WeaponsStrip extends Control:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mouse_exited.connect(_on_mouse_exited)
-		# v13: отдельный additive-слой для артов (blend_add) и слой текста
-		# сверху. Арт рисуется в _draw один раз, не в _process.
+		# v13c: арт уже с alpha-каналом; обычное alpha-смешение (без additive)
+		# сохраняет тонкие внутренние линии: они остаются прозрачными и на их
+		# месте виден фон. Без mipmaps, иначе линии размываются мип-уровнями.
 		_art_layer = WeaponArtLayer.new()
 		_art_layer.name = "ArtLayer"
 		_art_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		# v13c: additive-слой с mipmaps, но яркость ниже 1.0: тело силуэта больше
+		# не «засвечивается» в белый, поэтому внутренние линии (меньшая alpha)
+		# остаются различимыми на полном БК.
 		var mat := CanvasItemMaterial.new()
 		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 		_art_layer.material = mat
@@ -2163,7 +2167,7 @@ class WeaponsStrip extends Control:
 				tex,
 				Rect2(fit.position.x, vis_top, fit.size.x, vis_bot - vis_top),
 				Rect2(0.0, src_y, tx_size.x, src_h),
-				Color(0.95, 1.0, 0.97, 0.95)
+				Color(0.85, 1.0, 0.90, 0.70)
 			)
 
 	## Тексты/счётчики и серый плейсхолдер для оружия без арта.
