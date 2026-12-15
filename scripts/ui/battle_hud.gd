@@ -1080,11 +1080,28 @@ func _layout() -> void:
 		32.0, PORTRAIT_MAX
 	)
 	_left_h = PANEL_PAD + TITLE_H + TITLE_GAP + _portrait_side + PANEL_PAD
-	_socket_cell = maxf(
-		(side_w - PANEL_PAD * 2.0 - float(SOCKET_COLS - 1) * SOCKET_GAP) / float(SOCKET_COLS),
-		8.0
+	# Центр опускаем до высоты панели командира: верхние кромки совпадают,
+	# строки оружия/состава делят эту высоту пополам (минус линия 1px).
+	var base_strip := clampf(h * STRIP_H_RATIO, STRIP_H_MIN, STRIP_H_MAX)
+	var prev_center_h := 2.0 * base_strip + ROW_LINE_H
+	_center_h = _left_h
+	_weapon_h = (_center_h - ROW_LINE_H) * 0.5
+	_roster_h = _center_h - ROW_LINE_H - _weapon_h
+	# Панель действий уменьшаем ровно на ту же величину (delta): её верх
+	# опускается, сетка 6×6 сжимается, сокетов по-прежнему 36.
+	var grid_old := (
+		float(SOCKET_COLS)
+		* ((side_w - PANEL_PAD * 2.0 - float(SOCKET_COLS - 1) * SOCKET_GAP) / float(SOCKET_COLS))
+		+ float(SOCKET_COLS - 1) * SOCKET_GAP
 	)
-	var grid_side := float(SOCKET_COLS) * _socket_cell + float(SOCKET_COLS - 1) * SOCKET_GAP
+	var delta := maxf(prev_center_h - _center_h, 0.0)
+	var grid_side := maxf(
+		grid_old - delta, float(SOCKET_COLS) * 10.0 + float(SOCKET_COLS - 1) * SOCKET_GAP
+	)
+	_socket_cell = maxf(
+		(grid_side - float(SOCKET_COLS - 1) * SOCKET_GAP) / float(SOCKET_COLS), 8.0
+	)
+	grid_side = float(SOCKET_COLS) * _socket_cell + float(SOCKET_COLS - 1) * SOCKET_GAP
 	_right_h = PANEL_PAD + TITLE_H + TITLE_GAP + grid_side + PANEL_PAD
 	_icon_side = clampf(2.0 * _socket_cell + SOCKET_GAP, 24.0, 140.0)
 	if _left_panel != null:
@@ -1093,9 +1110,6 @@ func _layout() -> void:
 	if _right_panel != null:
 		_right_panel.position = Vector2(vp.x - side_w, h - _right_h)
 		_right_panel.size = Vector2(side_w, _right_h)
-	_weapon_h = clampf(h * STRIP_H_RATIO, STRIP_H_MIN, STRIP_H_MAX)
-	_roster_h = _weapon_h
-	_center_h = _weapon_h + ROW_LINE_H + _roster_h
 	var center_x := side_w
 	var center_w := maxf(vp.x - side_w * 2.0, 120.0)
 	var center_y := h - _center_h
