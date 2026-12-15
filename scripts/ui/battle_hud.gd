@@ -2068,8 +2068,6 @@ class WeaponsStrip extends Control:
 
 	## v13: состояние заливки БК/перезарядки для ячейки (как в v12, без изменений).
 	func _block_state(w: Dictionary) -> Dictionary:
-		var rect := Rect2(Vector2.ZERO, Vector2(1.0, 1.0))
-		var bh := size.y
 		var enabled := bool(w.get("enabled", true))
 		var ammo_total := int(w.get("ammo_total", 0))
 		var ammo_max := int(w.get("ammo_max", 0))
@@ -2086,8 +2084,9 @@ class WeaponsStrip extends Control:
 			"empty": empty,
 			"reloading": reloading,
 			"fill": fill,
-			"clip_top": bh - bh * fill,
-			"clip_bottom": bh - 2.0,
+			# v13d: заливка горизонтальная — яркая часть слева, убывает вправо.
+			# Ширина — ровно одна ячейка (block_width), а не вся строка.
+			"clip_right": block_width * fill,
 			"full_cover": fill >= 0.999 and enabled and not empty and not reloading,
 		}
 
@@ -2151,22 +2150,20 @@ class WeaponsStrip extends Control:
 					else Color(0.55, 0.57, 0.54, 0.6)
 				)
 				canvas.draw_texture_rect(tex, fit, false, grey)
-			# Белая часть снизу (ammo-заливка / прогресс перезарядки).
+			# v13d: яркая часть СЛЕВА (заливка убывает справа налево,
+			# при перезарядке возвращается слева направо).
 			if not bool(st["enabled"]) and not bool(st["reloading"]):
 				continue
-			var cell_top := rect.position.y
-			var clip_top := cell_top + float(st["clip_top"])
-			var clip_bottom := cell_top + float(st["clip_bottom"])
-			var vis_top := maxf(fit.position.y, clip_top)
-			var vis_bot := minf(fit.position.y + fit.size.y, clip_bottom)
-			if vis_bot <= vis_top:
+			var clip_right := rect.position.x + float(st["clip_right"])
+			var vis_left := fit.position.x
+			var vis_right := minf(fit.position.x + fit.size.x, clip_right)
+			if vis_right <= vis_left:
 				continue
-			var src_y := (vis_top - fit.position.y) / fit.size.y * tx_size.y
-			var src_h := (vis_bot - vis_top) / fit.size.y * tx_size.y
+			var src_w := (vis_right - vis_left) / fit.size.x * tx_size.x
 			canvas.draw_texture_rect_region(
 				tex,
-				Rect2(fit.position.x, vis_top, fit.size.x, vis_bot - vis_top),
-				Rect2(0.0, src_y, tx_size.x, src_h),
+				Rect2(vis_left, fit.position.y, vis_right - vis_left, fit.size.y),
+				Rect2(0.0, 0.0, src_w, tx_size.y),
 				Color(0.85, 1.0, 0.90, 0.70)
 			)
 
@@ -2192,25 +2189,22 @@ class WeaponsStrip extends Control:
 		var kind := String(w.get("kind", "rifle"))
 		var st := _block_state(w)
 		var parts: Array = MG_PARTS if kind == "mg" else RIFLE_PARTS
-		var clip_top := y + float(st["clip_top"])
-		var clip_bottom := y + float(st["clip_bottom"])
+		var clip_right := x + float(st["clip_right"])
 		for part in parts:
 			var p := Rect2(x + bw * part.position.x, y + bh * part.position.y, bw * part.size.x, bh * part.size.y)
 			if not bool(st["enabled"]) or bool(st["empty"]) or bool(st["reloading"]):
 				var grey := Color(0.48, 0.50, 0.47, 0.34) if not bool(st["enabled"]) else Color(0.55, 0.57, 0.54, 0.6)
 				canvas.draw_rect(p, grey)
-				if bool(st["reloading"]) and clip_bottom > clip_top:
-					var rtop := maxf(p.position.y, clip_top)
-					var rbot := minf(p.position.y + p.size.y, clip_bottom)
-					if rbot > rtop:
-						canvas.draw_rect(Rect2(p.position.x, rtop, p.size.x, rbot - rtop), Color(0.95, 1.0, 0.97, 0.95))
+				if bool(st["reloading"]):
+					var rright := minf(p.position.x + p.size.x, clip_right)
+					if rright > p.position.x:
+						canvas.draw_rect(Rect2(p.position.x, p.position.y, rright - p.position.x, p.size.y), Color(0.95, 1.0, 0.97, 0.95))
 				continue
 			if not bool(st["full_cover"]):
 				canvas.draw_rect(p, Color(0.8, 1.0, 0.866667, 0.22))
-			var top := maxf(p.position.y, clip_top)
-			var bot := minf(p.position.y + p.size.y, clip_bottom)
-			if bot > top:
-				canvas.draw_rect(Rect2(p.position.x, top, p.size.x, bot - top), Color(0.95, 1.0, 0.97, 0.95))
+			var rright := minf(p.position.x + p.size.x, clip_right)
+			if rright > p.position.x:
+				canvas.draw_rect(Rect2(p.position.x, p.position.y, rright - p.position.x, p.size.y), Color(0.95, 1.0, 0.97, 0.95))
 
 	## v13: дочерние слои (additive-арт и текст сверху).
 	class WeaponArtLayer extends Control:
