@@ -1305,7 +1305,7 @@ func _on_mg_mode(button: IconButton) -> void:
 		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
 			w["mode"] = mode
 			if _weapons_strip != null:
-				_weapons_strip.queue_redraw()
+				_weapons_strip.refresh()
 	print("[UI-3] режим пулемёта: %s" % mode)
 
 
@@ -1920,6 +1920,11 @@ class WeaponsStrip extends Control:
 
 	var weapons: Array = []
 	var hover_index := -1
+	var _art_layer: Control = null
+	var _text_layer: Control = null
+	## v13: арты автора (sg71/mg71), загрузка один раз на процесс.
+	static var _art_cache: Dictionary = {}
+	const ART_DIR := "res://assets/ui/weapons/"
 	## Фиксированная ширина бокса (LAYOUT v2): 150 px, слева направо.
 	var block_width := 150.0
 	signal weapon_clicked(index: int)
@@ -1954,11 +1959,35 @@ class WeaponsStrip extends Control:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mouse_exited.connect(_on_mouse_exited)
+		# v13: отдельный additive-слой для артов (blend_add) и слой текста
+		# сверху. Арт рисуется в _draw один раз, не в _process.
+		_art_layer = WeaponArtLayer.new()
+		_art_layer.name = "ArtLayer"
+		_art_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var mat := CanvasItemMaterial.new()
+		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+		_art_layer.material = mat
+		_art_layer.set("strip", self)
+		add_child(_art_layer)
+		_art_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_text_layer = WeaponTextLayer.new()
+		_text_layer.name = "TextLayer"
+		_text_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_text_layer.set("strip", self)
+		add_child(_text_layer)
+		_text_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	func refresh() -> void:
+		queue_redraw()
+		if _art_layer != null:
+			_art_layer.queue_redraw()
+		if _text_layer != null:
+			_text_layer.queue_redraw()
 
 	func _on_mouse_exited() -> void:
 		if hover_index != -1:
 			hover_index = -1
-			queue_redraw()
+			refresh()
 
 	func block_rect(i: int) -> Rect2:
 		if i < 0 or i >= weapons.size():
@@ -1999,92 +2028,202 @@ class WeaponsStrip extends Control:
 			if idx != hover_index:
 				hover_index = idx
 				tooltip_text = _tooltip_for(idx)
-				queue_redraw()
+				refresh()
 		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			var idx := _index_at(event.position)
 			if idx >= 0 and not bool(weapons[idx].get("reloading", false)):
 				weapons[idx]["enabled"] = not bool(weapons[idx].get("enabled", true))
 				tooltip_text = _tooltip_for(idx)
-				queue_redraw()
+				refresh()
 				weapon_clicked.emit(idx)
 			accept_event()
 
 	func _draw() -> void:
 		if weapons.is_empty():
 			return
-		var font: Font = get_theme_default_font()
-		if font == null:
-			font = ThemeDB.fallback_font
-		# Два прохода (батчинг): сначала ВСЕ прямоугольники (фон/градиент/
-		# силуэт/заливка), затем ВСЕ строки — меньше переключений батчей.
+		# v13: фон/градиент/разделители — здесь; арты и тексты — в дочерних слоях.
 		for i in weapons.size():
 			var rect := block_rect(i)
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
 				continue
-			_draw_block_bg(rect, weapons[i])
+			_draw_block_bg(rect)
 		# v11: разделители 1px между ячейками оружия (без рамок боксов).
 		for i in range(1, weapons.size()):
 			var sx := block_rect(i).position.x - 1.0
 			draw_line(Vector2(sx, 0.0), Vector2(sx, size.y), C_DIV, 1.0)
-		for i in weapons.size():
-			var rect := block_rect(i)
-			if rect.size.x < 40.0 or rect.size.y < 40.0:
-				continue
-			_draw_block_text(font, rect, weapons[i])
 
-	func _draw_block_bg(rect: Rect2, w: Dictionary) -> void:
+	func _draw_block_bg(rect: Rect2) -> void:
 		var bw := rect.size.x
 		var bh := rect.size.y
 		var x := rect.position.x
 		var y := rect.position.y
-		var kind := String(w.get("kind", "rifle"))
+		# v8: градиент зелёный снизу → прозрачный сверху (StyleBoxTexture +
+		# вертикальный GradientTexture2D): без чёрного фона и резкой половины.
+		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
+
+	## v13: состояние заливки БК/перезарядки для ячейки (как в v12, без изменений).
+	func _block_state(w: Dictionary) -> Dictionary:
+		var rect := Rect2(Vector2.ZERO, Vector2(1.0, 1.0))
+		var bh := size.y
 		var enabled := bool(w.get("enabled", true))
 		var ammo_total := int(w.get("ammo_total", 0))
 		var ammo_max := int(w.get("ammo_max", 0))
 		var reloading := bool(w.get("reloading", false))
 		var reload_progress := float(w.get("reload_progress", 0.0))
-
-		# v8: градиент зелёный снизу → прозрачный сверху (StyleBoxTexture +
-		# вертикальный GradientTexture2D): без чёрного фона и резкой половины.
-		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
-
 		var empty := ammo_total <= 0 and not reloading
-		# v11: собственной рамки у ячейки нет (внешний силуэт — у монолита,
-		# стыки — тонкие линии #17803a).
-
-		# Заливка белого: % БК; при перезарядке — растёт от 0.
 		var fill := 0.0
 		if reloading:
 			fill = clampf(reload_progress, 0.0, 1.0)
 		elif ammo_max > 0:
 			fill = clampf(float(ammo_total) / float(ammo_max), 0.0, 1.0)
-		var clip_top := y + bh - bh * fill
-		var clip_bottom := y + bh - 2.0
+		return {
+			"enabled": enabled,
+			"empty": empty,
+			"reloading": reloading,
+			"fill": fill,
+			"clip_top": bh - bh * fill,
+			"clip_bottom": bh - 2.0,
+			"full_cover": fill >= 0.999 and enabled and not empty and not reloading,
+		}
+
+	## v13: арт автора для типа оружия; грузится один раз (кэш на процесс).
+	## resize до размеров слота внутри бокса, пропорции через вписывание.
+	static func _art_texture(kind: String) -> Texture2D:
+		if _art_cache.has(kind):
+			return _art_cache[kind]
+		var file := ""
+		if kind == "rifle":
+			file = "sg71.png"
+		elif kind == "mg":
+			file = "mg71.png"
+		if file == "" or not FileAccess.file_exists(ART_DIR + file):
+			_art_cache[kind] = null
+			return null
+		var bytes := FileAccess.get_file_as_bytes(ART_DIR + file)
+		var img := Image.new()
+		if img.load_png_from_buffer(bytes) != OK:
+			_art_cache[kind] = null
+			return null
+		# Вписываем в слот с сохранением пропорций (без кропа/стретча).
+		var slot := Vector2(142.0, 62.0)
+		var scale := minf(slot.x / float(img.get_width()), slot.y / float(img.get_height()))
+		var tw := maxi(1, int(round(float(img.get_width()) * scale)))
+		var th := maxi(1, int(round(float(img.get_height()) * scale)))
+		img.resize(tw, th, Image.INTERPOLATE_BILINEAR)
+		var tex := ImageTexture.create_from_image(img)
+		_art_cache[kind] = tex
+		return tex
+
+	static func _fit_rect(tex: Texture2D, slot: Rect2) -> Rect2:
+		var ts := Vector2(tex.get_size())
+		if ts.x <= 0.0 or ts.y <= 0.0:
+			return slot
+		var scale := minf(slot.size.x / ts.x, slot.size.y / ts.y)
+		var fit := Vector2(ts.x * scale, ts.y * scale)
+		return Rect2(slot.position + (slot.size - fit) * 0.5, fit)
+
+	## Рисование артов на additive-слое (вызывается из WeaponArtLayer._draw).
+	func _paint_art(canvas: CanvasItem) -> void:
+		for i in weapons.size():
+			var w: Dictionary = weapons[i]
+			var rect := block_rect(i)
+			if rect.size.x < 40.0 or rect.size.y < 40.0:
+				continue
+			var tex := _art_texture(String(w.get("kind", "rifle")))
+			if tex == null:
+				continue
+			var slot := Rect2(
+				rect.position + Vector2(3.0, 3.0),
+				rect.size - Vector2(6.0, 6.0)
+			)
+			var fit := _fit_rect(tex, slot)
+			var st := _block_state(w)
+			var tx_size := Vector2(tex.get_size())
+			# Тусклый полный силуэт (кроме 100% БК / выключенного / пустого).
+			if bool(st["enabled"]) and not bool(st["empty"]) and not bool(st["reloading"]):
+				if not bool(st["full_cover"]):
+					canvas.draw_texture_rect(tex, fit, false, Color(0.8, 1.0, 0.866667, 0.22))
+			else:
+				var grey := (
+					Color(0.48, 0.50, 0.47, 0.34) if not bool(st["enabled"])
+					else Color(0.55, 0.57, 0.54, 0.6)
+				)
+				canvas.draw_texture_rect(tex, fit, false, grey)
+			# Белая часть снизу (ammo-заливка / прогресс перезарядки).
+			if not bool(st["enabled"]) and not bool(st["reloading"]):
+				continue
+			var cell_top := rect.position.y
+			var clip_top := cell_top + float(st["clip_top"])
+			var clip_bottom := cell_top + float(st["clip_bottom"])
+			var vis_top := maxf(fit.position.y, clip_top)
+			var vis_bot := minf(fit.position.y + fit.size.y, clip_bottom)
+			if vis_bot <= vis_top:
+				continue
+			var src_y := (vis_top - fit.position.y) / fit.size.y * tx_size.y
+			var src_h := (vis_bot - vis_top) / fit.size.y * tx_size.y
+			canvas.draw_texture_rect_region(
+				tex,
+				Rect2(fit.position.x, vis_top, fit.size.x, vis_bot - vis_top),
+				Rect2(0.0, src_y, tx_size.x, src_h),
+				Color(0.95, 1.0, 0.97, 0.95)
+			)
+
+	## Тексты/счётчики и серый плейсхолдер для оружия без арта.
+	func _paint_text(canvas: CanvasItem) -> void:
+		var font: Font = get_theme_default_font()
+		if font == null:
+			font = ThemeDB.fallback_font
+		for i in weapons.size():
+			var rect := block_rect(i)
+			if rect.size.x < 40.0 or rect.size.y < 40.0:
+				continue
+			if _art_texture(String(weapons[i].get("kind", "rifle"))) == null:
+				_draw_fallback_parts(canvas, rect, weapons[i])
+			_paint_block_text(canvas, font, rect, weapons[i])
+
+	## Прежний векторный плейсхолдер (если для оружия нет файла арта).
+	func _draw_fallback_parts(canvas: CanvasItem, rect: Rect2, w: Dictionary) -> void:
+		var bw := rect.size.x
+		var bh := rect.size.y
+		var x := rect.position.x
+		var y := rect.position.y
+		var kind := String(w.get("kind", "rifle"))
+		var st := _block_state(w)
 		var parts: Array = MG_PARTS if kind == "mg" else RIFLE_PARTS
-		var full_cover := fill >= 0.999 and enabled and not empty and not reloading
+		var clip_top := y + float(st["clip_top"])
+		var clip_bottom := y + float(st["clip_bottom"])
 		for part in parts:
 			var p := Rect2(x + bw * part.position.x, y + bh * part.position.y, bw * part.size.x, bh * part.size.y)
-			if not enabled or empty or reloading:
-				# Серое тусклое / серое с белым контуром / перезарядка: без белой заливки.
-				var grey := Color(0.48, 0.50, 0.47, 0.34) if not enabled else Color(0.55, 0.57, 0.54, 0.6)
-				draw_rect(p, grey)
-				if reloading and clip_bottom > clip_top:
+			if not bool(st["enabled"]) or bool(st["empty"]) or bool(st["reloading"]):
+				var grey := Color(0.48, 0.50, 0.47, 0.34) if not bool(st["enabled"]) else Color(0.55, 0.57, 0.54, 0.6)
+				canvas.draw_rect(p, grey)
+				if bool(st["reloading"]) and clip_bottom > clip_top:
 					var rtop := maxf(p.position.y, clip_top)
 					var rbot := minf(p.position.y + p.size.y, clip_bottom)
 					if rbot > rtop:
-						draw_rect(Rect2(p.position.x, rtop, p.size.x, rbot - rtop), Color(0.95, 1.0, 0.97, 0.95))
+						canvas.draw_rect(Rect2(p.position.x, rtop, p.size.x, rbot - rtop), Color(0.95, 1.0, 0.97, 0.95))
 				continue
-			# Активно: тусклый полный силуэт + белая часть снизу.
-			# При полной заливке (100% БК) тусклый силуэт не нужен — белый
-			# перекрывает его целиком (экономия 6-7 rect'ов на блок).
-			if not full_cover:
-				draw_rect(p, Color(0.8, 1.0, 0.866667, 0.22))
+			if not bool(st["full_cover"]):
+				canvas.draw_rect(p, Color(0.8, 1.0, 0.866667, 0.22))
 			var top := maxf(p.position.y, clip_top)
 			var bot := minf(p.position.y + p.size.y, clip_bottom)
 			if bot > top:
-				draw_rect(Rect2(p.position.x, top, p.size.x, bot - top), Color(0.95, 1.0, 0.97, 0.95))
+				canvas.draw_rect(Rect2(p.position.x, top, p.size.x, bot - top), Color(0.95, 1.0, 0.97, 0.95))
 
-	func _draw_block_text(font: Font, rect: Rect2, w: Dictionary) -> void:
+	## v13: дочерние слои (additive-арт и текст сверху).
+	class WeaponArtLayer extends Control:
+		var strip: Control = null
+		func _draw() -> void:
+			if strip != null:
+				strip.call("_paint_art", self)
+
+	class WeaponTextLayer extends Control:
+		var strip: Control = null
+		func _draw() -> void:
+			if strip != null:
+				strip.call("_paint_text", self)
+
+	func _paint_block_text(canvas: CanvasItem, font: Font, rect: Rect2, w: Dictionary) -> void:
 		var bw := rect.size.x
 		var bh := rect.size.y
 		var x := rect.position.x
@@ -2098,13 +2237,13 @@ class WeaponsStrip extends Control:
 
 		# Имя оружия.
 		var name_col := C_TEXT if enabled else Color(0.8, 1.0, 0.866667, 0.38)
-		draw_string(font, Vector2(x + 5.0, y + 12.0), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 9, name_col)
+		canvas.draw_string(font, Vector2(x + 5.0, y + 12.0), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 9, name_col)
 
 		# Индикатор режима MG (режимы — не отдельные оружия; переключаются в Б4).
 		if kind == "mg":
 			var mode_text := "РЕЖИМ: ДЛИННЫЕ" if String(w.get("mode", "long")) == "long" else "РЕЖИМ: КОРОТКИЕ"
 			var mode_col := C_MAIN if enabled else Color(0.8, 1.0, 0.866667, 0.38)
-			draw_string(font, Vector2(x + 5.0, y + 23.0), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 7, mode_col)
+			canvas.draw_string(font, Vector2(x + 5.0, y + 23.0), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 7, mode_col)
 
 		# Счётчик БК ВНУТРИ бокса.
 		var counter := _ammo_text(w)
@@ -2117,7 +2256,7 @@ class WeaponsStrip extends Control:
 			count_col = Color(0.95, 1.0, 0.97, 0.95)
 		elif not active:
 			count_col = C_DEAD
-		draw_string(
+		canvas.draw_string(
 			font, Vector2(x + 5.0, y + bh - 5.0), counter,
 			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, 9, count_col
 		)
