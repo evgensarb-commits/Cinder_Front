@@ -158,6 +158,9 @@ var _modern_fire_btn: Button = null
 var _modern_mg_btn: Button = null
 var _modern_dig_btn: Button = null
 var _modern_grid: GridContainer = null
+var _modern_plate: Panel = null
+var _modern_scan: Control = null
+var _modern_seps: Array[ColorRect] = []
 var _mg_index := -1
 var _portrait_side := 96.0
 var _icon_side := 58.0
@@ -864,6 +867,9 @@ func _rebuild_bottom_ui() -> void:
 	_modern_fire_btn = null
 	_modern_mg_btn = null
 	_modern_dig_btn = null
+	_modern_plate = null
+	_modern_scan = null
+	_modern_seps.clear()
 	_roster = null
 	_weapons_strip = null
 	_icon_buttons.clear()
@@ -1094,28 +1100,64 @@ func _build_modern_squad_panel() -> void:
 	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
-	_left_panel = _make_modern_panel("CommanderPanel")
+	# v15: ОДНА плита-полоса на всю ширину — единый фон и один внешний контур.
+	_modern_plate = _make_panel("ModernPlate")
+	_modern_plate.mouse_filter = Control.MOUSE_FILTER_STOP
+	var plate_style := StyleBoxFlat.new()
+	plate_style.bg_color = Color(0.012, 0.060, 0.030, 0.70)
+	plate_style.border_color = PAL_MAIN
+	plate_style.set_border_width_all(1)
+	plate_style.set_corner_radius_all(0)
+	_modern_plate.add_theme_stylebox_override("panel", plate_style)
+	_add_corners(_modern_plate)
+	_squad_panel.add_child(_modern_plate)
+
+	# Ячейки таблицы: БЕЗ собственных фонов/рамок/углов (фон даёт плита).
+	_left_panel = _make_modern_cell("CommanderCell")
 	_squad_panel.add_child(_left_panel)
 	_left_body = _make_box_body(_left_panel, int(PANEL_PAD))
 	_left_body.add_theme_constant_override("separation", int(TITLE_GAP))
 
-	_right_panel = _make_modern_panel("ActionsPanel")
+	_right_panel = _make_modern_cell("ActionsCell")
 	_squad_panel.add_child(_right_panel)
 	_right_body = _make_box_body(_right_panel, int(PANEL_PAD))
 	_right_body.add_theme_constant_override("separation", int(TITLE_GAP))
 
-	_roster_row = _make_modern_panel("RosterRow")
+	_roster_row = _make_modern_cell("RosterCell")
 	_squad_panel.add_child(_roster_row)
-	_roster_margin = _make_row_margin(_roster_row, 4)
+	_roster_margin = _make_row_margin(_roster_row, 0)
 
-	_weapon_row = _make_modern_panel("WeaponRow")
+	_weapon_row = _make_modern_cell("WeaponCell")
 	_squad_panel.add_child(_weapon_row)
-	_weapon_margin = _make_row_margin(_weapon_row, 4)
+	_weapon_margin = _make_row_margin(_weapon_row, 0)
+
+	# Стыки ячеек — ровно одна линия #17803a 1px; зазоров нет.
+	_modern_seps.clear()
+	for i in 3:
+		var sep := ColorRect.new()
+		sep.name = "CellSeparator%d" % i
+		sep.color = Color(0.090196, 0.501961, 0.227451, 1.0)
+		sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_squad_panel.add_child(sep)
+		_modern_seps.append(sep)
+
+	# Скан-линии: один оверлей на всю плиту (материал общий, ≤8 всего).
+	_modern_scan = Control.new()
+	_modern_scan.name = "ModernPlateScan"
+	_modern_scan.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_child(_modern_scan)
 
 	_rebuild_squad_content()
 	_layout()
-	for panel in [_left_panel, _right_panel, _weapon_row, _roster_row]:
-		UISkin.add_scanlines(panel)
+	UISkin.add_scanlines(_modern_scan)
+
+
+## v15 Modern: ячейка таблицы без собственной рамки/фона/углов.
+func _make_modern_cell(node_name: String) -> Panel:
+	var p := _make_panel(node_name)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	return p
 
 
 func _make_row_margin(panel: Panel, pad: int = 0) -> MarginContainer:
@@ -1321,7 +1363,7 @@ func _layout() -> void:
 
 	if _ui_mode == Settings.UI_MODE_MODERN:
 		_layout_modern(vp)
-		_layout_top_panels(vp, h * 0.20)
+		_layout_top_panels(vp, h * 0.22)
 		return
 
 	# LAYOUT v4: GAP=0, боковые панели 17%W с высотой по контенту (низ=H),
@@ -1428,21 +1470,18 @@ func _layout() -> void:
 ## действия 0.76..1.0W. Виджеты — те же, что в legacy.
 func _layout_modern(vp: Vector2) -> void:
 	var h := vp.y
-	var strip_h := h * 0.20
+	var strip_h := h * 0.22
 	var y := h - strip_h
-	var gap := 4.0
 	var width := vp.x
 
+	# v15: без зазоров; ячейки точно по долям ширины.
 	var x_roster := width * 0.12
 	var x_weapon := width * 0.42
 	var x_actions := width * 0.76
-	var cmd_w := x_roster - gap * 0.5
-	var roster_x := x_roster + gap * 0.5
-	var roster_w := x_weapon - x_roster - gap
-	var weapon_x := x_weapon + gap * 0.5
-	var weapon_w := x_actions - x_weapon - gap
-	var actions_x := x_actions + gap * 0.5
-	var actions_w := width - actions_x
+	var cmd_w := x_roster
+	var roster_w := x_weapon - x_roster
+	var weapon_w := x_actions - x_weapon
+	var actions_w := width - x_actions
 
 	_left_h = strip_h
 	_center_h = strip_h
@@ -1459,25 +1498,37 @@ func _layout_modern(vp: Vector2) -> void:
 		PORTRAIT_MAX
 	)
 
+	if _modern_plate != null:
+		_modern_plate.position = Vector2(0.0, y)
+		_modern_plate.size = Vector2(width, strip_h)
 	if _left_panel != null:
 		_left_panel.position = Vector2(0.0, y)
 		_left_panel.size = Vector2(cmd_w, strip_h)
 	if _roster_row != null:
-		_roster_row.position = Vector2(roster_x, y)
+		_roster_row.position = Vector2(x_roster, y)
 		_roster_row.size = Vector2(roster_w, strip_h)
-	if _right_panel != null:
-		_right_panel.position = Vector2(actions_x, y)
-		_right_panel.size = Vector2(actions_w, strip_h)
 	if _weapon_row != null:
-		_weapon_row.position = Vector2(weapon_x, y)
+		_weapon_row.position = Vector2(x_weapon, y)
 		_weapon_row.size = Vector2(weapon_w, strip_h)
+	if _right_panel != null:
+		_right_panel.position = Vector2(x_actions, y)
+		_right_panel.size = Vector2(actions_w, strip_h)
+
+	var separators := [x_roster, x_weapon, x_actions]
+	for i in _modern_seps.size():
+		var sep: ColorRect = _modern_seps[i]
+		sep.position = Vector2(separators[i] - 0.5, y)
+		sep.size = Vector2(1.0, strip_h)
 
 	var weapon_count := _weapon_tiles.size()
 	if _weapons_strip != null:
-		var inner_weapon_w := weapon_w - 8.0
-		var block_w := (inner_weapon_w - float(maxi(weapon_count - 1, 0)) * 1.0) / float(maxi(weapon_count, 1))
+		var block_w := (weapon_w - float(maxi(weapon_count - 1, 0)) * 1.0) / float(maxi(weapon_count, 1))
 		_weapons_strip.block_width = maxf(block_w, 48.0)
 		_weapons_strip.refresh()
+
+	if _modern_scan != null:
+		_modern_scan.position = Vector2(0.0, y)
+		_modern_scan.size = Vector2(width, strip_h)
 
 	_apply_layout_metrics()
 
@@ -1868,7 +1919,10 @@ class Bar extends Control:
 				C_TEXT
 			)
 		draw_rect(track, C_FRAME, false, 1.0)
-		draw_string(font, Vector2(0.0, 10.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
+		# v15: «МОРАЛЬ» не влезает в 18px при размере 7 и обрезалась до «МОРАЛ»;
+		# для длинных подписей чуть уменьшаем шрифт (HP/ОПЫТ — как раньше).
+		var title_size := 6 if title.length() >= 6 else 7
+		draw_string(font, Vector2(0.0, 10.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, title_size, C_TEXT)
 		draw_string(font, Vector2(0.0, h - 3.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
 
 
