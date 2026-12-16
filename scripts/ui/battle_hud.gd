@@ -160,7 +160,7 @@ var _modern_dig_btn: Button = null
 var _modern_grid: GridContainer = null
 var _modern_plate: Panel = null
 var _modern_scan: Control = null
-var _modern_seps: Array[ColorRect] = []
+var _modern_callsign_label: Label = null
 var _mg_index := -1
 var _portrait_side := 96.0
 var _icon_side := 58.0
@@ -505,17 +505,20 @@ func _on_reinforce_toggled(pressed: bool) -> void:
 ## Строит левую панель (LAYOUT v2): позывной сверху (Terminus 16), ниже —
 ## квадратный портрет-заглушка и справа от него 3 вертикальные шкалы
 ## (ширина 18, зазор 10, высота = стороне портрета).
-func _build_commander_content(body: VBoxContainer) -> void:
+func _build_commander_content(body: VBoxContainer, with_title: bool = true) -> void:
 	_ensure_portrait()
 
 	var callsign := String(_squad_data.get("callsign", ""))
 	var title := callsign.to_upper() if callsign != "" else "КОМАНДИР"
-	_callsign_label = _label(title, 16, PAL_TEXT)
-	_callsign_label.name = "CallsignLabel"
-	_callsign_label.clip_text = true
-	_callsign_label.custom_minimum_size = Vector2(0.0, TITLE_H)
-	_callsign_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	body.add_child(_callsign_label)
+	if with_title:
+		_callsign_label = _label(title, 16, PAL_TEXT)
+		_callsign_label.name = "CallsignLabel"
+		_callsign_label.clip_text = true
+		_callsign_label.custom_minimum_size = Vector2(0.0, TITLE_H)
+		_callsign_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		body.add_child(_callsign_label)
+	else:
+		_callsign_label = null
 
 	var row := HBoxContainer.new()
 	row.name = "CommanderRow"
@@ -869,7 +872,7 @@ func _rebuild_bottom_ui() -> void:
 	_modern_dig_btn = null
 	_modern_plate = null
 	_modern_scan = null
-	_modern_seps.clear()
+	_modern_callsign_label = null
 	_roster = null
 	_weapons_strip = null
 	_icon_buttons.clear()
@@ -1100,7 +1103,7 @@ func _build_modern_squad_panel() -> void:
 	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_squad_panel)
 
-	# v15: ОДНА плита-полоса на всю ширину — единый фон и один внешний контур.
+	# v16: ОДНА плита на всю ширину — общий фон и один внешний контур.
 	_modern_plate = _make_panel("ModernPlate")
 	_modern_plate.mouse_filter = Control.MOUSE_FILTER_STOP
 	var plate_style := StyleBoxFlat.new()
@@ -1112,34 +1115,33 @@ func _build_modern_squad_panel() -> void:
 	_add_corners(_modern_plate)
 	_squad_panel.add_child(_modern_plate)
 
-	# Ячейки таблицы: БЕЗ собственных фонов/рамок/углов (фон даёт плита).
+	# Ячейки-блоки: без собственного фона; внутри каждой — своя рамка (inset 3px),
+	# углы и шапка 16px. Между рамками видна плита.
 	_left_panel = _make_modern_cell("CommanderCell")
 	_squad_panel.add_child(_left_panel)
-	_left_body = _make_box_body(_left_panel, int(PANEL_PAD))
+	_left_body = _make_box_body(_left_panel, 0)
+	_set_body_margins(_left_panel, 7, 23, 7, 7)
 	_left_body.add_theme_constant_override("separation", int(TITLE_GAP))
+	_add_modern_cell_chrome(_left_panel, "КОМАНДИР", true)
 
 	_right_panel = _make_modern_cell("ActionsCell")
 	_squad_panel.add_child(_right_panel)
-	_right_body = _make_box_body(_right_panel, int(PANEL_PAD))
+	_right_body = _make_box_body(_right_panel, 0)
+	_set_body_margins(_right_panel, 7, 23, 7, 7)
 	_right_body.add_theme_constant_override("separation", int(TITLE_GAP))
+	_add_modern_cell_chrome(_right_panel, "ДЕЙСТВИЯ", false)
 
 	_roster_row = _make_modern_cell("RosterCell")
 	_squad_panel.add_child(_roster_row)
 	_roster_margin = _make_row_margin(_roster_row, 0)
+	_set_margin_container_pad(_roster_margin, 4, 23, 4, 4)
+	_add_modern_cell_chrome(_roster_row, "СОСТАВ", false)
 
 	_weapon_row = _make_modern_cell("WeaponCell")
 	_squad_panel.add_child(_weapon_row)
 	_weapon_margin = _make_row_margin(_weapon_row, 0)
-
-	# Стыки ячеек — ровно одна линия #17803a 1px; зазоров нет.
-	_modern_seps.clear()
-	for i in 3:
-		var sep := ColorRect.new()
-		sep.name = "CellSeparator%d" % i
-		sep.color = Color(0.090196, 0.501961, 0.227451, 1.0)
-		sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_squad_panel.add_child(sep)
-		_modern_seps.append(sep)
+	_set_margin_container_pad(_weapon_margin, 4, 23, 4, 4)
+	_add_modern_cell_chrome(_weapon_row, "ОРУЖИЕ", false)
 
 	# Скан-линии: один оверлей на всю плиту (материал общий, ≤8 всего).
 	_modern_scan = Control.new()
@@ -1150,6 +1152,53 @@ func _build_modern_squad_panel() -> void:
 	_rebuild_squad_content()
 	_layout()
 	UISkin.add_scanlines(_modern_scan)
+
+
+## v16: рамка ячейки (одна линия inset 3px) + углы + шапка 16px.
+func _add_modern_cell_chrome(cell: Panel, caption: String, with_callsign: bool) -> void:
+	var frame := ModernCellFrame.new()
+	frame.name = "CellFrame"
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cell.add_child(frame)
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var header := _label(caption, 12, Color(0.4, 1.0, 0.6, 1.0))
+	header.name = "CellHeader"
+	header.anchor_left = 0.0
+	header.anchor_right = 1.0
+	header.offset_left = 7.0
+	header.offset_right = -7.0
+	header.offset_top = 7.0
+	header.offset_bottom = 23.0
+	header.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cell.add_child(header)
+
+	if with_callsign:
+		_modern_callsign_label = _label("", 12, Color(0.8, 1.0, 0.866667, 1.0))
+		_modern_callsign_label.name = "CellCallsign"
+		_modern_callsign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		_modern_callsign_label.clip_text = true
+		_modern_callsign_label.anchor_left = 0.0
+		_modern_callsign_label.anchor_right = 1.0
+		_modern_callsign_label.offset_left = 7.0
+		_modern_callsign_label.offset_right = -7.0
+		_modern_callsign_label.offset_top = 7.0
+		_modern_callsign_label.offset_bottom = 23.0
+		_modern_callsign_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		cell.add_child(_modern_callsign_label)
+
+
+func _set_body_margins(panel: Panel, left: int, top: int, right: int, bottom: int) -> void:
+	var margin := panel.get_node_or_null("Margin") as MarginContainer
+	if margin != null:
+		_set_margin_container_pad(margin, left, top, right, bottom)
+
+
+func _set_margin_container_pad(margin: MarginContainer, left: int, top: int, right: int, bottom: int) -> void:
+	margin.add_theme_constant_override("margin_left", left)
+	margin.add_theme_constant_override("margin_right", right)
+	margin.add_theme_constant_override("margin_top", top)
+	margin.add_theme_constant_override("margin_bottom", bottom)
 
 
 ## v15 Modern: ячейка таблицы без собственной рамки/фона/углов.
@@ -1210,15 +1259,23 @@ func _rebuild_squad_content() -> void:
 	_modern_dig_btn = null
 	_modern_grid = null
 
-	_build_commander_content(_left_body)
+	_build_commander_content(_left_body, _ui_mode != Settings.UI_MODE_MODERN)
 	# Оружие строим до действий: сетке нужен список оружия для слота МГ.
 	_build_weapons_row()
 	if _ui_mode == Settings.UI_MODE_MODERN:
 		_build_modern_actions(_right_body)
+		_update_modern_callsign()
 	else:
 		_build_actions_grid(_right_body)
 	_build_roster_row()
 	_layout()
+
+
+func _update_modern_callsign() -> void:
+	if _modern_callsign_label == null or not is_instance_valid(_modern_callsign_label):
+		return
+	var callsign := String(_squad_data.get("callsign", ""))
+	_modern_callsign_label.text = callsign.to_upper() if callsign != "" else ""
 
 
 ## UI-4: показать данные выбранного отряда в нижней полосе (и показать саму
@@ -1491,7 +1548,7 @@ func _layout_modern(vp: Vector2) -> void:
 
 	var inner_w := cmd_w - PANEL_PAD * 2.0
 	var bars_w := BAR_W * 3.0 + BAR_GAP * 2.0
-	var inner_h := strip_h - PANEL_PAD * 2.0 - TITLE_H - TITLE_GAP
+	var inner_h := strip_h - 30.0  # 3px рамка + 16px шапка + 4px + нижний отступ
 	_portrait_side = clampf(
 		minf(minf(cmd_w * PORTRAIT_W_RATIO, PORTRAIT_MAX), minf(inner_w - bars_w - 4.0, inner_h)),
 		24.0,
@@ -1514,16 +1571,10 @@ func _layout_modern(vp: Vector2) -> void:
 		_right_panel.position = Vector2(x_actions, y)
 		_right_panel.size = Vector2(actions_w, strip_h)
 
-	var separators := [x_roster, x_weapon, x_actions]
-	for i in _modern_seps.size():
-		var sep: ColorRect = _modern_seps[i]
-		sep.position = Vector2(separators[i] - 0.5, y)
-		sep.size = Vector2(1.0, strip_h)
-
-	var weapon_count := _weapon_tiles.size()
 	if _weapons_strip != null:
-		var block_w := (weapon_w - float(maxi(weapon_count - 1, 0)) * 1.0) / float(maxi(weapon_count, 1))
-		_weapons_strip.block_width = maxf(block_w, 48.0)
+		# v16: N боксов фиксированной ширины (правило v9); хвост ячейки
+		# правее последнего бокса — прозрачный (виден фон плиты).
+		_weapons_strip.block_width = WEAPON_BOX_W
 		_weapons_strip.refresh()
 
 	if _modern_scan != null:
@@ -1925,6 +1976,34 @@ class Bar extends Control:
 		draw_string(font, Vector2(0.0, 10.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, title_size, C_TEXT)
 		draw_string(font, Vector2(0.0, h - 3.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
 
+
+
+## v16: внутренняя рамка ячейки Modern: одна линия #35ff6f 1px с inset 3px
+## от границ ячейки + угловые скобки по 4 углам (между рамками видна плита).
+class ModernCellFrame extends Control:
+	const C_FRAME := Color(0.207843, 1.0, 0.435294, 1.0)  # #35ff6f
+	const INSET := 3.0
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		if w < 20.0 or h < 20.0:
+			return
+		draw_rect(
+			Rect2(INSET, INSET, w - INSET * 2.0, h - INSET * 2.0),
+			C_FRAME,
+			false,
+			1.0
+		)
+		_corner(Vector2(INSET, INSET), Vector2(1.0, 1.0))
+		_corner(Vector2(w - INSET, INSET), Vector2(-1.0, 1.0))
+		_corner(Vector2(INSET, h - INSET), Vector2(1.0, -1.0))
+		_corner(Vector2(w - INSET, h - INSET), Vector2(-1.0, -1.0))
+
+	func _corner(origin: Vector2, dir: Vector2) -> void:
+		var arm := 10.0
+		draw_line(origin, origin + Vector2(dir.x * arm, 0.0), C_FRAME, 2.0)
+		draw_line(origin, origin + Vector2(0.0, dir.y * arm), C_FRAME, 2.0)
 
 
 ## v10c: единая рамка/разделители монолитной нижней сборки. Рисуется в
