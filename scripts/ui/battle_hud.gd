@@ -2706,8 +2706,9 @@ class WeaponsStrip extends Control:
 			_art_cache[cache_key] = null
 			return null
 		if cropped:
-			# v19: кроп по bbox ненулевых (не чёрных/непрозрачных) пикселей
-			# + 4px паддинга; затем ресайз с сохранением пропорций в слот.
+			# v19b: кроп по bbox + 4px паддинга, но БЕЗ ресайза при загрузке —
+			# полное разрешение остаётся, масштабирует GPU (mipmaps + linear),
+			# поэтому глиф не мылится.
 			var box := _art_bbox(img)
 			if box.size.x > 4 and box.size.y > 4:
 				var pad := 4
@@ -2716,13 +2717,6 @@ class WeaponsStrip extends Control:
 				var x1 := mini(box.position.x + box.size.x + pad, img.get_width())
 				var y1 := mini(box.position.y + box.size.y + pad, img.get_height())
 				img = img.get_region(Rect2i(x0, y0, x1 - x0, y1 - y0))
-			var target := Vector2(142.0, 74.0)
-			var scale := minf(target.x / float(img.get_width()), target.y / float(img.get_height()))
-			img.resize(
-				maxi(1, int(round(float(img.get_width()) * scale))),
-				maxi(1, int(round(float(img.get_height()) * scale))),
-				Image.INTERPOLATE_BILINEAR
-			)
 		img.generate_mipmaps()
 		var tex := ImageTexture.create_from_image(img)
 		_art_cache[cache_key] = tex
@@ -2774,10 +2768,11 @@ class WeaponsStrip extends Control:
 				rect.size - Vector2(6.0, 6.0)
 			)
 			if art_cropped:
-				# v19: запас снизу под счётчик БК; арт центрируется в остатке.
+				# v19b: верхний отступ под имя/режим, нижний — под счётчик БК;
+				# арт центрируется в оставшемся прямоугольнике.
 				slot = Rect2(
-					rect.position + Vector2(4.0, 4.0),
-					rect.size - Vector2(8.0, 24.0)
+					rect.position + Vector2(4.0, 24.0),
+					rect.size - Vector2(8.0, 48.0)
 				)
 			var fit := _fit_rect(tex, slot)
 			var st := _block_state(w)
