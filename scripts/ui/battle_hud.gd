@@ -161,6 +161,14 @@ var _modern_grid: GridContainer = null
 var _modern_plate: Panel = null
 var _modern_scan: Control = null
 var _modern_callsign_label: Label = null
+## v19: горизонтальный overflow оружейной ячейки.
+var _weapon_clip: Control = null
+var _weapon_scroll := 0.0
+var _weapon_content_w := 0.0
+var _weapon_view_w := 0.0
+var _weapon_left_btn: Button = null
+var _weapon_right_btn: Button = null
+var _weapon_counter_label: Label = null
 var _mg_index := -1
 var _portrait_side := 96.0
 var _icon_side := 58.0
@@ -1026,11 +1034,65 @@ func _make_modern_button(text: String) -> Button:
 	return b
 
 
+## v19: стрелка скролла оружейной ячейки (видна только при overflow).
+func _make_modern_arrow(text: String, direction: int) -> Button:
+	var b := _make_button(text, "Прокрутить оружие", 0.0)
+	b.name = "WeaponArrowLeft" if direction < 0 else "WeaponArrowRight"
+	b.add_theme_font_size_override("font_size", 14)
+	b.custom_minimum_size = Vector2(18.0, 26.0)
+	b.focus_mode = Control.FOCUS_NONE
+	b.visible = false
+	b.pressed.connect(_on_weapon_arrow.bind(direction))
+	return b
+
+
 func _mg_tile() -> Dictionary:
 	for w in _weapon_tiles:
 		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
 			return w
 	return {}
+
+
+func _on_weapon_scroll(steps: int) -> void:
+	_scroll_weapon(float(steps) * (WEAPON_BOX_W + 1.0))
+
+
+func _on_weapon_arrow(direction: int) -> void:
+	_scroll_weapon(float(direction) * (WEAPON_BOX_W + 1.0))
+
+
+func _scroll_weapon(delta: float) -> void:
+	var max_scroll := maxf(_weapon_content_w - _weapon_view_w, 0.0)
+	_weapon_scroll = clampf(_weapon_scroll + delta, 0.0, max_scroll)
+	_apply_weapon_scroll()
+
+
+## v19: кламп скролла, позиция ленты, видимость стрелок/индикатора k/N.
+func _apply_weapon_scroll() -> void:
+	if _weapons_strip == null or _weapon_row == null:
+		return
+	var max_scroll := maxf(_weapon_content_w - _weapon_view_w, 0.0)
+	_weapon_scroll = clampf(_weapon_scroll, 0.0, max_scroll)
+	_weapons_strip.position.x = -_weapon_scroll
+	var overflow := max_scroll > 0.5
+	if _weapon_left_btn != null:
+		_weapon_left_btn.visible = overflow
+		_weapon_left_btn.disabled = _weapon_scroll <= 0.5
+		_weapon_left_btn.position = Vector2(8.0, 28.0 + (_weapons_strip.size.y - 26.0) * 0.5)
+		_weapon_left_btn.size = Vector2(18.0, 26.0)
+	if _weapon_right_btn != null:
+		_weapon_right_btn.visible = overflow
+		_weapon_right_btn.disabled = _weapon_scroll >= max_scroll - 0.5
+		_weapon_right_btn.position = Vector2(
+			_weapon_row.size.x - 26.0, 28.0 + (_weapons_strip.size.y - 26.0) * 0.5
+		)
+		_weapon_right_btn.size = Vector2(18.0, 26.0)
+	if _weapon_counter_label != null:
+		_weapon_counter_label.visible = overflow
+		if overflow:
+			var n := maxi(_weapon_tiles.size(), 1)
+			var first := clampi(int(floor(_weapon_scroll / (WEAPON_BOX_W + 1.0))) + 1, 1, n)
+			_weapon_counter_label.text = "%d/%d" % [first, n]
 
 
 func _modern_mg_text(mode: String) -> String:
@@ -1142,6 +1204,33 @@ func _build_modern_squad_panel() -> void:
 	_weapon_margin = _make_row_margin(_weapon_row, 0)
 	_set_margin_container_pad(_weapon_margin, 8, 28, 8, 12)
 	_add_modern_cell_chrome(_weapon_row, "ОРУЖИЕ", false, 4, 8)
+
+	# v19: клип-контейнер со скроллом (только если N*151 > ширины ячейки).
+	_weapon_clip = Control.new()
+	_weapon_clip.name = "WeaponClip"
+	_weapon_clip.clip_contents = true
+	_weapon_clip.mouse_filter = Control.MOUSE_FILTER_STOP
+	_weapon_clip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weapon_clip.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_weapon_margin.add_child(_weapon_clip)
+
+	_weapon_counter_label = _label("", 12, PAL_TEXT)
+	_weapon_counter_label.name = "WeaponCounter"
+	_weapon_counter_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_weapon_counter_label.anchor_left = 0.0
+	_weapon_counter_label.anchor_right = 1.0
+	_weapon_counter_label.offset_left = 7.0
+	_weapon_counter_label.offset_right = -12.0
+	_weapon_counter_label.offset_top = 12.0
+	_weapon_counter_label.offset_bottom = 28.0
+	_weapon_counter_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_weapon_counter_label.visible = false
+	_weapon_row.add_child(_weapon_counter_label)
+
+	_weapon_left_btn = _make_modern_arrow("‹", -1)
+	_weapon_row.add_child(_weapon_left_btn)
+	_weapon_right_btn = _make_modern_arrow("›", 1)
+	_weapon_row.add_child(_weapon_right_btn)
 
 	# Скан-линии: один оверлей на всю плиту (материал общий, ≤8 всего).
 	_modern_scan = Control.new()
@@ -1275,6 +1364,8 @@ func _rebuild_squad_content() -> void:
 		_build_actions_grid(_right_body)
 	_build_roster_row()
 	_layout()
+	if _ui_mode == Settings.UI_MODE_MODERN:
+		_apply_weapon_scroll()
 
 
 func _update_modern_callsign() -> void:
@@ -1345,6 +1436,8 @@ func _build_weapons_row() -> void:
 	_weapons_strip.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_weapons_strip.custom_minimum_size = Vector2(120.0, 40.0)
 	_weapons_strip.block_width = WEAPON_BOX_W
+	_weapons_strip.art_cropped = _ui_mode == Settings.UI_MODE_MODERN
+	_weapons_strip.scroll_requested.connect(_on_weapon_scroll)
 	_weapons_strip.weapon_clicked.connect(_on_weapon_clicked)
 
 	var ids: Array = []
@@ -1389,8 +1482,28 @@ func _build_weapons_row() -> void:
 			data["ammo_total"] = int(st.get("ammo", entry["ammo_pool"]))
 		weapons.append(data)
 	_weapons_strip.weapons = weapons
-	_weapon_margin.add_child(_weapons_strip)
+	if _ui_mode == Settings.UI_MODE_MODERN:
+		_ensure_weapon_clip()
+		if _weapon_clip != null:
+			_weapon_clip.add_child(_weapons_strip)
+	else:
+		_weapon_margin.add_child(_weapons_strip)
 	_weapon_tiles = weapons
+
+
+## v19: клип-контейнер пересоздаётся после очистки _weapon_margin при rebuild.
+func _ensure_weapon_clip() -> void:
+	if _weapon_margin == null:
+		return
+	if _weapon_clip != null and is_instance_valid(_weapon_clip):
+		return
+	_weapon_clip = Control.new()
+	_weapon_clip.name = "WeaponClip"
+	_weapon_clip.clip_contents = true
+	_weapon_clip.mouse_filter = Control.MOUSE_FILTER_STOP
+	_weapon_clip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weapon_clip.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_weapon_margin.add_child(_weapon_clip)
 
 
 ## README §5.2: нижняя полоса показывается ТОЛЬКО при выбранном отряде.
@@ -1578,9 +1691,19 @@ func _layout_modern(vp: Vector2) -> void:
 		_right_panel.size = Vector2(actions_w, strip_h)
 
 	if _weapons_strip != null:
-		# v16: N боксов фиксированной ширины (правило v9); хвост ячейки
-		# правее последнего бокса — прозрачный (виден фон плиты).
+		# v19: боксы фикс 150px + 1px разделитель; при переполнении клип + скролл.
 		_weapons_strip.block_width = WEAPON_BOX_W
+		var n := _weapon_tiles.size()
+		_weapon_content_w = float(n) * (WEAPON_BOX_W + 1.0) - (1.0 if n > 0 else 0.0)
+		_weapon_view_w = maxf(weapon_w - 16.0, 40.0)
+		if _weapon_clip != null and _weapons_strip.get_parent() == _weapon_clip:
+			_weapons_strip.size = Vector2(maxf(_weapon_content_w, _weapon_view_w), maxf(strip_h - 40.0, 20.0))
+			_weapon_scroll = clampf(
+				_weapon_scroll,
+				0.0,
+				maxf(_weapon_content_w - _weapon_view_w, 0.0)
+			)
+			_weapons_strip.position = Vector2(-_weapon_scroll, 0.0)
 		_weapons_strip.refresh()
 
 	if _modern_scan != null:
@@ -1595,22 +1718,25 @@ func _layout_modern(vp: Vector2) -> void:
 	if _left_panel != null and _portrait != null:
 		var cell_h := _left_panel.size.y
 		var hc := cell_h - 28.0 - 12.0
-		var portrait_h := maxf(hc - 13.0, 24.0)
+		var portrait_h := maxf(hc - 4.0, 24.0)
 		var available_w := _left_panel.size.x - 12.0 - 8.0
 		var portrait_w := minf(0.8 * portrait_h, maxf(available_w - bars_w - 4.0, 24.0))
 		_portrait.custom_minimum_size = Vector2(portrait_w, portrait_h)
-		_portrait.size_flags_vertical = Control.SIZE_SHRINK_END
+		_portrait.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 		var row := _portrait.get_parent() as HBoxContainer
 		if row != null:
 			row.custom_minimum_size = Vector2(0.0, hc)
 			row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		if _bars_box != null:
 			_bars_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-			var bars_h := maxf(hc - 36.0, 20.0)
 			for bar in _bars:
-				bar.custom_minimum_size = Vector2(BAR_W, bars_h)
-				bar.size_flags_vertical = Control.SIZE_SHRINK_END
-				bar.readout_offset = 1.0
+				bar.modern_mode = true
+				bar.modern_h = hc
+				bar.readout_offset = 4.0
+				bar.custom_minimum_size = Vector2(BAR_W, hc)
+				bar.size_flags_vertical = Control.SIZE_FILL
+
+	_apply_weapon_scroll()
 
 
 ## Верхние панели (карта/вызов) — общие для legacy и modern. bottom_ref —
@@ -1973,6 +2099,9 @@ class Bar extends Control:
 	var readout := "100%"
 	## v18: Modern опускает строку процентов к низу (Legacy остаётся h−3).
 	var readout_offset := 3.0
+	## v19: Modern-геометрия шкалы (подписи 10px, столбец Hc−36, проценты снизу).
+	var modern_mode := false
+	var modern_h := 0.0
 
 	func _draw() -> void:
 		var w := size.x
@@ -1982,7 +2111,11 @@ class Bar extends Control:
 		var font: Font = get_theme_default_font()
 		if font == null:
 			font = ThemeDB.fallback_font
-		var track := Rect2(0.0, 14.0, w, h - 28.0)
+		var track: Rect2
+		if modern_mode:
+			track = Rect2(0.0, 12.0, w, maxf(modern_h - 36.0, 8.0))
+		else:
+			track = Rect2(0.0, 14.0, w, h - 28.0)
 		# Сначала прямоугольники (батчатся), потом строки: draw_line и
 		# чередование text/rect в UI-3 давали лишние draw-calls на шкалу.
 		draw_rect(track, Color(0.0, 0.0, 0.0, 0.55))
@@ -2378,7 +2511,10 @@ class WeaponsStrip extends Control:
 	const ART_DIR := "res://assets/ui/weapons/"
 	## Фиксированная ширина бокса (LAYOUT v2): 150 px, слева направо.
 	var block_width := 150.0
+	## v19: Modern использует обрезанный по bbox арт и слот с запасом под счётчик.
+	var art_cropped := false
 	signal weapon_clicked(index: int)
+	signal scroll_requested(steps: int)
 	## v8: общий градиент боксов (создаётся один раз на процесс).
 	static var _grad_style: StyleBoxTexture = null
 
@@ -2479,6 +2615,15 @@ class WeaponsStrip extends Control:
 			String(w.get("name", "?")), state, _ammo_text(w), mode_text]
 
 	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed:
+			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				scroll_requested.emit(-1)
+				accept_event()
+				return
+			if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				scroll_requested.emit(1)
+				accept_event()
+				return
 		if event is InputEventMouseMotion:
 			var idx := _index_at(event.position)
 			if idx != hover_index:
@@ -2543,28 +2688,68 @@ class WeaponsStrip extends Control:
 
 	## v13: арт автора для типа оружия; грузится один раз (кэш на процесс).
 	## resize до размеров слота внутри бокса, пропорции через вписывание.
-	static func _art_texture(kind: String) -> Texture2D:
-		if _art_cache.has(kind):
-			return _art_cache[kind]
+	static func _art_texture(kind: String, cropped: bool = false) -> Texture2D:
+		var cache_key := kind + ("_crop" if cropped else "")
+		if _art_cache.has(cache_key):
+			return _art_cache[cache_key]
 		var file := ""
 		if kind == "rifle":
 			file = "sg71.png"
 		elif kind == "mg":
 			file = "mg71.png"
 		if file == "" or not FileAccess.file_exists(ART_DIR + file):
-			_art_cache[kind] = null
+			_art_cache[cache_key] = null
 			return null
 		var bytes := FileAccess.get_file_as_bytes(ART_DIR + file)
 		var img := Image.new()
 		if img.load_png_from_buffer(bytes) != OK:
-			_art_cache[kind] = null
+			_art_cache[cache_key] = null
 			return null
-		# v13b: грузим в ПОЛНОМ разрешении (1152x864) без сжатия при загрузке;
-		# масштабирование делает GPU при отрисовке (KEEP_ASPECT + mipmaps).
+		if cropped:
+			# v19: кроп по bbox ненулевых (не чёрных/непрозрачных) пикселей
+			# + 4px паддинга; затем ресайз с сохранением пропорций в слот.
+			var box := _art_bbox(img)
+			if box.size.x > 4 and box.size.y > 4:
+				var pad := 4
+				var x0 := maxi(box.position.x - pad, 0)
+				var y0 := maxi(box.position.y - pad, 0)
+				var x1 := mini(box.position.x + box.size.x + pad, img.get_width())
+				var y1 := mini(box.position.y + box.size.y + pad, img.get_height())
+				img = img.get_region(Rect2i(x0, y0, x1 - x0, y1 - y0))
+			var target := Vector2(142.0, 74.0)
+			var scale := minf(target.x / float(img.get_width()), target.y / float(img.get_height()))
+			img.resize(
+				maxi(1, int(round(float(img.get_width()) * scale))),
+				maxi(1, int(round(float(img.get_height()) * scale))),
+				Image.INTERPOLATE_BILINEAR
+			)
 		img.generate_mipmaps()
 		var tex := ImageTexture.create_from_image(img)
-		_art_cache[kind] = tex
+		_art_cache[cache_key] = tex
 		return tex
+
+	## v19: bbox пикселей, которые не полностью прозрачные и не чёрные.
+	static func _art_bbox(img: Image) -> Rect2i:
+		var w := img.get_width()
+		var h := img.get_height()
+		var min_x := w
+		var min_y := h
+		var max_x := -1
+		var max_y := -1
+		for y in h:
+			for x in w:
+				var c := img.get_pixel(x, y)
+				if c.a < 0.04:
+					continue
+				if c.r + c.g + c.b < 0.05:
+					continue
+				min_x = mini(min_x, x)
+				min_y = mini(min_y, y)
+				max_x = maxi(max_x, x)
+				max_y = maxi(max_y, y)
+		if max_x < min_x or max_y < min_y:
+			return Rect2i(0, 0, w, h)
+		return Rect2i(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
 
 	static func _fit_rect(tex: Texture2D, slot: Rect2) -> Rect2:
 		var ts := Vector2(tex.get_size())
@@ -2581,13 +2766,19 @@ class WeaponsStrip extends Control:
 			var rect := block_rect(i)
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
 				continue
-			var tex := _art_texture(String(w.get("kind", "rifle")))
+			var tex := _art_texture(String(w.get("kind", "rifle")), art_cropped)
 			if tex == null:
 				continue
 			var slot := Rect2(
 				rect.position + Vector2(3.0, 3.0),
 				rect.size - Vector2(6.0, 6.0)
 			)
+			if art_cropped:
+				# v19: запас снизу под счётчик БК; арт центрируется в остатке.
+				slot = Rect2(
+					rect.position + Vector2(4.0, 4.0),
+					rect.size - Vector2(8.0, 24.0)
+				)
 			var fit := _fit_rect(tex, slot)
 			var st := _block_state(w)
 			var tx_size := Vector2(tex.get_size())
@@ -2627,7 +2818,7 @@ class WeaponsStrip extends Control:
 			var rect := block_rect(i)
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
 				continue
-			if _art_texture(String(weapons[i].get("kind", "rifle"))) == null:
+			if _art_texture(String(weapons[i].get("kind", "rifle")), art_cropped) == null:
 				_draw_fallback_parts(canvas, rect, weapons[i])
 			_paint_block_text(canvas, font, rect, weapons[i])
 
