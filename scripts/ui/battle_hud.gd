@@ -1107,7 +1107,7 @@ func _build_modern_squad_panel() -> void:
 	_modern_plate = _make_panel("ModernPlate")
 	_modern_plate.mouse_filter = Control.MOUSE_FILTER_STOP
 	var plate_style := StyleBoxFlat.new()
-	plate_style.bg_color = Color(0.012, 0.060, 0.030, 0.70)
+	plate_style.bg_color = Color(0.0, 0.0, 0.0, 1.0)
 	plate_style.border_color = PAL_MAIN
 	plate_style.set_border_width_all(1)
 	plate_style.set_corner_radius_all(0)
@@ -1120,28 +1120,28 @@ func _build_modern_squad_panel() -> void:
 	_left_panel = _make_modern_cell("CommanderCell")
 	_squad_panel.add_child(_left_panel)
 	_left_body = _make_box_body(_left_panel, 0)
-	_set_body_margins(_left_panel, 7, 23, 7, 7)
+	_set_body_margins(_left_panel, 12, 28, 8, 12)
 	_left_body.add_theme_constant_override("separation", int(TITLE_GAP))
-	_add_modern_cell_chrome(_left_panel, "КОМАНДИР", true)
+	_add_modern_cell_chrome(_left_panel, "КОМАНДИР", true, 8, 4)
 
 	_right_panel = _make_modern_cell("ActionsCell")
 	_squad_panel.add_child(_right_panel)
 	_right_body = _make_box_body(_right_panel, 0)
-	_set_body_margins(_right_panel, 7, 23, 7, 7)
+	_set_body_margins(_right_panel, 8, 28, 12, 12)
 	_right_body.add_theme_constant_override("separation", int(TITLE_GAP))
-	_add_modern_cell_chrome(_right_panel, "ДЕЙСТВИЯ", false)
+	_add_modern_cell_chrome(_right_panel, "ДЕЙСТВИЯ", false, 4, 8)
 
 	_roster_row = _make_modern_cell("RosterCell")
 	_squad_panel.add_child(_roster_row)
 	_roster_margin = _make_row_margin(_roster_row, 0)
-	_set_margin_container_pad(_roster_margin, 4, 23, 4, 4)
-	_add_modern_cell_chrome(_roster_row, "СОСТАВ", false)
+	_set_margin_container_pad(_roster_margin, 8, 28, 8, 12)
+	_add_modern_cell_chrome(_roster_row, "СОСТАВ", false, 4, 4)
 
 	_weapon_row = _make_modern_cell("WeaponCell")
 	_squad_panel.add_child(_weapon_row)
 	_weapon_margin = _make_row_margin(_weapon_row, 0)
-	_set_margin_container_pad(_weapon_margin, 4, 23, 4, 4)
-	_add_modern_cell_chrome(_weapon_row, "ОРУЖИЕ", false)
+	_set_margin_container_pad(_weapon_margin, 8, 28, 8, 12)
+	_add_modern_cell_chrome(_weapon_row, "ОРУЖИЕ", false, 4, 8)
 
 	# Скан-линии: один оверлей на всю плиту (материал общий, ≤8 всего).
 	_modern_scan = Control.new()
@@ -1155,21 +1155,27 @@ func _build_modern_squad_panel() -> void:
 
 
 ## v16: рамка ячейки (одна линия inset 3px) + углы + шапка 16px.
-func _add_modern_cell_chrome(cell: Panel, caption: String, with_callsign: bool) -> void:
+func _add_modern_cell_chrome(
+		cell: Panel, caption: String, with_callsign: bool,
+		inset_left: float, inset_right: float
+	) -> void:
 	var frame := ModernCellFrame.new()
 	frame.name = "CellFrame"
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.set_insets(inset_left, inset_right, 8.0, 8.0)
 	cell.add_child(frame)
 	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	var left := inset_left + 4.0
+	var right := -(inset_right + 4.0)
 	var header := _label(caption, 12, Color(0.4, 1.0, 0.6, 1.0))
 	header.name = "CellHeader"
 	header.anchor_left = 0.0
 	header.anchor_right = 1.0
-	header.offset_left = 7.0
-	header.offset_right = -7.0
-	header.offset_top = 7.0
-	header.offset_bottom = 23.0
+	header.offset_left = left
+	header.offset_right = right
+	header.offset_top = 12.0
+	header.offset_bottom = 28.0
 	header.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	cell.add_child(header)
 
@@ -1180,10 +1186,10 @@ func _add_modern_cell_chrome(cell: Panel, caption: String, with_callsign: bool) 
 		_modern_callsign_label.clip_text = true
 		_modern_callsign_label.anchor_left = 0.0
 		_modern_callsign_label.anchor_right = 1.0
-		_modern_callsign_label.offset_left = 7.0
-		_modern_callsign_label.offset_right = -7.0
-		_modern_callsign_label.offset_top = 7.0
-		_modern_callsign_label.offset_bottom = 23.0
+		_modern_callsign_label.offset_left = left
+		_modern_callsign_label.offset_right = right
+		_modern_callsign_label.offset_top = 12.0
+		_modern_callsign_label.offset_bottom = 28.0
 		_modern_callsign_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		cell.add_child(_modern_callsign_label)
 
@@ -1583,6 +1589,29 @@ func _layout_modern(vp: Vector2) -> void:
 
 	_apply_layout_metrics()
 
+	# v18: командир — контент заполняет всю высоту после шапки. Портрет слева
+	# высотой Hc−12 (ширина ограничена ячейкой, пропорция 0.8), справа три
+	# вертикальные шкалы высотой Hc−36; низ портрета и процентов — на одной линии.
+	if _left_panel != null and _portrait != null:
+		var cell_h := _left_panel.size.y
+		var hc := cell_h - 28.0 - 12.0
+		var portrait_h := maxf(hc - 13.0, 24.0)
+		var available_w := _left_panel.size.x - 12.0 - 8.0
+		var portrait_w := minf(0.8 * portrait_h, maxf(available_w - bars_w - 4.0, 24.0))
+		_portrait.custom_minimum_size = Vector2(portrait_w, portrait_h)
+		_portrait.size_flags_vertical = Control.SIZE_SHRINK_END
+		var row := _portrait.get_parent() as HBoxContainer
+		if row != null:
+			row.custom_minimum_size = Vector2(0.0, hc)
+			row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		if _bars_box != null:
+			_bars_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			var bars_h := maxf(hc - 36.0, 20.0)
+			for bar in _bars:
+				bar.custom_minimum_size = Vector2(BAR_W, bars_h)
+				bar.size_flags_vertical = Control.SIZE_SHRINK_END
+				bar.readout_offset = 1.0
+
 
 ## Верхние панели (карта/вызов) — общие для legacy и modern. bottom_ref —
 ## высота нижней полосы, выше которой карта должна помещаться.
@@ -1942,6 +1971,8 @@ class Bar extends Control:
 	var title := "HP"
 	var value := 1.0
 	var readout := "100%"
+	## v18: Modern опускает строку процентов к низу (Legacy остаётся h−3).
+	var readout_offset := 3.0
 
 	func _draw() -> void:
 		var w := size.x
@@ -1974,7 +2005,7 @@ class Bar extends Control:
 		# для длинных подписей чуть уменьшаем шрифт (HP/ОПЫТ — как раньше).
 		var title_size := 6 if title.length() >= 6 else 7
 		draw_string(font, Vector2(0.0, 10.0), title, HORIZONTAL_ALIGNMENT_CENTER, w, title_size, C_TEXT)
-		draw_string(font, Vector2(0.0, h - 3.0), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
+		draw_string(font, Vector2(0.0, h - readout_offset), readout, HORIZONTAL_ALIGNMENT_CENTER, w, 7, C_TEXT)
 
 
 
@@ -1982,23 +2013,36 @@ class Bar extends Control:
 ## от границ ячейки + угловые скобки по 4 углам (между рамками видна плита).
 class ModernCellFrame extends Control:
 	const C_FRAME := Color(0.207843, 1.0, 0.435294, 1.0)  # #35ff6f
-	const INSET := 3.0
+	var inset_left := 8.0
+	var inset_right := 8.0
+	var inset_top := 8.0
+	var inset_bottom := 8.0
+
+	func set_insets(l: float, r: float, t: float, b: float) -> void:
+		inset_left = l
+		inset_right = r
+		inset_top = t
+		inset_bottom = b
+		queue_redraw()
 
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
-		if w < 20.0 or h < 20.0:
+		if w < 30.0 or h < 30.0:
 			return
 		draw_rect(
-			Rect2(INSET, INSET, w - INSET * 2.0, h - INSET * 2.0),
+			Rect2(
+				inset_left, inset_top,
+				w - inset_left - inset_right, h - inset_top - inset_bottom
+			),
 			C_FRAME,
 			false,
 			1.0
 		)
-		_corner(Vector2(INSET, INSET), Vector2(1.0, 1.0))
-		_corner(Vector2(w - INSET, INSET), Vector2(-1.0, 1.0))
-		_corner(Vector2(INSET, h - INSET), Vector2(1.0, -1.0))
-		_corner(Vector2(w - INSET, h - INSET), Vector2(-1.0, -1.0))
+		_corner(Vector2(inset_left, inset_top), Vector2(1.0, 1.0))
+		_corner(Vector2(w - inset_right, inset_top), Vector2(-1.0, 1.0))
+		_corner(Vector2(inset_left, h - inset_bottom), Vector2(1.0, -1.0))
+		_corner(Vector2(w - inset_right, h - inset_bottom), Vector2(-1.0, -1.0))
 
 	func _corner(origin: Vector2, dir: Vector2) -> void:
 		var arm := 10.0
