@@ -152,6 +152,12 @@ var _dig_icon: IconButton = null
 var _icon_buttons: Array = []
 var _mg_mode_btn: IconButton = null
 var _fire_mode_index := 2  # 0 не стрелять (HOLD), 1 ответный (RETURN), 2 без приказа (FREE)
+## v14: режим нижнего UI и текстовые плитки Modern.
+var _ui_mode := Settings.UI_MODE_MODERN
+var _modern_fire_btn: Button = null
+var _modern_mg_btn: Button = null
+var _modern_dig_btn: Button = null
+var _modern_grid: GridContainer = null
 var _mg_index := -1
 var _portrait_side := 96.0
 var _icon_side := 58.0
@@ -183,6 +189,8 @@ var _squad_selected := false
 func _ready() -> void:
 	layer = 10
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_ui_mode = Settings.ui_mode
+	Settings.ui_mode_changed.connect(_on_ui_mode_changed)
 	_build()
 	_layout()
 	get_viewport().size_changed.connect(_layout)
@@ -266,6 +274,7 @@ func _build() -> void:
 	add_child(_root)
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_apply_theme()
+	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
 	_build_top_left()
 	_build_top_right()
 	_build_squad_panel()
@@ -797,6 +806,8 @@ func _on_fire_cycle() -> void:
 	if _fire_icon != null:
 		_fire_icon.fire_mode = _fire_mode_index
 		_fire_icon.icon_name = _fire_icon_name(_fire_mode_index)
+	if _modern_fire_btn != null and is_instance_valid(_modern_fire_btn):
+		_modern_fire_btn.text = FIRE_MODES[_fire_mode_index]
 	_on_fire_mode(_fire_mode_index)
 
 
@@ -813,7 +824,55 @@ func _on_dig_toggled() -> void:
 ## GAP=0: панели стыкуются край-в-край, фоновых полос между ними нет.
 ## Вся сборка видна только при выбранном отряде.
 func _build_squad_panel() -> void:
-	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
+	if _ui_mode == Settings.UI_MODE_MODERN:
+		_build_modern_squad_panel()
+	else:
+		_build_legacy_squad_panel()
+
+
+func _on_ui_mode_changed(mode: String) -> void:
+	if mode == _ui_mode:
+		return
+	_ui_mode = mode
+	_rebuild_bottom_ui()
+
+
+## v14: live-переключение режима — старые узлы низа сносятся, новые строятся
+## из тех же данных; повторные переключения не плодят узлы.
+func _rebuild_bottom_ui() -> void:
+	if _squad_panel != null and is_instance_valid(_squad_panel):
+		if _squad_panel.get_parent() != null:
+			_squad_panel.get_parent().remove_child(_squad_panel)
+		_squad_panel.queue_free()
+	_squad_panel = null
+	_left_panel = null
+	_right_panel = null
+	_center_panel = null
+	_weapon_row = null
+	_roster_row = null
+	_weapon_margin = null
+	_roster_margin = null
+	_left_body = null
+	_right_body = null
+	_backdrop_rects.clear()
+	_monolith_frame = null
+	_bar_overlay = null
+	_roster_scan = null
+	_tower_overlay = null
+	_socket_grid = null
+	_modern_grid = null
+	_modern_fire_btn = null
+	_modern_mg_btn = null
+	_modern_dig_btn = null
+	_roster = null
+	_weapons_strip = null
+	_icon_buttons.clear()
+	_build_squad_panel()
+	_layout()
+	set_squad_selected(_squad_selected)
+
+
+func _build_legacy_squad_panel() -> void:
 	_squad_panel = _make_panel("SquadPanel")
 	_squad_panel.anchor_left = 0.0
 	_squad_panel.anchor_right = 1.0
@@ -933,16 +992,143 @@ func _make_transparent_row(node_name: String) -> Panel:
 	return p
 
 
-func _make_row_margin(panel: Panel) -> MarginContainer:
+## v14 Modern: отдельная панель с собственной рамкой (одна линия #35ff6f) и
+## угловыми скобками; тёмный фон панели.
+func _make_modern_panel(node_name: String) -> Panel:
+	var p := _make_panel(node_name)
+	p.mouse_filter = Control.MOUSE_FILTER_STOP
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.012, 0.05, 0.025, 0.94)
+	sb.border_color = PAL_MAIN
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(0)
+	p.add_theme_stylebox_override("panel", sb)
+	_add_corners(p)
+	return p
+
+
+## v14 Modern: кнопка-плитка таблицы действий (стиль старых кнопок, Terminus).
+func _make_modern_button(text: String) -> Button:
+	var b := _make_button(text, "", 0.0)
+	b.add_theme_font_size_override("font_size", 9)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	b.clip_text = true
+	return b
+
+
+func _mg_tile() -> Dictionary:
+	for w in _weapon_tiles:
+		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
+			return w
+	return {}
+
+
+func _modern_mg_text(mode: String) -> String:
+	return "ПУЛЕМЕТ: ДЛИННЫЕ" if mode != "short" else "ПУЛЕМЕТ: КОРОТКИЕ"
+
+
+## v14 Modern: таблица 2×3 текстовых плиток действий (без иконок).
+func _build_modern_actions(body: VBoxContainer) -> void:
+	body.add_theme_constant_override("separation", 4)
+	_modern_grid = GridContainer.new()
+	_modern_grid.name = "ModernActionsGrid"
+	_modern_grid.columns = 2
+	_modern_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_modern_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_modern_grid.add_theme_constant_override("h_separation", 4)
+	_modern_grid.add_theme_constant_override("v_separation", 4)
+	_modern_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	body.add_child(_modern_grid)
+
+	_modern_fire_btn = _make_modern_button(FIRE_MODES[_fire_mode_index])
+	_modern_fire_btn.name = "FireTile"
+	_modern_fire_btn.tooltip_text = "Режим огня: клик — FREE → RETURN → HOLD → FREE."
+	_modern_fire_btn.pressed.connect(_on_fire_cycle)
+	_modern_grid.add_child(_modern_fire_btn)
+
+	var mg: Dictionary = _mg_tile()
+	_modern_mg_btn = _make_modern_button(
+		_modern_mg_text(String(mg.get("mode", "long"))) if not mg.is_empty() else "ПУЛЕМЕТ: —"
+	)
+	_modern_mg_btn.name = "MgTile"
+	_modern_mg_btn.disabled = mg.is_empty()
+	_modern_mg_btn.tooltip_text = "Режим пулемёта: длинные/короткие очереди."
+	_modern_mg_btn.pressed.connect(_on_mg_mode.bind(null))
+	_modern_grid.add_child(_modern_mg_btn)
+
+	var stop_btn := _make_modern_button("СТОП")
+	stop_btn.name = "StopTile"
+	stop_btn.tooltip_text = "Стоп: моментально сбросить приказы отряда."
+	stop_btn.pressed.connect(_on_stop)
+	_modern_grid.add_child(stop_btn)
+
+	_modern_dig_btn = _make_modern_button("ОКОПАТЬСЯ")
+	_modern_dig_btn.name = "DigTile"
+	_modern_dig_btn.toggle_mode = true
+	_modern_dig_btn.tooltip_text = "Окопаться: включить/выключить."
+	_modern_dig_btn.pressed.connect(_on_dig_toggled)
+	_modern_grid.add_child(_modern_dig_btn)
+
+	for i in 2:
+		var wip := _make_modern_button("В РАЗРАБОТКЕ")
+		wip.name = "WipTile%d" % i
+		wip.disabled = true
+		_modern_grid.add_child(wip)
+
+
+## v14 Modern: четыре отдельные панели нижней полосы (y = H−0.20H..H):
+## командир 0..0.12W, состав 0.12W..0.42W, оружие 0.42W..0.76W,
+## действия 0.76W..W; зазор 4px. Виджеты те же, что в legacy.
+func _build_modern_squad_panel() -> void:
+	_squad_panel = _make_panel("SquadPanel")
+	_squad_panel.anchor_left = 0.0
+	_squad_panel.anchor_right = 1.0
+	_squad_panel.anchor_top = 0.0
+	_squad_panel.anchor_bottom = 1.0
+	_squad_panel.offset_left = 0.0
+	_squad_panel.offset_right = 0.0
+	_squad_panel.offset_top = 0.0
+	_squad_panel.offset_bottom = 0.0
+	_squad_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_squad_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	_root.add_child(_squad_panel)
+
+	_left_panel = _make_modern_panel("CommanderPanel")
+	_squad_panel.add_child(_left_panel)
+	_left_body = _make_box_body(_left_panel, int(PANEL_PAD))
+	_left_body.add_theme_constant_override("separation", int(TITLE_GAP))
+
+	_right_panel = _make_modern_panel("ActionsPanel")
+	_squad_panel.add_child(_right_panel)
+	_right_body = _make_box_body(_right_panel, int(PANEL_PAD))
+	_right_body.add_theme_constant_override("separation", int(TITLE_GAP))
+
+	_roster_row = _make_modern_panel("RosterRow")
+	_squad_panel.add_child(_roster_row)
+	_roster_margin = _make_row_margin(_roster_row, 4)
+
+	_weapon_row = _make_modern_panel("WeaponRow")
+	_squad_panel.add_child(_weapon_row)
+	_weapon_margin = _make_row_margin(_weapon_row, 4)
+
+	_rebuild_squad_content()
+	_layout()
+	for panel in [_left_panel, _right_panel, _weapon_row, _roster_row]:
+		UISkin.add_scanlines(panel)
+
+
+func _make_row_margin(panel: Panel, pad: int = 0) -> MarginContainer:
 	var margin := MarginContainer.new()
 	margin.name = "RowMargin"
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# v11: ячейки встык — без внешних отступов строки.
-	margin.add_theme_constant_override("margin_left", 0)
-	margin.add_theme_constant_override("margin_right", 0)
-	margin.add_theme_constant_override("margin_top", 0)
-	margin.add_theme_constant_override("margin_bottom", 0)
+	# v11: ячейки встык — без внешних отступов строки (legacy). v14 modern
+	# использует небольшой внутренний отступ панели.
+	margin.add_theme_constant_override("margin_left", pad)
+	margin.add_theme_constant_override("margin_right", pad)
+	margin.add_theme_constant_override("margin_top", pad)
+	margin.add_theme_constant_override("margin_bottom", pad)
 	panel.add_child(margin)
 	return margin
 
@@ -977,11 +1163,18 @@ func _rebuild_squad_content() -> void:
 	_dig_icon = null
 	_mg_mode_btn = null
 	_mg_index = -1
+	_modern_fire_btn = null
+	_modern_mg_btn = null
+	_modern_dig_btn = null
+	_modern_grid = null
 
 	_build_commander_content(_left_body)
 	# Оружие строим до действий: сетке нужен список оружия для слота МГ.
 	_build_weapons_row()
-	_build_actions_grid(_right_body)
+	if _ui_mode == Settings.UI_MODE_MODERN:
+		_build_modern_actions(_right_body)
+	else:
+		_build_actions_grid(_right_body)
 	_build_roster_row()
 	_layout()
 
@@ -1126,6 +1319,11 @@ func _layout() -> void:
 		vp = Vector2(1280.0, 720.0)
 	var h := vp.y
 
+	if _ui_mode == Settings.UI_MODE_MODERN:
+		_layout_modern(vp)
+		_layout_top_panels(vp, h * 0.20)
+		return
+
 	# LAYOUT v4: GAP=0, боковые панели 17%W с высотой по контенту (низ=H),
 	# центр — ОДНА панель (оружие/состав) через линию 1px.
 	var side_w := vp.x * SIDE_W_RATIO
@@ -1221,10 +1419,75 @@ func _layout() -> void:
 			_tower_overlay.size = Vector2(side_w, maxf(roster_y - right_top, 0.0))
 	_apply_layout_metrics()
 
-	# Верх-лево: окно тактической карты — все текущие размеры /1.5.
-	# Якорь top-left и позиция (MARGIN, MARGIN) не меняются.
+	# Верх-лево/верх-право: карта и кнопка вызова (общие для обоих режимов).
+	_layout_top_panels(vp, maxf(maxf(_left_h, _center_h), map_ref_right_h))
+
+
+## v14 Modern: четыре отдельные панели на нижней полосе H−0.20H..H с зазором
+## 4px. Доли: командир 0..0.12W, состав 0.12..0.42W, оружие 0.42..0.76W,
+## действия 0.76..1.0W. Виджеты — те же, что в legacy.
+func _layout_modern(vp: Vector2) -> void:
+	var h := vp.y
+	var strip_h := h * 0.20
+	var y := h - strip_h
+	var gap := 4.0
+	var width := vp.x
+
+	var x_roster := width * 0.12
+	var x_weapon := width * 0.42
+	var x_actions := width * 0.76
+	var cmd_w := x_roster - gap * 0.5
+	var roster_x := x_roster + gap * 0.5
+	var roster_w := x_weapon - x_roster - gap
+	var weapon_x := x_weapon + gap * 0.5
+	var weapon_w := x_actions - x_weapon - gap
+	var actions_x := x_actions + gap * 0.5
+	var actions_w := width - actions_x
+
+	_left_h = strip_h
+	_center_h = strip_h
+	_right_h = strip_h
+	_weapon_h = strip_h
+	_roster_h = strip_h
+
+	var inner_w := cmd_w - PANEL_PAD * 2.0
+	var bars_w := BAR_W * 3.0 + BAR_GAP * 2.0
+	var inner_h := strip_h - PANEL_PAD * 2.0 - TITLE_H - TITLE_GAP
+	_portrait_side = clampf(
+		minf(minf(cmd_w * PORTRAIT_W_RATIO, PORTRAIT_MAX), minf(inner_w - bars_w - 4.0, inner_h)),
+		24.0,
+		PORTRAIT_MAX
+	)
+
+	if _left_panel != null:
+		_left_panel.position = Vector2(0.0, y)
+		_left_panel.size = Vector2(cmd_w, strip_h)
+	if _roster_row != null:
+		_roster_row.position = Vector2(roster_x, y)
+		_roster_row.size = Vector2(roster_w, strip_h)
+	if _right_panel != null:
+		_right_panel.position = Vector2(actions_x, y)
+		_right_panel.size = Vector2(actions_w, strip_h)
+	if _weapon_row != null:
+		_weapon_row.position = Vector2(weapon_x, y)
+		_weapon_row.size = Vector2(weapon_w, strip_h)
+
+	var weapon_count := _weapon_tiles.size()
+	if _weapons_strip != null:
+		var inner_weapon_w := weapon_w - 8.0
+		var block_w := (inner_weapon_w - float(maxi(weapon_count - 1, 0)) * 1.0) / float(maxi(weapon_count, 1))
+		_weapons_strip.block_width = maxf(block_w, 48.0)
+		_weapons_strip.refresh()
+
+	_apply_layout_metrics()
+
+
+## Верхние панели (карта/вызов) — общие для legacy и modern. bottom_ref —
+## высота нижней полосы, выше которой карта должна помещаться.
+func _layout_top_panels(vp: Vector2, bottom_ref: float) -> void:
+	var h := vp.y
 	var s := MAP_SCALE
-	var ref_bottom := maxf(maxf(_left_h, _center_h), map_ref_right_h)
+	var ref_bottom := bottom_ref
 	var ref_top_h := maxf(h - ref_bottom - h * 0.20 - MARGIN * 2.0, 120.0)
 	var ref_mm := clampf(ref_top_h - 98.0, 96.0, 256.0)
 	var mm := ref_mm * s
@@ -1295,17 +1558,28 @@ func _on_dig_in() -> void:
 
 ## Переключает режим MG: иконка/тултип кнопки (IconButton) и индикатор режима
 ## на боксе оружия. Логика режима не переписывается — только визуал.
-func _on_mg_mode(button: IconButton) -> void:
-	if button == null:
-		return
-	button.toggled = not button.toggled
-	var mode := "long" if button.toggled else "short"
-	button.icon_name = "mg_long" if button.toggled else "mg_short"
+func _on_mg_mode(button: IconButton = null) -> void:
+	var mode := ""
+	if button != null:
+		button.toggled = not button.toggled
+		mode = "long" if button.toggled else "short"
+		button.icon_name = "mg_long" if button.toggled else "mg_short"
+	else:
+		# Modern-плитка: состояние берём из данных оружия и переключаем.
+		var mg: Dictionary = _mg_tile()
+		if mg.is_empty():
+			return
+		mode = "short" if String(mg.get("mode", "long")) == "long" else "long"
 	for w in _weapon_tiles:
 		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
 			w["mode"] = mode
 			if _weapons_strip != null:
 				_weapons_strip.refresh()
+	if _mg_mode_btn != null and _mg_mode_btn != button:
+		_mg_mode_btn.toggled = mode == "long"
+		_mg_mode_btn.icon_name = "mg_long" if mode == "long" else "mg_short"
+	if _modern_mg_btn != null and is_instance_valid(_modern_mg_btn):
+		_modern_mg_btn.text = _modern_mg_text(mode)
 	print("[UI-3] режим пулемёта: %s" % mode)
 
 

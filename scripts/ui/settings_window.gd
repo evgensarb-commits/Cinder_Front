@@ -26,6 +26,10 @@ var world_throttle_check: CheckBox = null
 var resolution_row: HBoxContainer = null
 var resolution_option: OptionButton = null
 var exclusive_fullscreen_check: CheckBox = null
+## v14: режим нижнего UI (LEGACY/MODERN), создаётся кодом.
+var ui_mode_row: HBoxContainer = null
+var ui_mode_option: OptionButton = null
+const UI_MODE_ITEMS := ["LEGACY", "MODERN"]
 
 
 func _ready() -> void:
@@ -43,6 +47,7 @@ func _ready() -> void:
 
 	_build_world_throttle_check()
 	_build_window_controls()
+	_build_ui_mode_row()
 	_sync_from_settings()
 
 	preset_option.item_selected.connect(_on_preset_selected)
@@ -58,6 +63,8 @@ func _ready() -> void:
 		resolution_option.item_selected.connect(_on_resolution_selected)
 	if exclusive_fullscreen_check != null:
 		exclusive_fullscreen_check.toggled.connect(_on_exclusive_fullscreen_toggled)
+	if ui_mode_option != null:
+		ui_mode_option.item_selected.connect(_on_ui_mode_selected)
 	apply_button.pressed.connect(_on_apply_pressed)
 	back_button.pressed.connect(_on_back_pressed)
 
@@ -119,6 +126,44 @@ func _build_window_controls() -> void:
 		graphics_tab.move_child(exclusive_fullscreen_check, anchor_index + 2)
 
 
+## v14: строка «ИНТЕРФЕЙС: LEGACY / MODERN». Создаётся кодом, .tscn не правим.
+## Применяется сразу (сигнал Settings.ui_mode_changed → battle_hud перестраивает
+## нижнюю панель без перезапуска сцены).
+func _build_ui_mode_row() -> void:
+	var graphics_tab := tabs.get_node_or_null("GraphicsTab") as VBoxContainer
+	if graphics_tab == null:
+		return
+	ui_mode_row = HBoxContainer.new()
+	ui_mode_row.name = "UiModeRow"
+	ui_mode_row.add_theme_constant_override("separation", 12)
+
+	var ui_label := Label.new()
+	ui_label.name = "UiModeLabel"
+	ui_label.text = "ИНТЕРФЕЙС"
+	ui_label.custom_minimum_size = Vector2(200, 0)
+	ui_mode_row.add_child(ui_label)
+
+	ui_mode_option = OptionButton.new()
+	ui_mode_option.name = "UiModeOption"
+	ui_mode_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for item in UI_MODE_ITEMS:
+		ui_mode_option.add_item(item)
+	ui_mode_row.add_child(ui_mode_option)
+	graphics_tab.add_child(ui_mode_row)
+	# После exclusive fullscreen (anchor — последний из window-контролов).
+	var anchor_index := exclusive_fullscreen_check.get_index() if exclusive_fullscreen_check != null else -1
+	if anchor_index >= 0:
+		graphics_tab.move_child(ui_mode_row, anchor_index + 1)
+
+
+func _on_ui_mode_selected(index: int) -> void:
+	if index < 0 or index >= UI_MODE_ITEMS.size():
+		return
+	Settings.set_ui_mode(
+		Settings.UI_MODE_LEGACY if UI_MODE_ITEMS[index] == "LEGACY" else Settings.UI_MODE_MODERN
+	)
+
+
 func _sync_from_settings() -> void:
 	scale_slider.set_value_no_signal(Settings.render_scale)
 	_update_scale_label()
@@ -140,6 +185,10 @@ func _sync_from_settings() -> void:
 		resolution_option.select(index if index >= 0 else 0)
 	if exclusive_fullscreen_check != null:
 		exclusive_fullscreen_check.set_pressed_no_signal(Settings.exclusive_fullscreen)
+	if ui_mode_option != null:
+		ui_mode_option.select(
+			0 if Settings.ui_mode == Settings.UI_MODE_LEGACY else 1
+		)
 	_refresh_preset_selection()
 
 

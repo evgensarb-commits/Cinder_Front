@@ -31,6 +31,10 @@ const SHADOWS_LOW := "low"
 const SHADOWS_HIGH := "high"
 const SHADOWS_OFF := "off"
 const SHADOWS_DEFAULT := SHADOWS_LOW
+## v14: режим нижнего UI. modern — новый (4 панели), legacy — раскладка v13.
+const UI_MODE_MODERN := "modern"
+const UI_MODE_LEGACY := "legacy"
+const UI_MODE_DEFAULT := UI_MODE_MODERN
 
 const PRESET_NAMES := ["potato", "low", "medium", "high", "ultra"]
 const PRESETS := {
@@ -58,11 +62,30 @@ var window_width: int = WINDOW_WIDTH_DEFAULT
 var window_height: int = WINDOW_HEIGHT_DEFAULT
 ## Эксклюзивный полноэкранный режим (WINDOW_MODE_EXCLUSIVE_FULLSCREEN).
 var exclusive_fullscreen: bool = false
+## v14: "modern" (по умолчанию) или "legacy". Меняется live, сохраняется как
+## остальные настройки; HUD слушает сигнал ui_mode_changed.
+var ui_mode: String = UI_MODE_DEFAULT
+
+signal ui_mode_changed(mode: String)
 
 
 func _ready() -> void:
 	load_settings()
 	apply()
+
+
+func _normalize_ui_mode(value: String) -> String:
+	return UI_MODE_LEGACY if value == UI_MODE_LEGACY else UI_MODE_MODERN
+
+
+## v14: переключение режима нижнего UI "на лету" (HUD слушает сигнал).
+## Персист — как у остальных настроек: через save_settings() на «Применить».
+func set_ui_mode(value: String) -> void:
+	var normalized := _normalize_ui_mode(value)
+	if normalized == ui_mode:
+		return
+	ui_mode = normalized
+	ui_mode_changed.emit(ui_mode)
 
 
 func load_settings() -> void:
@@ -90,6 +113,7 @@ func load_settings() -> void:
 	window_width = int(cfg.get_value("video", "window_width", WINDOW_WIDTH_DEFAULT))
 	window_height = int(cfg.get_value("video", "window_height", WINDOW_HEIGHT_DEFAULT))
 	exclusive_fullscreen = bool(cfg.get_value("video", "exclusive_fullscreen", false))
+	ui_mode = _normalize_ui_mode(str(cfg.get_value("video", "ui_mode", UI_MODE_DEFAULT)))
 
 
 func save_settings() -> void:
@@ -105,6 +129,7 @@ func save_settings() -> void:
 	cfg.set_value("video", "window_width", window_width)
 	cfg.set_value("video", "window_height", window_height)
 	cfg.set_value("video", "exclusive_fullscreen", exclusive_fullscreen)
+	cfg.set_value("video", "ui_mode", ui_mode)
 	# Основная запись — в папку игры; в экспортированной сборке res://
 	# только для чтения, поэтому падаем на user:// без ошибки.
 	if cfg.save(CONFIG_PATH_RES) != OK:
