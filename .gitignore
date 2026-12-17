@@ -10,3 +10,14 @@ ui_v*.png
 _v20*
 .mine_hold/
 .dsh-bundles/
+# временные выгрузки и личный конфиг — не публиковать
+/c1.txt
+/c2.txt
+/e1.txt
+/e2.txt
+/settings.cfg
+/_tmp_check_*.gd.uid
+ui_v*.png.import
+# служебные .uid уже существующих тестовых скриптов — не игнорировать
+!/_tmp_check_ds.gd.uid
+!/_tmp_check_fire.gd.uid
