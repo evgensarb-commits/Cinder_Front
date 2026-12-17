@@ -5,6 +5,7 @@ extends Control
 
 const SETTINGS_WINDOW_SCENE := preload("res://scenes/ui/settings_window.tscn")
 const WIP_SCREEN_SCENE := preload("res://scenes/ui/wip_screen.tscn")
+const ARMY_PAINTER_SCENE := preload("res://scenes/ui/army_painter.tscn")
 const SKIRMISH_SETUP_SCENE := preload("res://scenes/ui/skirmish_setup.tscn")
 const SAVE_SLOT_PATH := "user://save_slot_1"
 
@@ -22,7 +23,7 @@ func _ready() -> void:
 	continue_button.pressed.connect(_on_continue_pressed)
 	campaign_button.pressed.connect(_open_wip.bind("ДИНАМИЧЕСКАЯ КАМПАНИЯ"))
 	skirmish_button.pressed.connect(_open_skirmish)
-	paint_button.pressed.connect(_open_wip.bind("ПОКРАСКА АРМИИ"))
+	paint_button.pressed.connect(_open_army_painter)
 	settings_button.pressed.connect(_open_settings)
 	quit_button.pressed.connect(_on_quit_pressed)
 
@@ -37,6 +38,11 @@ func _open_wip(section_title: String) -> void:
 	add_child(wip)
 	if wip.has_method("set_title"):
 		wip.set_title(section_title)
+
+
+func _open_army_painter() -> void:
+	var painter := ARMY_PAINTER_SCENE.instantiate()
+	add_child(painter)
 
 
 func _open_settings() -> void:

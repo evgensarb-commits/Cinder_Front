@@ -19,6 +19,12 @@ var _camera_rig: FreeCameraRig = null
 var _global_post_was_visible := true
 ## UI-4: «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — тестовый дружественный отряд (выделение/UI).
 var _reinforcements: ReinforcementController = null
+## R1: директор боя — реестр отрядов, раздаёт каждому tick_fire и владеет ShotFx.
+var _combat_director: CombatDirector = null
+## Юнит-1: сетка карты (пути с клиренсом круга отделения, blockMove).
+var _grid: GridData = null
+## Юнит-1: стены-заглушки на карте (размечают сетку).
+var _test_walls: TestWalls = null
 
 
 func _ready() -> void:
@@ -39,19 +45,28 @@ func _ready() -> void:
 	var map_dir := MapSelection.selected_map_dir
 	if map_dir == "" or not FileAccess.file_exists(map_dir.path_join("map_meta.json")):
 		map_dir = _find_first_map()
-	if map_dir == "":
-		push_warning("Battle: карты не найдены в res://maps/")
-		return
-	terrain.load_map(map_dir)
+	if map_dir != "":
+		terrain.load_map(map_dir)
+	else:
+		push_warning("Battle: карты не найдены в res://maps/ — размер карты берём из сетки")
+
+	# Юнит-1: сетка и стены-заглушки существуют ВСЕГДА — в том числе когда
+	# карта не найдена (тогда размер карты берётся из сетки).
+	_setup_grid_and_walls()
+
+	# Размер карты: из рельефа, а для случая «карты нет» — из сетки.
+	var map_size := float(terrain.map_size)
+	if map_dir == "" and _grid != null:
+		map_size = float(_grid.width) * _grid.cell_size
 
 	# Камера: фокус на центре карты. Публичный API FreeCameraRig (place_focus)
 	# вместо прежней записи приватных полей и вызова _apply_transform().
-	var center := Vector3(terrain.map_size * 0.5, 0.0, terrain.map_size * 0.5)
+	var center := Vector3(map_size * 0.5, 0.0, map_size * 0.5)
 	center.y = terrain.height_at(center.x, center.z)
 
 	_camera_rig = camera as FreeCameraRig
 	if _camera_rig != null:
-		_camera_rig.map_rect = Rect2(0.0, 0.0, terrain.map_size, terrain.map_size)
+		_camera_rig.map_rect = Rect2(0.0, 0.0, map_size, map_size)
 		_camera_rig.place_focus(center, 700.0, 0.0, 18.0)
 		_camera_rig.make_current()
 
@@ -62,11 +77,12 @@ func _ready() -> void:
 		post_rect.call("bind_viewport", world_viewport.get_texture())
 
 	if hud != null:
-		var meta_dict: Dictionary = MapMeta.load_meta(map_dir)
-		var map_name := String(meta_dict.get("name", "—"))
+		var map_name := "—"
+		if map_dir != "":
+			map_name = String(MapMeta.load_meta(map_dir).get("name", "—"))
 		# CLEAN-1/FLAT-1: у Terrain есть только map_size; путь карты известен
 		# здесь, поэтому HUD получает его параметром (без чтения полей Terrain).
-		hud.setup(map_name, terrain.map_size, map_dir)
+		hud.setup(map_name, map_size, map_dir)
 		# Камера боя живёт в WorldViewport (не в root viewport) — передаём явно.
 		hud.set_camera(camera)
 
@@ -76,33 +92,102 @@ func _ready() -> void:
 	# UI-4: вызов подкреплений — тестовый отряд для выделения и проверки UI.
 	_setup_reinforcements()
 
+	# R1: директор боя ПОСЛЕ подкреплений — он получает сетку и вьюпорт мира,
+	# а контроллер подкреплений — ссылку на директора (регистрация отрядов).
+	_setup_combat_director()
+
+
+## R1: директор боя. Единственная логика — раздать отрядам врагов и продвинуть
+## tick_fire; визуал (ShotFx) директор создаёт сам в дочернем узле world_viewport.
+func _setup_combat_director() -> void:
+	_combat_director = CombatDirector.new()
+	_combat_director.name = "CombatDirector"
+	_combat_director.set_world_viewport(world_viewport)
+	# R1: сетка нужна отрядам для видимости (blockSight); отряды без своей
+	# сетки получают её от директора при регистрации.
+	_combat_director.set_grid(_grid)
+	add_child(_combat_director)
+	if _reinforcements != null:
+		_reinforcements.set_combat_director(_combat_director)
+	print("R1: CombatDirector готов (сетка %s, вьюпорт %s)" % [
+		"есть" if _grid != null else "нет",
+		"есть" if world_viewport != null else "нет"])
+
+
+## Юнит-1: сетка карты + стены-заглушки + разметка сетки по узлам группы
+## "grid_obstacles". Работает и без карты.
+func _setup_grid_and_walls() -> void:
+	_grid = GridData.new()
+	var config := DataLoader.load_grid_config()
+	if not config.is_empty():
+		_grid.apply_config(config)
+
+	# Стены живут в мире боя (внутри WorldViewport), чтобы попадать в кадр.
+	_test_walls = TestWalls.new()
+	_test_walls.name = "TestWalls"
+	world_viewport.add_child(_test_walls)
+	# _ready дочернего узла уже построил стены; вызов идемпотентен.
+	_test_walls.build()
+
+	# Разметка по группе "grid_obstacles". Стены дополнительно
+	# размечаются напрямую: узлы созданы кодом, и на момент разметки они могут
+	# быть ещё не проиндексированы в группе. Двойная разметка идемпотентна —
+	# те же клетки получают то же значение.
+	var stamped: Array[Node] = []
+	for node in get_tree().get_nodes_in_group("grid_obstacles"):
+		var obstacle := node as GridObstacle
+		if obstacle == null:
+			continue
+		obstacle.stamp_grid(_grid)
+		if not stamped.has(obstacle):
+			stamped.append(obstacle)
+	for child in _test_walls.get_children():
+		var wall := child as GridObstacle
+		if wall == null:
+			continue
+		wall.stamp_grid(_grid)
+		if not stamped.has(wall):
+			stamped.append(wall)
+	print("Юнит-1: %s; объектов размечено: %d" % [_grid.summary(), stamped.size()])
+
+
 
 ## UI-4: контроллер «ВЫЗОВ ПОДКРЕПЛЕНИЙ» (пауза → круг под курсором → ЛКМ →
-## дружественный тестовый отряд squad_nsr_rifle). Данные — из data/*.json.
+## дружественное отделение squad_nsr_rifle). Данные — из data/*.json.
+## Юнит-1: контроллер получает СЕТКУ карты — по ней отряд обходит препятствия.
 func _setup_reinforcements() -> void:
 	if hud == null or camera == null or world_viewport == null:
 		return
 	_reinforcements = ReinforcementController.new()
 	_reinforcements.name = "Reinforcements"
 	add_child(_reinforcements)
-	_reinforcements.setup(self, camera, world_viewport, hud, terrain.map_size)
+	_reinforcements.setup(self, camera, world_viewport, hud, _map_extent(), _grid)
 	hud.set_reinforcement_controller(_reinforcements)
 
 
-## UI-4: перерисовать мир вне движения камеры (круг под курсором, спавн/выделение
-## отряда). При включённом throttle — UPDATE_ONCE; при выключенном мир и так
-## UPDATE_ALWAYS. Работает и на паузе (рендер не останавливается).
+## Юнит-1: размер карты для спавна/границ — из рельефа, а если карты нет,
+## из сетки. ВАЖНО: не max() — иначе при карте меньше сетки отряд можно было бы
+## поставить за краем размеченной области, и приказы бы отклонялись.
+func _map_extent() -> float:
+	var map_dir := MapSelection.selected_map_dir
+	if map_dir != "" and FileAccess.file_exists(map_dir.path_join("map_meta.json")):
+		return float(terrain.map_size)
+	if _grid != null:
+		return float(_grid.width) * _grid.cell_size
+	return float(terrain.map_size)
+
+
+## UI-4: мир рисуется КАЖДЫЙ кадр (render_target_update_mode = UPDATE_ALWAYS),
+## отдельная перерисовка не нужна. Метод оставлен как безопасный no-op: его
+## вызывают контроллер подкреплений и HUD.
 func request_world_redraw() -> void:
-	if world_viewport == null or DevFlags.no_world():
-		return
-	if _throttle_enabled():
-		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	pass
 
 
 ## CPU-GPU-SPLIT + PERF-60-AUDIT + PERF-4: аддитивные dev-флаги диагностики.
-## Дефолт: WORLD_THROTTLE включён (Settings.world_throttle=true), остальные
-## флаги выключены — поведение = c08900d + throttle. Все действия выполняются
-## ПОСЛЕ place_focus и привязки поста; камера стоит на стартовой позиции.
+## Дефолт: ничего не делает — поведение как в обычной игре. Все действия
+## выполняются ПОСЛЕ place_focus и привязки поста; камера стоит на стартовой
+## позиции.
 func _apply_dev_flags() -> void:
 	# --- CPU-GPU-SPLIT (существующие) ---
 	if DevFlags.no_world() and world_viewport != null:
@@ -184,24 +269,13 @@ func _apply_dev_flags() -> void:
 		else:
 			skipped.append("terrain.albedo_texture(нет материала)")
 
-	# --- PERF-4: WORLD_THROTTLE по умолчанию ON (Settings.world_throttle) ---
-	# Мир (WorldViewport) перерисовывается только при движении камеры
-	# (сигнал FreeCameraRig.view_changed, порог 2 см / 0.03°). В покое FPS ~40
-	# вместо ~28. Dev-флаг CINDER_NO_THROTTLE / --no-throttle принудительно
-	# выключает throttle (UPDATE_ALWAYS, поведение c08900d) для замеров.
+	# --- PERF-4: мир рисуется каждый кадр (троттлинг перерисовки удалён) ---
+	# Раньше мир перерисовывался только при движении камеры; отряд двигается и
+	# анимируется, поэтому ограничение перерисовки убрано совсем. no_world()
+	# остаётся.
 	if world_viewport != null and not DevFlags.no_world():
-		if _throttle_enabled():
-			if _camera_rig != null and not _camera_rig.view_changed.is_connected(_on_camera_view_changed):
-				_camera_rig.view_changed.connect(_on_camera_view_changed)
-			# Стартовый кадр: UPDATE_ALWAYS на первый кадр, затем UPDATE_ONCE.
-			# Так пост-блит гарантированно читает уже отрендеренную текстуру
-			# (иначе возможен чёрный стартовый кадр).
-			world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-			_arm_throttle_after_first_frame()
-			applied.append("world_throttle=ON(UPDATE_ONCE)")
-		else:
-			world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-			applied.append("world_throttle=OFF(UPDATE_ALWAYS)")
+		world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		applied.append("world=UPDATE_ALWAYS")
 
 	print("P60_FLAGS applied=%s skipped=%s window_mode=%d vsync=%d max_fps=%d win=%s content_scale=%s/%d" % [
 		str(applied), str(skipped), win.mode if win != null else -1,
@@ -220,38 +294,6 @@ func _try_set(obj: Object, prop: String, value: Variant) -> bool:
 			obj.set(prop, value)
 			return true
 	return false
-
-
-## PERF-4: WORLD_THROTTLE — мир перерисовывается только при изменении вида
-## камеры (сигнал FreeCameraRig.view_changed, порог 2 см / 0.03°). В покое
-## WorldViewport не рендерится, но кадр остаётся видимым (последний).
-func _on_camera_view_changed() -> void:
-	if _throttle_enabled() and not DevFlags.no_world() and world_viewport != null:
-		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-
-
-## PERF-4: throttle включён, если Settings.world_throttle (дефолт true) и не
-## задан force-off dev-флаг CINDER_NO_THROTTLE / --no-throttle.
-func _throttle_enabled() -> bool:
-	if DevFlags.no_throttle():
-		return false
-	var settings := get_node_or_null("/root/Settings")
-	if settings != null:
-		return bool(settings.world_throttle)
-	return true
-
-
-## PERF-4: стартовый кадр рисуем в UPDATE_ALWAYS (мир гарантированно виден
-## в первом кадре — не чёрный старт), затем переводим WorldViewport в
-## UPDATE_ONCE (throttle). Вызывается из _apply_dev_flags() в _ready.
-## Ждём process_frame (а не frame_post_draw): сигнал process_frame работает
-## и в headless, поэтому режим ONCE выставляется в любом запуске.
-func _arm_throttle_after_first_frame() -> void:
-	await get_tree().process_frame
-	if not is_inside_tree() or world_viewport == null:
-		return
-	if _throttle_enabled() and not DevFlags.no_world():
-		world_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _exit_tree() -> void:

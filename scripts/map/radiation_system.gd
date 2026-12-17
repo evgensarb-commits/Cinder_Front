@@ -37,7 +37,7 @@ func _tick(elapsed: float) -> void:
 	tick_count += 1
 	var squads := get_tree().get_nodes_in_group("squads")
 	for node in squads:
-		var squad := node as Squad
+		var squad = node
 		if squad == null or not is_instance_valid(squad):
 			continue
 		if squad.alive_count() <= 0:
@@ -60,7 +60,7 @@ func _tick(elapsed: float) -> void:
 
 
 ## Скорость радиации для отряда, HP/с.
-func _rate_for(squad: Squad) -> float:
+func _rate_for(squad) -> float:
 	var rate := 0.0
 	if cover_field != null:
 		var place := cover_field.occupied_place_of(squad)
@@ -74,7 +74,7 @@ func _rate_for(squad: Squad) -> float:
 
 
 ## Название источника (для лога).
-func _source_for(squad: Squad) -> String:
+func _source_for(squad) -> String:
 	var parts: Array[String] = []
 	if cover_field != null:
 		var place := cover_field.occupied_place_of(squad)

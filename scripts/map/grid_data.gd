@@ -1,35 +1,91 @@
-# > SUPERSEDED by README и решением R2 (масштаб: карта 2×2 км, отряд = индивидуальные бойцы; сетка 10 км / «отделение-агент» отменены) от 2026-12. Временная база под 2-км-сетку — НЕ удалять, переписать под R2. Актуальная спецификация — README.md.
 class_name GridData
 extends Resource
 
-## MECHANICS.md §2a — клетка карты и сетка карты.
+## Сетка боевой карты 2×2 км, клетка 1 м.
 ##
-## Размер клетки: 0.5 м [РЕШЕНО], форма КВАДРАТ.
+## Размер и шаг берутся из data/grid.json (width/height/cell_size/origin) через
+## apply_config — числа живут в данных, не в коде.
 ##
-## ХРАНЕНИЕ — ЧАНКАМИ (обязательно для карты 10×10 км).
-## Карта 10×10 км при клетке 0.5 м — это 20 000 × 20 000 = 400 млн клеток.
-## Плотные Packed-массивы под всё это заняли бы ~5.3 ГБ, поэтому:
-##   - мир разбит на чанки CHUNK×CHUNK клеток (64×64 = 32×32 м);
+## ХРАНЕНИЕ — ЧАНКАМИ (обязательно и для 2000×2000).
+## Карта 2×2 км при клетке 1 м — это 2000 × 2000 = 4 млн клеток. Плотные
+## Packed-массивы под всё это заняли бы ~56 МБ, поэтому:
+##   - мир разбит на чанки CHUNK×CHUNK клеток (64×64 = 64×64 м);
 ##   - чанк создаётся ТОЛЬКО при первой записи в него;
 ##   - чтение из несуществующего чанка возвращает значение по умолчанию (пусто/свободно).
-## Реально размечено ~0.002% площади, поэтому чанков единицы.
+## Реально размечено ~0.01% площади, поэтому чанков единицы.
 ##
 ## A* — собственная реализация по чанкам (AStarGrid2D требует плотную область
-## на всю карту, что для 400 млн клеток невозможно). Поиск идёт в локальном окне
-## вокруг маршрута; на открытой пустыне работает быстрый путь «по прямой».
+## на всю карту). Поиск идёт в локальном окне вокруг маршрута; на открытой
+## местности работает быстрый путь «по прямой».
 ##
 ## Индексация: cell = (x, z), чанк = (x >> 6, z >> 6), локально (x & 63, z & 63).
 
-## Сторона чанка в клетках (64 клетки = 32 м при 0.5 м).
+## Сторона чанка в клетках (64 клетки = 64 м при 1 м).
 const CHUNK: int = 64
 const CHUNK_SHIFT: int = 6
 const CHUNK_MASK: int = 63
 
 const NO_CELL := Vector2i(-1000000, -1000000)
-## Максимальный размер окна A* в клетках (по каждой оси).
-const MAX_WINDOW: int = 384
-## Предел раскрытых узлов A* — защита от зависания.
-const MAX_NODES: int = 30000
+## Размер отладочного окна маски клиренса (по каждой оси), клеток.
+const DEBUG_WINDOW: int = 384
+
+
+## Очередь с приоритетами по целочисленному ключу f («ведро» на каждую f).
+## Для A* на сетке это быстрее двоичной кучи: вставка/извлечение — O(1), без
+## просеивания. Всё на PackedInt32Array (Dictionary на десятки тысяч операций
+## в GDScript стоит неприемлемо дорого).
+## ВАЖНО: ключ не меньше текущего курсора (f при согласованной эвристике не
+## убывает; страховка от потери узла — clamp).
+class BucketQueue:
+	## ключ -> первый слот цепочки (-1 — пусто).
+	var head := PackedInt32Array()
+	## слот -> клетка.
+	var cells := PackedInt32Array()
+	## слот -> следующий слот.
+	var nexts := PackedInt32Array()
+	var cursor: int = 0
+	var total: int = 0
+	var used: int = 0
+
+	func _init(keys: int = 512, slots: int = 512) -> void:
+		head.resize(maxi(keys, 8))
+		head.fill(-1)
+		cells.resize(maxi(slots, 16))
+		nexts.resize(maxi(slots, 16))
+
+	func push(key: int, cell: int) -> void:
+		# Взвешенная эвристика не строго монотонна: ключ не должен откатывать
+		# курсор назад (курсор только растёт). Узел, пришедший «с опозданием»,
+		# получит завышенный приоритет — путь чуть длиннее кратчайшего, зато
+		# поиск не теряет узлы и не сканирует пустые ведра.
+		if key < cursor:
+			key = cursor
+		if key >= head.size():
+			var old := head.size()
+			var grown := maxi(key + 32, old * 2)
+			head.resize(grown)
+			for index in range(old, grown):
+				head[index] = -1
+		if used >= cells.size():
+			var grown_slots := maxi(cells.size() * 2, 64)
+			cells.resize(grown_slots)
+			nexts.resize(grown_slots)
+		cells[used] = cell
+		nexts[used] = head[key]
+		head[key] = used
+		used += 1
+		total += 1
+
+	## Следующая клетка с минимальным f. -1 — очередь пуста.
+	func pop_min() -> int:
+		while cursor < head.size():
+			var slot := head[cursor]
+			if slot >= 0:
+				head[cursor] = nexts[slot]
+				total -= 1
+				return cells[slot]
+			cursor += 1
+		return -1
 
 
 ## Один чанк карты: плотные массивы только на 64×64 клеток.
@@ -43,6 +99,9 @@ class Chunk:
 	var sight_blocked_any: bool = false
 	## Есть ли хоть один блокиратор движения.
 	var move_blocked_any: bool = false
+	## Юнит-2: габарит блокирующих клеток чанка в мировых клетках (для быстрого
+	## расчёта окна поиска). Пустой (size.x <= 0) — блокираторов нет.
+	var blocked_rect: Rect2i = Rect2i(0, 0, 0, 0)
 
 	func _init() -> void:
 		var size := GridData.CHUNK * GridData.CHUNK
@@ -57,17 +116,90 @@ class Chunk:
 		object_id.resize(size)
 		object_id.fill(0)
 
+	## Учесть новую блокирующую клетку в габарите.
+	func note_blocked(cell: Vector2i) -> void:
+		if blocked_rect.size.x <= 0 or blocked_rect.size.y <= 0:
+			blocked_rect = Rect2i(cell, Vector2i.ONE)
+			return
+		var min_x := mini(blocked_rect.position.x, cell.x)
+		var min_z := mini(blocked_rect.position.y, cell.y)
+		var max_x := maxi(blocked_rect.end.x, cell.x + 1)
+		var max_z := maxi(blocked_rect.end.y, cell.y + 1)
+		blocked_rect = Rect2i(min_x, min_z, max_x - min_x, max_z - min_z)
+
+
+## Двоичная мин-куча на Packed-массивах (A*: быстрее Array/Dictionary).
+class MinHeap:
+	var cells := PackedInt32Array()
+	var scores := PackedFloat32Array()
+	var count: int = 0
+
+	func _init(capacity: int = 256) -> void:
+		cells.resize(maxi(capacity, 16))
+		scores.resize(maxi(capacity, 16))
+
+	func push(cell: int, score: float) -> void:
+		if count >= cells.size():
+			var grown := maxi(cells.size() * 2, 16)
+			cells.resize(grown)
+			scores.resize(grown)
+		var index := count
+		count += 1
+		cells[index] = cell
+		scores[index] = score
+		while index > 0:
+			var parent := (index - 1) >> 1
+			if scores[parent] <= scores[index]:
+				break
+			var tmp_cell := cells[parent]
+			var tmp_score := scores[parent]
+			cells[parent] = cells[index]
+			scores[parent] = scores[index]
+			cells[index] = tmp_cell
+			scores[index] = tmp_score
+			index = parent
+
+	func pop_min() -> int:
+		var top := cells[0]
+		count -= 1
+		if count > 0:
+			cells[0] = cells[count]
+			scores[0] = scores[count]
+			var index := 0
+			while true:
+				var left := index * 2 + 1
+				if left >= count:
+					break
+				var right := left + 1
+				var smallest := left
+				if right < count and scores[right] < scores[left]:
+					smallest = right
+				if scores[index] <= scores[smallest]:
+					break
+				var tmp_cell := cells[index]
+				var tmp_score := scores[index]
+				cells[index] = cells[smallest]
+				scores[index] = scores[smallest]
+				cells[smallest] = tmp_cell
+				scores[smallest] = tmp_score
+				index = smallest
+		return top
+
 
 ## Размер сетки в клетках.
-@export var width: int = 20000
-@export var height: int = 20000
-## Размер клетки в метрах. [РЕШЕНО] 0.5 м, квадрат.
-@export var cell_size: float = 0.5
+@export var width: int = 2000
+@export var height: int = 2000
+## Размер клетки в метрах. [РЕШЕНО] 1.0 м, квадрат.
+@export var cell_size: float = 1.0
 ## Мировая точка, соответствующая углу клетки (0,0); по Y — уровень земли сетки.
-@export var origin: Vector3 = Vector3(-5000.0, 0.0, -5000.0)
+@export var origin: Vector3 = Vector3.ZERO
 
 ## Чанки: Vector2i (координата чанка) -> Chunk. Только непустые.
 var _chunks: Dictionary = {}
+## Реестр чанков, в которых есть блокиратор движения: ключ — координата чанка.
+## Юнит-2: поиск пути обходит ТОЛЬКО эти чанки, а не все существующие (иначе на
+## карте 2×2 км с редкими стенами окно в 1000 чанков перебиралось бы целиком).
+var _move_chunks: Dictionary = {}
 
 
 func _init() -> void:
@@ -89,10 +221,12 @@ func apply_config(config: Dictionary) -> void:
 		var list: Array = raw_origin
 		origin = Vector3(float(list[0]), float(list[1]), float(list[2]))
 	_chunks.clear()
+	_move_chunks.clear()
 
 
 func clear() -> void:
 	_chunks.clear()
+	_move_chunks.clear()
 
 
 # --- координаты ---
@@ -192,6 +326,8 @@ func set_block_move(cell: Vector2i, value: bool) -> void:
 	chunk.block_move[index] = 1 if value else 0
 	if value:
 		chunk.move_blocked_any = true
+		chunk.note_blocked(cell)
+		_move_chunks[_chunk_coord(cell)] = true
 
 
 # --- blockSight ---
@@ -414,7 +550,7 @@ func clearance_radius_cells(clearance_m: float) -> float:
 ## Влезает ли круг радиуса clearance_m с центром в клетке, не задевая blockMove.
 ## Край карты считается препятствием.
 ## Горячий путь: идём по строкам и берём чанк ОДИН раз на отрезок строки —
-## иначе 289 словарных запросов на одну проверку (0.5 м клетка, радиус 3.4 м).
+## иначе 289 словарных запросов на одну проверку (1 м клетка, радиус 3.7 м).
 func is_clearance_free(cell: Vector2i, clearance_m: float) -> bool:
 	if not is_inside(cell):
 		return false
@@ -480,8 +616,15 @@ func nearest_clearance_free_cell(cell: Vector2i, clearance_m: float, max_rings: 
 
 ## Чистый проход центра круга по прямой (для сглаживания пути и быстрого пути).
 ## С ПРОПУСКОМ ЧИСТЫХ ОБЛАСТЕЙ: если клетка и её 8 соседних чанков пусты,
-## шагаем крупно (16 м) — иначе 8.5 км пути = 5000 проверок по 289 клеток.
-func clearance_line_clear(from_world: Vector3, to_world: Vector3, clearance_m: float) -> bool:
+## шагаем крупно (32 м) — иначе 2 км пути = 2000 проверок по 61 клетке.
+## skip_start — не проверять окрестность первой точки (отряд может стоять
+## вплотную к стене после подхода к ней, Юнит-2).
+func clearance_line_clear(
+		from_world: Vector3,
+		to_world: Vector3,
+		clearance_m: float,
+		skip_start: bool = false
+) -> bool:
 	if not is_inside(world_to_cell(to_world)) or not is_inside(world_to_cell(from_world)):
 		return false
 	var delta := to_world - from_world
@@ -500,6 +643,10 @@ func clearance_line_clear(from_world: Vector3, to_world: Vector3, clearance_m: f
 		var cell := world_to_cell(point)
 		if not is_inside(cell):
 			return false
+		if skip_start and travelled < big_step:
+			# Первый участок от «зажатого» старта: только край карты.
+			travelled += step
+			continue
 		if _chunk_neighbourhood_clean(cell):
 			travelled += big_step
 			continue
@@ -522,7 +669,44 @@ func _chunk_neighbourhood_clean(cell: Vector2i) -> bool:
 	return true
 
 
-# --- Поиск пути (собственный A* по чанкам) ---
+# --- Поиск пути ---
+#
+# Юнит-2 — поиск переписан так, чтобы отряд доходил по ЛЮБОМУ лабиринту:
+#   1) БЫСТРЫЙ ПУТЬ: прямая (clearance_line_clear) — самый частый случай;
+#   2) ГРАФ ВИДИМОСТИ по углам препятствий уровня (_obstacle_boxes) — десятки
+#      узлов вместо миллионов клеток, поэтому укладывается в единицы мс и на
+#      карте 2×2 км, и в лабиринте любой формы (число стен — единицы);
+#   3) СЕТОЧНЫЙ A* по окну маршрута — запасной корректный путь, если граф
+#      видимости не сошёлся (например, препятствие размечено не целиком).
+# Публичный API прежний: find_path / find_path_with_clearance.
+
+## Запас окна сеточного поиска вокруг маршрута, клеток.
+const SEARCH_MARGIN_CELLS: int = 12
+## Сторона грубого блока сеточного A* (вспомогательный уровень), клеток.
+const COARSE_BLOCK: int = 8
+## Запас коридора вокруг грубого пути, блоков.
+const COARSE_PAD: int = 2
+## До этой площади окна сеточный A* идёт сразу по всему окну.
+const DIRECT_SEARCH_CELLS: int = 500000
+## Предел раскрытых узлов сеточного A* — защита от зависания.
+const MAX_EXPANSIONS: int = 400000
+## Бюджет времени сеточного поиска, мс (пауза приказа > 300 мс неприемлема).
+const SEARCH_TIME_BUDGET_MS: float = 250.0
+## Вес эвристики сеточного A* (weighted A*): быстрее, путь чуть длиннее.
+const HEURISTIC_WEIGHT: float = 1.7
+## Предел числа узлов графа видимости (защита от патологического уровня).
+## Граф ищется за O(V²) проверок видимости, поэтому предел невысокий: при
+## большем числе стен выгоднее сеточный A*.
+const MAX_VISIBILITY_NODES: int = 240
+
+## Замеры последнего поиска пути (для отчёта/лога).
+var last_search_ms: float = 0.0
+var last_search_expanded: int = 0
+var last_search_window: Vector2i = Vector2i.ZERO
+var last_search_kind: String = ""
+## Момент, после которого запасные попытки поиска не начинаются (мкс).
+var _search_deadline_usec: int = 0
+
 
 ## Путь без клиренса (тонкий).
 func find_path(from_cell: Vector2i, to_cell: Vector2i) -> Array[Vector2i]:
@@ -542,30 +726,384 @@ func find_path_with_clearance(
 	var goal := nearest_clearance_free_cell(to_cell, clearance_m)
 	if goal == NO_CELL:
 		return result
-	# БЫСТРЫЙ ПУТЬ: если круг проходит по прямой, A* не нужен вовсе.
-	# На 10 км карте это отсекает почти все приказы по открытой пустыне.
+	# БЫСТРЫЙ ПУТЬ: если круг проходит по прямой, поиск не нужен вовсе.
+	# На карте 2×2 км это отсекает почти все приказы по открытой местности.
 	if clearance_line_clear(cell_center(from_cell), cell_center(goal), clearance_m):
+		last_search_ms = 0.0
+		last_search_kind = "прямая"
 		result.append(goal)
 		return result
 	return _search(from_cell, goal, clearance_m)
 
 
-## Окно поиска: bounding box маршрута + запас, но не больше MAX_WINDOW.
+## Основной поиск: граф видимости → сеточный A* как запасной путь.
+func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	var started := Time.get_ticks_usec()
+	last_search_expanded = 0
+	last_search_window = Vector2i.ZERO
+	# Общий бюджет времени на ВЕСЬ поиск (включая запасные попытки): пауза при
+	# отдаче приказа больше SEARCH_TIME_BUDGET_MS неприемлема.
+	_search_deadline_usec = started + int(SEARCH_TIME_BUDGET_MS * 1000.0)
+	if not is_inside(from_cell) or not is_inside(goal):
+		last_search_ms = 0.0
+		last_search_kind = "вне карты"
+		return result
+	if is_block_move(goal):
+		last_search_ms = 0.0
+		last_search_kind = "цель в препятствии"
+		return result
+
+	# 1) Граф видимости по углам препятствий — обычный путь вокруг стен.
+	result = _visibility_path(from_cell, goal, clearance_m)
+	if not result.is_empty():
+		last_search_ms = float(Time.get_ticks_usec() - started) / 1000.0
+		last_search_kind = "граф видимости"
+		return result
+
+	# 2) Сеточный A*: окно маршрута, при неудаче — вся карта.
+	var rect := _search_rect(from_cell, goal)
+	result = _search_in_rect(rect, from_cell, goal, clearance_m)
+	if result.is_empty() and _within_budget():
+		var full := Rect2i(0, 0, maxi(width, 1), maxi(height, 1))
+		if rect != full:
+			result = _search_in_rect(full, from_cell, goal, clearance_m)
+	last_search_ms = float(Time.get_ticks_usec() - started) / 1000.0
+	last_search_kind = "сеточный A*"
+	return result
+
+
+## Не вышел ли общий бюджет времени поиска.
+func _within_budget() -> bool:
+	return Time.get_ticks_usec() < _search_deadline_usec
+
+
+# ===========================================================================
+# ГРАФ ВИДИМОСТИ ПО УГЛАМ ПРЕПЯТСТВИЙ
+# ===========================================================================
+#
+# Юнит-2 (переработка по замеру): прежняя версия проверяла видимость рёбер
+# пошаговой проверкой клиренса по сетке. Замер на стене 200 м дал 15.6 с на
+# ОДИН поиск (≈16 тыс. пар × ≈1 мс), т.е. критерий «пауза < 300 мс» не
+# выполнялся. Теперь проверка видимости идёт в МИРОВЫХ координатах: отрезок не
+# должен задевать габарит препятствия, расширенный на клиренс круга. Габаритов
+# единицы (стены уровня), поэтому проверка ребра — единицы микросекунд, а весь
+# граф сходится за единицы миллисекунд даже на карте 2×2 км.
+#
+# Шаги (как и раньше): узел у каждого угла каждого габарита на двух отступах
+# (клиренс + клетка, двойной отступ), плюс старт и цель; поиск — A* по
+# евклидову расстоянию с октильной эвристикой до цели.
+
+## Путь через граф видимости: узлы — старт, цель и точки вокруг габаритов
+## препятствий. Пустой массив — граф не сошёлся (тогда работает сеточный A*).
+func _visibility_path(
+		from_cell: Vector2i,
+		goal: Vector2i,
+		clearance_m: float
+) -> Array[Vector2i]:
+	var empty: Array[Vector2i] = []
+	if _obstacle_boxes.is_empty():
+		return empty
+	var pad := _visibility_pad(clearance_m)
+	# Габариты в мире (XZ), расширенные на клиренс круга и на клетку: так
+	# прямоугольная проверка консервативнее дилатации по клеткам.
+	var boxes := _obstacle_rects(pad)
+	if boxes.is_empty():
+		return empty
+	var start_point := cell_center(from_cell)
+	# Старт мог остаться вплотную к стене (отряд подошёл к ней по Юнит-2) —
+	# тогда для рёбер ИЗ старта берём ослабленный запас, иначе ни одно ребро
+	# из него не пройдёт: круг уже стоит в зоне габарита.
+	var start_boxes := boxes
+	if _point_inside_rects(start_point, boxes):
+		start_boxes = _obstacle_rects(_visibility_pad_start(clearance_m))
+
+	var corridor := _corridor_world(from_cell, goal, clearance_m)
+	var nodes: Array[Vector2i] = [from_cell, goal]
+	var seen: Dictionary = {from_cell: true, goal: true}
+	if not _collect_obstacle_nodes(nodes, seen, clearance_m, corridor):
+		return empty
+	var count := nodes.size()
+	if count < 3:
+		return empty
+
+	var points := PackedVector3Array()
+	points.resize(count)
+	for index in count:
+		points[index] = cell_center(nodes[index])
+	var goal_point := points[1]
+
+	# --- A* по графу видимости (узлов десятки) ---
+	var dist := PackedFloat32Array()
+	dist.resize(count)
+	dist.fill(INF)
+	var guess := PackedFloat32Array()
+	guess.resize(count)
+	guess.fill(INF)
+	var prev := PackedInt32Array()
+	prev.resize(count)
+	prev.fill(-1)
+	var closed := PackedByteArray()
+	closed.resize(count)
+	closed.fill(0)
+	dist[0] = 0.0
+	guess[0] = _flat_distance(points[0], goal_point)
+
+	# Соседство считаем ЛЕНИВО при раскрытии узла: проверок видимости ровно
+	# столько, сколько нужно (а не полный квадрат на старте).
+	var open: Array[int] = [0]
+	while not open.is_empty():
+		# Мин по оценке: узлов десятки, линейный поиск дешевле кучи.
+		var best_pos := 0
+		var best_guess := INF
+		for pos in range(open.size()):
+			var node_index: int = open[pos]
+			if guess[node_index] < best_guess:
+				best_guess = guess[node_index]
+				best_pos = pos
+		var current: int = open[best_pos]
+		open.remove_at(best_pos)
+		if closed[current] == 1:
+			continue
+		closed[current] = 1
+		if current == 1:
+			break
+		var current_point := points[current]
+		var base_g := dist[current]
+		var current_boxes := start_boxes if current == 0 else boxes
+		for other in range(count):
+			if other == current or closed[other] == 1:
+				continue
+			var step_distance := _flat_distance(current_point, points[other])
+			var tentative := base_g + step_distance
+			if tentative >= dist[other]:
+				continue
+			if _segment_hits_any_rect(current_point, points[other], current_boxes):
+				continue
+			dist[other] = tentative
+			prev[other] = current
+			guess[other] = tentative + _flat_distance(points[other], goal_point)
+			open.append(other)
+
+	if prev[1] < 0:
+		return empty
+	var chain: Array[Vector2i] = []
+	var node := 1
+	while node >= 0:
+		chain.append(nodes[node])
+		if node == 0:
+			break
+		node = prev[node]
+	chain.reverse()
+	return chain
+
+
+## Отступ узлов графа от габарита препятствия: клиренс круга + клетка.
+func _visibility_pad(clearance_m: float) -> float:
+	return maxf(clearance_m, 0.0) + cell_size
+
+
+## Ослабленный отступ для старта, уже стоящего вплотную к стене.
+func _visibility_pad_start(clearance_m: float) -> float:
+	return maxf(clearance_m * 0.5, 0.0) + cell_size
+
+
+## Габариты препятствий в мировых координатах (XZ), расширенные на pad, м.
+func _obstacle_rects(pad: float) -> Array[Rect2]:
+	var result: Array[Rect2] = []
+	for box in _obstacle_boxes:
+		var min_x := float(box.position.x) * cell_size + origin.x - pad
+		var min_z := float(box.position.y) * cell_size + origin.z - pad
+		result.append(Rect2(
+			min_x,
+			min_z,
+			float(box.size.x) * cell_size + pad * 2.0,
+			float(box.size.y) * cell_size + pad * 2.0
+		))
+	return result
+
+
+## Лежит ли точка (XZ) внутри хотя бы одного прямоугольника.
+func _point_inside_rects(point: Vector3, rects: Array[Rect2]) -> bool:
+	var flat := Vector2(point.x, point.z)
+	for rect in rects:
+		if rect.has_point(flat):
+			return true
+	return false
+
+
+## Прямоугольник коридора поиска в мире: bbox старта и цели + запас на клиренс
+## и на габарит препятствия (узлы за пределами коридора бесполезны).
+func _corridor_world(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Rect2:
+	var margin := maxf(clearance_m, 0.0) * 3.0 + float(SEARCH_MARGIN_CELLS) * cell_size
+	var a := cell_center(from_cell)
+	var b := cell_center(goal)
+	var min_x := minf(a.x, b.x) - margin
+	var min_z := minf(a.z, b.z) - margin
+	var max_x := maxf(a.x, b.x) + margin
+	var max_z := maxf(a.z, b.z) + margin
+	return Rect2(min_x, min_z, max_x - min_x, max_z - min_z)
+
+
+## Задевает ли отрезок A→B (XZ) хотя бы один прямоугольник (slab-метод).
+## Касание границы считается задеванием — проверка консервативна.
+func _segment_hits_any_rect(a: Vector3, b: Vector3, rects: Array[Rect2]) -> bool:
+	for rect in rects:
+		if _segment_hits_rect(a, b, rect):
+			return true
+	return false
+
+
+## Пересечение отрезка A→B (XZ) с прямоугольником: slab-метод по двум осям.
+func _segment_hits_rect(a: Vector3, b: Vector3, rect: Rect2) -> bool:
+	var t0 := 0.0
+	var t1 := 1.0
+	var dx := b.x - a.x
+	var dz := b.z - a.z
+	if absf(dx) < 0.000001:
+		if a.x < rect.position.x or a.x > rect.end.x:
+			return false
+	else:
+		var inv_x := 1.0 / dx
+		var tx0 := (rect.position.x - a.x) * inv_x
+		var tx1 := (rect.end.x - a.x) * inv_x
+		if tx0 > tx1:
+			var swap_x := tx0
+			tx0 = tx1
+			tx1 = swap_x
+		t0 = maxf(t0, tx0)
+		t1 = minf(t1, tx1)
+		if t0 > t1:
+			return false
+	if absf(dz) < 0.000001:
+		if a.z < rect.position.y or a.z > rect.end.y:
+			return false
+	else:
+		var inv_z := 1.0 / dz
+		var tz0 := (rect.position.y - a.z) * inv_z
+		var tz1 := (rect.end.y - a.z) * inv_z
+		if tz0 > tz1:
+			var swap_z := tz0
+			tz0 = tz1
+			tz1 = swap_z
+		t0 = maxf(t0, tz0)
+		t1 = minf(t1, tz1)
+		if t0 > t1:
+			return false
+	return true
+
+
+## Собрать узлы графа вокруг габаритов препятствий: 4 угла и 4 середины сторон
+## на двух отступах от габарита (клиренс круга + клетка и двойной отступ).
+## Берутся только препятствия, габарит которых пересекает коридор поиска.
+## false — узлов стало слишком много (граф не строим, пойдёт сеточный A*).
+func _collect_obstacle_nodes(
+		nodes: Array[Vector2i],
+		seen: Dictionary,
+		clearance_m: float,
+		corridor: Rect2
+) -> bool:
+	var pad := _visibility_pad(clearance_m)
+	for level in [1.0, 2.0]:
+		var offset := pad * float(level)
+		for box in _obstacle_boxes:
+			var min_x := float(box.position.x) * cell_size + origin.x
+			var min_z := float(box.position.y) * cell_size + origin.z
+			var max_x := float(box.end.x) * cell_size + origin.x
+			var max_z := float(box.end.y) * cell_size + origin.z
+			# Габарит с запасом не пересекает коридор — узлы не нужны.
+			var reach := offset + clearance_m
+			var wide := Rect2(
+				min_x - reach, min_z - reach,
+				max_x - min_x + reach * 2.0, max_z - min_z + reach * 2.0)
+			if not wide.intersects(corridor):
+				continue
+			var mid_x := (min_x + max_x) * 0.5
+			var mid_z := (min_z + max_z) * 0.5
+			# Четыре угла габарита: для выпуклого прямоугольника этого достаточно,
+			# чтобы обойти его с любой стороны. Середины сторон не нужны и только
+			# удваивали бы число проверок видимости (O(V²)).
+			var probes: Array[Vector3] = [
+				Vector3(min_x - offset, 0.0, min_z - offset),
+				Vector3(max_x + offset, 0.0, min_z - offset),
+				Vector3(max_x + offset, 0.0, max_z + offset),
+				Vector3(min_x - offset, 0.0, max_z + offset),
+			]
+			for probe in probes:
+				var cell := world_to_cell(probe)
+				if not is_inside(cell):
+					continue
+				# Точка у угла может задевать собственный габарит (круг больше
+				# отступа по диагонали) — прижимаем к ближайшей свободной клетке
+				# в узком кольце: полный обход кольца не нужен и дорог.
+				if not is_clearance_free(cell, clearance_m):
+					cell = _nearest_free_cell_shallow(cell, clearance_m, 4)
+					if cell == NO_CELL:
+						continue
+				if seen.has(cell):
+					continue
+				seen[cell] = true
+				nodes.append(cell)
+				if nodes.size() > MAX_VISIBILITY_NODES:
+					return false
+	return true
+
+
+## Дешёвый вариант nearest_clearance_free_cell: кольца до max_rings, но без
+## полного перебора — используется при сборе узлов графа (горячий путь).
+func _nearest_free_cell_shallow(
+		cell: Vector2i,
+		clearance_m: float,
+		max_rings: int
+) -> Vector2i:
+	for ring in range(1, max_rings + 1):
+		for dz in range(-ring, ring + 1):
+			for dx in range(-ring, ring + 1):
+				if absi(dx) != ring and absi(dz) != ring:
+					continue
+				var probe := Vector2i(cell.x + dx, cell.y + dz)
+				if not is_inside(probe):
+					continue
+				if is_clearance_free(probe, clearance_m):
+					return probe
+	return NO_CELL
+
+
+## Окно сеточного поиска: bbox маршрута + запас, растянутый по габаритам
+## препятствий, которые это окно пересекает (стена любой длины попадает целиком).
 func _search_rect(from_cell: Vector2i, to_cell: Vector2i) -> Rect2i:
-	var margin := 12
+	var margin := SEARCH_MARGIN_CELLS
 	var min_x := mini(from_cell.x, to_cell.x) - margin
 	var max_x := maxi(from_cell.x, to_cell.x) + margin
 	var min_z := mini(from_cell.y, to_cell.y) - margin
 	var max_z := maxi(from_cell.y, to_cell.y) + margin
-	# Слишком длинный маршрут — окно урезаем вокруг старта (дальше пойдёт по прямой).
-	if max_x - min_x > MAX_WINDOW:
-		var half := MAX_WINDOW / 2
-		min_x = from_cell.x - half
-		max_x = from_cell.x + half
-	if max_z - min_z > MAX_WINDOW:
-		var half := MAX_WINDOW / 2
-		min_z = from_cell.y - half
-		max_z = from_cell.y + half
+	# Несколько проходов до неподвижной точки: расширение окна может задеть
+	# новые препятствия (одна стена тянет за собой следующую).
+	for _pass in range(3):
+		var grown := false
+		for coord in _move_chunks.keys():
+			var chunk: Variant = _chunks.get(coord)
+			if chunk == null:
+				continue
+			var box: Rect2i = (chunk as Chunk).blocked_rect
+			if box.size.x <= 0 or box.size.y <= 0:
+				continue
+			if box.end.x < min_x or box.end.y < min_z \
+					or box.position.x > max_x or box.position.y > max_z:
+				continue
+			var new_min_x := mini(min_x, box.position.x - margin)
+			var new_min_z := mini(min_z, box.position.y - margin)
+			var new_max_x := maxi(max_x, box.end.x + margin)
+			var new_max_z := maxi(max_z, box.end.y + margin)
+			if new_min_x != min_x or new_min_z != min_z \
+					or new_max_x != max_x or new_max_z != max_z:
+				grown = true
+			min_x = new_min_x
+			min_z = new_min_z
+			max_x = new_max_x
+			max_z = new_max_z
+		if not grown:
+			break
 	min_x = clampi(min_x, 0, maxi(width - 1, 0))
 	max_x = clampi(max_x, 0, maxi(width - 1, 0))
 	min_z = clampi(min_z, 0, maxi(height - 1, 0))
@@ -573,105 +1111,341 @@ func _search_rect(from_cell: Vector2i, to_cell: Vector2i) -> Rect2i:
 	return Rect2i(min_x, min_z, max_x - min_x + 1, max_z - min_z + 1)
 
 
-## A* в локальном окне. clearance_m = 0 — обычная проходимость.
-func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[Vector2i]:
-	var result: Array[Vector2i] = []
-	if not is_inside(from_cell) or not is_inside(goal):
-		return result
-	if is_block_move(goal):
-		return result
-	var rect := _search_rect(from_cell, goal)
-	# Цель вне окна (длинный маршрут) — идём по прямой, обход будет на следующем шаге.
-	if not rect.has_point(goal):
-		result.append(goal)
-		return result
+## Сеточный A* внутри окна rect. Для больших окон — через грубый уровень.
+func _search_in_rect(
+		rect: Rect2i,
+		from_cell: Vector2i,
+		goal: Vector2i,
+		clearance_m: float
+) -> Array[Vector2i]:
+	var empty: Array[Vector2i] = []
+	if not rect.has_point(from_cell) or not rect.has_point(goal):
+		return empty
+	last_search_window = rect.size
+	if rect.size.x * rect.size.y <= DIRECT_SEARCH_CELLS:
+		return _astar(rect, from_cell, goal, clearance_m)
+	# Двухуровневый поиск: грубая сетка → коридор → точный A*.
+	var corridor := _coarse_corridor(rect, from_cell, goal, clearance_m)
+	if corridor.size.x > 0 and corridor.size.y > 0:
+		var precise := _astar(corridor, from_cell, goal, clearance_m)
+		if not precise.is_empty():
+			return precise
+	return empty
 
-	var mask := _build_window_mask(rect, clearance_m)
-	var w := rect.size.x
-	var h := rect.size.y
 
-	var start_local := Vector2i(from_cell.x - rect.position.x, from_cell.y - rect.position.y)
-	var goal_local := Vector2i(goal.x - rect.position.x, goal.y - rect.position.y)
-	# Старт мог оказаться «зажатым» — освобождаем, иначе A* не выйдет из точки.
-	if _mask_solid(mask, w, h, start_local):
-		mask[start_local.y * w + start_local.x] = 0
+## Грубый A* по блокам COARSE_BLOCK×COARSE_BLOCK (вспомогательный уровень).
+func _coarse_corridor(
+		rect: Rect2i,
+		from_cell: Vector2i,
+		goal: Vector2i,
+		clearance_m: float
+) -> Rect2i:
+	var empty := Rect2i(0, 0, 0, 0)
+	var cw := int(ceil(float(rect.size.x) / float(COARSE_BLOCK)))
+	var ch := int(ceil(float(rect.size.y) / float(COARSE_BLOCK)))
+	if cw <= 0 or ch <= 0:
+		return empty
+	var r_cells := clearance_radius_cells(clearance_m)
+	var span := ceili(maxf(r_cells, 0.0))
+	var r_sq := r_cells * r_cells
 
-	var start_index := start_local.y * w + start_local.x
-	var goal_index := goal_local.y * w + goal_local.x
+	# Блок занят, если его центр попадает в диск клиренса вокруг блокирующей
+	# клетки. Маска приблизительная — точный A* в коридоре это проверяет.
+	var coarse_solid := PackedByteArray()
+	coarse_solid.resize(cw * ch)
+	coarse_solid.fill(0)
+	for coord in _move_chunks.keys():
+		var chunk: Variant = _chunks.get(coord)
+		if chunk == null:
+			continue
+		var chunk_data: Chunk = chunk
+		var box: Rect2i = chunk_data.blocked_rect
+		if box.size.x <= 0 or box.size.y <= 0:
+			continue
+		if box.end.x + span < rect.position.x or box.end.y + span < rect.position.y:
+			continue
+		if box.position.x - span >= rect.position.x + rect.size.x \
+				or box.position.y - span >= rect.position.y + rect.size.y:
+			continue
+		var chunk_coord: Vector2i = coord
+		var base_x := chunk_coord.x << CHUNK_SHIFT
+		var base_z := chunk_coord.y << CHUNK_SHIFT
+		for lz in range(box.position.y - base_z, box.end.y - base_z):
+			for lx in range(box.position.x - base_x, box.end.x - base_x):
+				if chunk_data.block_move[lz * CHUNK + lx] == 0:
+					continue
+				var src_x := base_x + lx
+				var src_z := base_z + lz
+				var bx_from := maxi((src_x - span - rect.position.x) / COARSE_BLOCK, 0)
+				var bx_to := mini((src_x + span - rect.position.x) / COARSE_BLOCK, cw - 1)
+				var bz_from := maxi((src_z - span - rect.position.y) / COARSE_BLOCK, 0)
+				var bz_to := mini((src_z + span - rect.position.y) / COARSE_BLOCK, ch - 1)
+				for bz in range(bz_from, bz_to + 1):
+					var cz_center := rect.position.y + bz * COARSE_BLOCK + COARSE_BLOCK / 2
+					var dz := cz_center - src_z
+					for bx in range(bx_from, bx_to + 1):
+						var cx_center := rect.position.x + bx * COARSE_BLOCK + COARSE_BLOCK / 2
+						var dx := cx_center - src_x
+						if float(dx * dx + dz * dz) <= r_sq:
+							coarse_solid[bz * cw + bx] = 1
 
-	var g_score := {start_index: 0.0}
-	var came_from := {}
-	var closed := {}
-	var heap_cells: Array[int] = [start_index]
-	var heap_f: Array[float] = [_heuristic(start_local, goal_local)]
+	var start_block := Vector2i(
+		(from_cell.x - rect.position.x) / COARSE_BLOCK,
+		(from_cell.y - rect.position.y) / COARSE_BLOCK)
+	var goal_block := Vector2i(
+		(goal.x - rect.position.x) / COARSE_BLOCK,
+		(goal.y - rect.position.y) / COARSE_BLOCK)
+	coarse_solid[start_block.y * cw + start_block.x] = 0
+	coarse_solid[goal_block.y * cw + goal_block.x] = 0
+
+	var g_score := PackedFloat32Array()
+	g_score.resize(cw * ch)
+	g_score.fill(INF)
+	var came_from := PackedInt32Array()
+	came_from.resize(cw * ch)
+	came_from.fill(-1)
+	var closed := PackedByteArray()
+	closed.resize(cw * ch)
+	closed.fill(0)
+	var start_index := start_block.y * cw + start_block.x
+	var goal_index := goal_block.y * cw + goal_block.x
+	var queue := BucketQueue.new(256, 512)
+	g_score[start_index] = 0.0
+	queue.push(int(_octile(start_block.x, start_block.y, goal_block.x, goal_block.y)),
+		start_index)
 	var found := false
 	var expanded := 0
-
-	while not heap_cells.is_empty():
-		# Извлекаем минимум.
-		var current := heap_cells[0]
-		var last := heap_cells.size() - 1
-		heap_cells[0] = heap_cells[last]
-		heap_f[0] = heap_f[last]
-		heap_cells.resize(last)
-		heap_f.resize(last)
-		_sift_down(heap_cells, heap_f, 0)
-
-		if closed.has(current):
+	while true:
+		var current := queue.pop_min()
+		if current < 0:
+			break
+		if closed[current] == 1:
 			continue
-		closed[current] = true
+		closed[current] = 1
 		expanded += 1
-		if expanded > MAX_NODES:
+		if expanded > MAX_EXPANSIONS:
 			break
 		if current == goal_index:
 			found = true
 			break
-
-		var cx := current % w
-		var cz := current / w
-		var base_g: float = g_score.get(current, INF)
-
-		for dir in _NEIGHBOURS:
+		var cx := current % cw
+		var cz := current / cw
+		var base_g := g_score[current]
+		for dir in _BLOCK_NEIGHBOURS:
 			var nx := cx + dir.x
 			var nz := cz + dir.y
-			if nx < 0 or nz < 0 or nx >= w or nz >= h:
+			if nx < 0 or nz < 0 or nx >= cw or nz >= ch:
 				continue
-			var nindex := nz * w + nx
-			if closed.has(nindex):
+			var nindex := nz * cw + nx
+			if closed[nindex] == 1 or coarse_solid[nindex] == 1:
 				continue
-			if _mask_solid(mask, w, h, Vector2i(nx, nz)):
-				continue
-			# Диагональ не срезает угол между двумя препятствиями.
 			if dir.x != 0 and dir.y != 0:
-				if _mask_solid(mask, w, h, Vector2i(cx + dir.x, cz)) \
-						or _mask_solid(mask, w, h, Vector2i(cx, cz + dir.y)):
+				if coarse_solid[cz * cw + nx] == 1 or coarse_solid[nz * cw + cx] == 1:
 					continue
 			var step := 1.41421356 if (dir.x != 0 and dir.y != 0) else 1.0
 			var tentative := base_g + step
-			if tentative < float(g_score.get(nindex, INF)):
+			if tentative < g_score[nindex]:
 				g_score[nindex] = tentative
 				came_from[nindex] = current
-				var f := tentative + _heuristic(Vector2i(nx, nz), goal_local)
-				_heap_push(heap_cells, heap_f, nindex, f)
-
+				queue.push(int(tentative
+					+ _octile(nx, nz, goal_block.x, goal_block.y)), nindex)
 	if not found:
-		# Пути в окне нет — отдаём прямую цель, пусть локальное руление обходит.
-		result.append(goal)
+		return empty
+
+	# Коридор = bbox грубого пути + запас COARSE_PAD блоков.
+	var min_block_x := cw
+	var min_block_z := ch
+	var max_block_x := 0
+	var max_block_z := 0
+	var node := goal_index
+	while node >= 0:
+		var bx := node % cw
+		var bz := node / cw
+		min_block_x = mini(min_block_x, bx)
+		min_block_z = mini(min_block_z, bz)
+		max_block_x = maxi(max_block_x, bx)
+		max_block_z = maxi(max_block_z, bz)
+		node = came_from[node]
+	var pad := COARSE_PAD
+	var cor_min_x := maxi(rect.position.x
+		+ (min_block_x - pad) * COARSE_BLOCK, rect.position.x)
+	var cor_min_z := maxi(rect.position.y
+		+ (min_block_z - pad) * COARSE_BLOCK, rect.position.y)
+	var cor_max_x := mini(rect.position.x
+		+ (max_block_x + pad + 1) * COARSE_BLOCK - 1, rect.position.x + rect.size.x - 1)
+	var cor_max_z := mini(rect.position.y
+		+ (max_block_z + pad + 1) * COARSE_BLOCK - 1, rect.position.y + rect.size.y - 1)
+	# Старт и цель обязаны попасть в коридор.
+	cor_min_x = mini(cor_min_x, mini(from_cell.x, goal.x))
+	cor_min_z = mini(cor_min_z, mini(from_cell.y, goal.y))
+	cor_max_x = maxi(cor_max_x, maxi(from_cell.x, goal.x))
+	cor_max_z = maxi(cor_max_z, maxi(from_cell.y, goal.y))
+	return Rect2i(cor_min_x, cor_min_z,
+		cor_max_x - cor_min_x + 1, cor_max_z - cor_min_z + 1)
+
+
+## 8-связность грубого уровня (блоки). Точный A* развёрнут вручную.
+const _BLOCK_NEIGHBOURS: Array[Vector2i] = [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)
+]
+
+
+## Точный сеточный A* по клеткам окна rect (запасной путь; основной — граф
+## видимости). Горячий цикл развёрнут вручную: вызов функции на каждого соседа
+## в GDScript дороже самой проверки.
+func _astar(
+		rect: Rect2i,
+		from_cell: Vector2i,
+		goal: Vector2i,
+		clearance_m: float
+) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	if not rect.has_point(from_cell) or not rect.has_point(goal):
+		return result
+	var mask := _build_window_mask(rect, clearance_m)
+	var w := rect.size.x
+	var h := rect.size.y
+	var total := w * h
+	var w_max := w - 1
+	var h_max := h - 1
+
+	var start_x := from_cell.x - rect.position.x
+	var start_z := from_cell.y - rect.position.y
+	var goal_x := goal.x - rect.position.x
+	var goal_z := goal.y - rect.position.y
+	var start_index := start_z * w + start_x
+	# Старт мог оказаться «зажатым» (отряд стоит вплотную к стене) — освобождаем.
+	if mask[start_index] != 0:
+		mask[start_index] = 0
+	var goal_index := goal_z * w + goal_x
+
+	var g_score := PackedFloat32Array()
+	g_score.resize(total)
+	g_score.fill(INF)
+	var came_from := PackedInt32Array()
+	came_from.resize(total)
+	came_from.fill(-1)
+	var closed := PackedByteArray()
+	closed.resize(total)
+	closed.fill(0)
+
+	var queue := BucketQueue.new(256, 2048)
+	g_score[start_index] = 0.0
+	queue.push(int(_octile(start_x, start_z, goal_x, goal_z)), start_index)
+	var found := false
+	var expanded := 0
+	# Общий бюджет времени поиска (ставится в _search): иначе одна запасная
+	# попытка могла бы съесть больше SEARCH_TIME_BUDGET_MS.
+	var deadline := _search_deadline_usec
+	if deadline <= 0:
+		deadline = Time.get_ticks_usec() + int(SEARCH_TIME_BUDGET_MS * 1000.0)
+	var weight := HEURISTIC_WEIGHT
+	var sq2 := 1.41421356
+
+	while true:
+		var current := queue.pop_min()
+		if current < 0:
+			break
+		if closed[current] == 1:
+			continue
+		closed[current] = 1
+		expanded += 1
+		if current == goal_index:
+			found = true
+			break
+		if expanded > MAX_EXPANSIONS:
+			break
+		if (expanded & 1023) == 0 and Time.get_ticks_usec() > deadline:
+			break
+
+		var cz := current / w
+		var cx := current - cz * w
+		var base_g := g_score[current]
+		var right := cx < w_max
+		var left := cx > 0
+		var down := cz < h_max
+		var up := cz > 0
+		var row := current - cx
+		# --- 4 ортогональных ---
+		if right:
+			var n := current + 1
+			var tentative := base_g + 1.0
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx + 1, cz, goal_x, goal_z)), n)
+		if left:
+			var n := current - 1
+			var tentative := base_g + 1.0
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx - 1, cz, goal_x, goal_z)), n)
+		if down:
+			var n := row + w + cx
+			var tentative := base_g + 1.0
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx, cz + 1, goal_x, goal_z)), n)
+		if up:
+			var n := row - w + cx
+			var tentative := base_g + 1.0
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx, cz - 1, goal_x, goal_z)), n)
+		# --- 4 диагональных (угол между двумя препятствиями не срезается) ---
+		if right and down and mask[current + 1] == 0 and mask[current + w] == 0:
+			var n := current + w + 1
+			var tentative := base_g + sq2
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx + 1, cz + 1, goal_x, goal_z)), n)
+		if right and up and mask[current + 1] == 0 and mask[current - w] == 0:
+			var n := current - w + 1
+			var tentative := base_g + sq2
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx + 1, cz - 1, goal_x, goal_z)), n)
+		if left and down and mask[current - 1] == 0 and mask[current + w] == 0:
+			var n := current + w - 1
+			var tentative := base_g + sq2
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx - 1, cz + 1, goal_x, goal_z)), n)
+		if left and up and mask[current - 1] == 0 and mask[current - w] == 0:
+			var n := current - w - 1
+			var tentative := base_g + sq2
+			if mask[n] == 0 and g_score[n] > tentative:
+				g_score[n] = tentative
+				came_from[n] = current
+				queue.push(int(tentative * weight
+					+ _octile(cx - 1, cz - 1, goal_x, goal_z)), n)
+
+	last_search_expanded = last_search_expanded + expanded
+	if not found:
 		return result
 
-	# Восстанавливаем путь.
 	var chain: Array[int] = []
 	var node := goal_index
-	while true:
+	while node >= 0:
 		chain.append(node)
 		if node == start_index:
 			break
-		var parent: Variant = came_from.get(node)
-		if parent == null:
-			break
-		node = int(parent)
+		node = came_from[node]
 	chain.reverse()
-
 	for index in chain:
 		var lx: int = index % w
 		var lz: int = index / w
@@ -679,71 +1453,39 @@ func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[V
 	return result
 
 
-const _NEIGHBOURS: Array[Vector2i] = [
-	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
-	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)
-]
+## Октильная эвристика: допустима при диагональной стоимости √2.
+func _octile(ax: int, az: int, bx: int, bz: int) -> float:
+	var dx := ax - bx if ax > bx else bx - ax
+	var dz := az - bz if az > bz else bz - az
+	var big := dx if dx > dz else dz
+	var small := dz if dx > dz else dx
+	return float(big) + 0.41421356 * float(small)
 
 
-func _heuristic(a: Vector2i, b: Vector2i) -> float:
-	# Манхэттен: допустим для диагональной сетки.
-	return float(absi(a.x - b.x) + absi(a.y - b.y))
+## Расстояние по плоскости XZ между мировыми точками.
+func _flat_distance(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
 
 
-func _mask_solid(mask: PackedByteArray, w: int, h: int, local: Vector2i) -> bool:
-	if local.x < 0 or local.y < 0 or local.x >= w or local.y >= h:
-		return true
-	return mask[local.y * w + local.x] != 0
 
-
-func _heap_push(cells: Array[int], scores: Array[float], cell: int, score: float) -> void:
-	cells.append(cell)
-	scores.append(score)
-	var index := cells.size() - 1
-	while index > 0:
-		var parent := (index - 1) >> 1
-		if scores[parent] <= scores[index]:
-			break
-		var tmp_cell := cells[parent]
-		var tmp_score := scores[parent]
-		cells[parent] = cells[index]
-		scores[parent] = scores[index]
-		cells[index] = tmp_cell
-		scores[index] = tmp_score
-		index = parent
-
-
-func _sift_down(cells: Array[int], scores: Array[float], start: int) -> void:
-	var count := cells.size()
-	var index := start
-	while true:
-		var left := index * 2 + 1
-		if left >= count:
-			break
-		var smallest := left
-		var right := left + 1
-		if right < count and scores[right] < scores[left]:
-			smallest = right
-		if scores[index] <= scores[smallest]:
-			break
-		var tmp_cell := cells[index]
-		var tmp_score := scores[index]
-		cells[index] = cells[smallest]
-		scores[index] = scores[smallest]
-		cells[smallest] = tmp_cell
-		scores[smallest] = tmp_score
-		index = smallest
+## Юнит-2: габариты размеченных препятствий (мировые клетки). Нужны графу
+## видимости: узлы строятся по углам этих прямоугольников, а не по клеткам.
+## Добавляются в mark_oriented_box; при clear()/apply_config() сбрасываются.
+var _obstacle_boxes: Array[Rect2i] = []
 
 
 ## Маска проходимости для окна: 0 — можно, 1 — нельзя.
-## Строится ДИЛАТАЦИЕЙ препятствий внутри окна (а не проверкой каждой клетки):
-## в окне обычно единицы занятых клеток, поэтому это дёшево.
+## Строится ДИЛАТАЦИЕЙ препятствий (диск клиренса) вокруг блокирующих клеток.
+## Юнит-2: обходятся ТОЛЬКО чанки с блокираторами (_move_chunks) и только их
+## габарит blocked_rect, а край карты помечается построчными отрезками.
 func _build_window_mask(rect: Rect2i, clearance_m: float) -> PackedByteArray:
 	var w := rect.size.x
 	var h := rect.size.y
 	var mask := PackedByteArray()
 	mask.resize(w * h)
 	mask.fill(0)
+	if w <= 0 or h <= 0:
+		return mask
 
 	var r_cells := clearance_radius_cells(clearance_m)
 	var span := ceili(maxf(r_cells, 0.0))
@@ -756,57 +1498,59 @@ func _build_window_mask(rect: Rect2i, clearance_m: float) -> PackedByteArray:
 		var room := r_sq - float(dz * dz)
 		half_widths[dz + span] = int(sqrt(maxf(room, 0.0))) if room >= 0.0 else -1
 
-	# Обходим только СУЩЕСТВУЮЩИЕ чанки, пересекающие окно.
-	var cmin := Vector2i(rect.position.x >> CHUNK_SHIFT, rect.position.y >> CHUNK_SHIFT)
-	var cmax := Vector2i(
-		(rect.position.x + w) >> CHUNK_SHIFT,
-		(rect.position.y + h) >> CHUNK_SHIFT
-	)
-	for cz in range(cmin.y, cmax.y + 1):
-		for cx in range(cmin.x, cmax.x + 1):
-			var chunk: Variant = _chunks.get(Vector2i(cx, cz))
-			if chunk == null:
-				continue
-			var ch: Chunk = chunk
-			if not ch.move_blocked_any:
-				continue
-			var base_x := cx << CHUNK_SHIFT
-			var base_z := cz << CHUNK_SHIFT
-			for lz in range(CHUNK):
-				for lx in range(CHUNK):
-					if ch.block_move[lz * CHUNK + lx] == 0:
-						continue
-					var src := Vector2i(base_x + lx, base_z + lz)
-					if _is_interior_blocked(src):
-						continue
-					# Дилатация: всё, что накрывает диск круга, помечаем непроходимым.
-					for dz in range(-span, span + 1):
-						var half := half_widths[dz + span]
-						if half < 0:
-							continue
-						var nz := src.y + dz
-						if nz < rect.position.y or nz >= rect.position.y + h:
-							continue
-						var from_x := maxi(src.x - half, rect.position.x)
-						var to_x := mini(src.x + half, rect.position.x + w - 1)
-						if from_x > to_x:
-							continue
-						var row := (nz - rect.position.y) * w
-						for x in range(from_x, to_x + 1):
-							mask[row + (x - rect.position.x)] = 1
-
-	# Край карты: круг не должен вылезать за границы.
-	if span > 0:
-		for lz in range(h):
-			var wz := rect.position.y + lz
-			var out_z := wz < span or wz >= height - span
-			for lx in range(w):
-				if out_z:
-					mask[lz * w + lx] = 1
+	for coord in _move_chunks.keys():
+		var chunk: Variant = _chunks.get(coord)
+		if chunk == null:
+			continue
+		var chunk_data: Chunk = chunk
+		var box: Rect2i = chunk_data.blocked_rect
+		if box.size.x <= 0 or box.size.y <= 0:
+			continue
+		if box.end.x + span < rect.position.x or box.end.y + span < rect.position.y:
+			continue
+		if box.position.x - span >= rect.position.x + w \
+				or box.position.y - span >= rect.position.y + h:
+			continue
+		var chunk_coord: Vector2i = coord
+		var base_x := chunk_coord.x << CHUNK_SHIFT
+		var base_z := chunk_coord.y << CHUNK_SHIFT
+		for lz in range(box.position.y - base_z, box.end.y - base_z):
+			for lx in range(box.position.x - base_x, box.end.x - base_x):
+				if chunk_data.block_move[lz * CHUNK + lx] == 0:
 					continue
-				var wx := rect.position.x + lx
-				if wx < span or wx >= width - span:
-					mask[lz * w + lx] = 1
+				var src_x := base_x + lx
+				var src_z := base_z + lz
+				for dz in range(-span, span + 1):
+					var half := half_widths[dz + span]
+					if half < 0:
+						continue
+					var nz := src_z + dz
+					if nz < rect.position.y or nz >= rect.position.y + h:
+						continue
+					var from_x := maxi(src_x - half, rect.position.x)
+					var to_x := mini(src_x + half, rect.position.x + w - 1)
+					if from_x > to_x:
+						continue
+					var row := (nz - rect.position.y) * w
+					for x in range(from_x, to_x + 1):
+						mask[row + (x - rect.position.x)] = 1
+
+	# Край карты: круг не должен вылезать за границы сетки.
+	if span > 0:
+		var left_to := mini(span - rect.position.x, w)
+		var right_from := maxi((width - span) - rect.position.x, 0)
+		var top_to := mini(span - rect.position.y, h)
+		var bottom_from := maxi((height - span) - rect.position.y, 0)
+		for lz in range(h):
+			var row := lz * w
+			if lz < top_to or lz >= bottom_from:
+				for lx in range(w):
+					mask[row + lx] = 1
+				continue
+			for lx in range(maxi(left_to, 0)):
+				mask[row + lx] = 1
+			for lx in range(right_from, w):
+				mask[row + lx] = 1
 	return mask
 
 
@@ -828,17 +1572,17 @@ func _is_interior_blocked(cell: Vector2i) -> bool:
 	return true
 
 
-## Совместимость с прежним API: маска клиренса в ограниченном окне.
-## На карте 10×10 км полная маска невозможна (400 млн клеток), поэтому
-## возвращается окно MAX_WINDOW вокруг первой размеченной клетки.
+## Совместимость с прежним API: маска клиренса в отладочном окне.
+## На карте 2×2 км полная маска невозможна (4 млн клеток), поэтому
+## возвращается окно DEBUG_WINDOW вокруг первой размеченной клетки.
 func debug_clearance_mask(clearance_m: float) -> PackedByteArray:
 	var anchor := _first_marked_cell()
-	var half := MAX_WINDOW / 2
+	var half := DEBUG_WINDOW / 2
 	var rect := Rect2i(
 		clampi(anchor.x - half, 0, maxi(width - 1, 0)),
 		clampi(anchor.y - half, 0, maxi(height - 1, 0)),
-		mini(MAX_WINDOW, width),
-		mini(MAX_WINDOW, height)
+		mini(DEBUG_WINDOW, width),
+		mini(DEBUG_WINDOW, height)
 	)
 	return _build_window_mask(rect, maxf(snappedf(clearance_m, 0.01), 0.0))
 
@@ -1034,7 +1778,7 @@ func clear_smoke_block(start: Vector2i, block_cells: int) -> void:
 
 
 ## Все клетки с любой разметкой (для debug-оверлея). Обход только чанков —
-## на карте 10×10 км это дёшево, потому что чанков единицы.
+## на карте 2×2 км это дёшево, потому что чанков единицы.
 func iter_marked_cells() -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
 	for coord in _chunks.keys():
@@ -1118,6 +1862,25 @@ func mark_oriented_box(
 	var extent_z := absf(reach.x * s) + absf(reach.y * c)
 	var min_cell := world_to_cell(center - Vector3(extent_x, 0.0, extent_z)) - Vector2i.ONE
 	var max_cell := world_to_cell(center + Vector3(extent_x, 0.0, extent_z)) + Vector2i.ONE
+
+	# Юнит-2: запоминаем габарит препятствия для графа видимости (обход стен).
+	if p_block_move:
+		var blocked_min := Vector2i(maxi(width, 1), maxi(height, 1))
+		var blocked_max := Vector2i(-1, -1)
+		for cz in range(min_cell.y, max_cell.y + 1):
+			for cx in range(min_cell.x, max_cell.x + 1):
+				var cell := Vector2i(cx, cz)
+				if not is_inside(cell):
+					continue
+				if not _obb_overlaps_cell(center, half_xz, c, s, cell):
+					continue
+				blocked_min.x = mini(blocked_min.x, cx)
+				blocked_min.y = mini(blocked_min.y, cz)
+				blocked_max.x = maxi(blocked_max.x, cx)
+				blocked_max.y = maxi(blocked_max.y, cz)
+		if blocked_max.x >= blocked_min.x and blocked_max.y >= blocked_min.y:
+			_obstacle_boxes.append(Rect2i(blocked_min,
+				blocked_max - blocked_min + Vector2i.ONE))
 
 	for cz in range(min_cell.y, max_cell.y + 1):
 		for cx in range(min_cell.x, max_cell.x + 1):

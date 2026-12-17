@@ -1,0 +1,1094 @@
+class_name InfantrySquad
+extends Node3D
+## Юнит-1 — боевое стрелковое отделение в боевой сцене (10 бойцов).
+##
+## РАЗДЕЛЕНИЕ МЕХАНИК (Стадия 1): этот файл хранит СОСТОЯНИЕ отряда, считает
+## ДВИЖЕНИЕ ПО ПУТИ и отдаёт состояние механикам тонкими обёртками. Сам бой он
+## не считает:
+##   • scripts/units/infantry_fire.gd      — вся машина огня (R1);
+##   • scripts/units/infantry_pickup.gd    — урон, гибель, передача ролей,
+##                                           подбор спецоружия;
+##   • scripts/units/infantry_formation.gd — построение, расталкивание, забег
+##                                           за оружием;
+##   • scripts/units/infantry_visual.gd    — MultiMesh бойцов и маркер приказа.
+## Механики — RefCounted без узлов и без дерева сцены: headless-тест зовёт их
+## напрямую через обёртки отряда (tick_fire/apply_damage/...).
+##
+## МОДЕЛЬ КОЛЛИЗИИ (перенесена адаптацией из legacy Squad): единственный
+## физический объект — КРУГ отделения (footprint). Бойцы внутри круга собственной
+## коллизии НЕ имеют: они лишь визуально держат строй и ВСЕГДА находятся внутри
+## границы круга. Поэтому:
+## - путь строится для ЦЕНТРА круга с клиренсом радиуса круга
+##   (GridData.find_path_with_clearance) — круг сам огибает препятствия;
+## - слоты бойцов прижимаются внутрь круга.
+##
+## Данные — только из data/*.json: ОДИН ОТРЯД = ОДИН ФАЙЛ — карточка отряда
+## data/nsr/infantry/rifle_squad/squad_nsr_rifle.json со встроенным ростером
+## "soldiers" (у бойца только роль, оружие, имя и ранг). Всё, что одинаково для
+## бойцов (HP, броня, точность, мораль, пул БК), — поля карточки отряда.
+## HP у КАЖДОГО бойца: squad_def.soldier_hp.
+## loss_order — очередь гибели/передачи ролей.
+##
+## Визуал: MultiMeshInstance3D из боксов (один меш на отделение) + пинг точки
+## приказа. 2D-рамку-уголки и тактический знак рисует ReinforcementMarkers —
+## здесь они не дублируются.
+
+## Изменение HP/состава/оружия — контроллер обновляет данные панели HUD.
+signal state_changed
+## R1: выстрел стрелка. Визуал (ShotFx) подключает CombatDirector; симуляция от
+## визуала НЕ зависит — сигнал можно вообще не слушать (headless-тест).
+signal round_fired(from: Vector3, to: Vector3, hit: bool)
+## R1: изменился общий пул БК отряда (HUD обновляет счётчик).
+signal ammo_changed
+
+# --- Константы визуала/геометрии (доступ механикам: InfantryVisual/InfantryFormation) ---
+const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)
+const SOLDIER_ROUGHNESS := 0.95
+const DEFAULT_ACCENT := Color(0.36, 0.42, 0.28, 1.0)
+const DEFAULT_FOOTPRINT_RADIUS := 3.7
+## Зазор между бойцами и границей круга, м.
+const CIRCLE_MARGIN := 0.2
+## «Личное пространство» бойца, м. Ближе этого бойцы не стоят друг к другу.
+const SOLDIER_SEPARATION := 1.05
+## Сила расталкивания при перекрытии (доля перекрытия, гасимая за кадр).
+const SOLDIER_PUSH_STRENGTH := 0.5
+## Сколько случайных кандидатов пробовать на бойца (больше — равномернее, дороже).
+const SCATTER_CANDIDATES := 24
+## Обычное оружие отделения (винтовка). Всё остальное — спецоружие с подбором.
+const ORDINARY_WEAPON := "sg71"
+## Сколько секунд боец стоит у тела, прежде чем вернуться в строй.
+const PICKUP_PAUSE := 1.0
+## Множитель скорости забега за оружием (бежит, а не идёт).
+const RUN_SPEED_FACTOR := 1.8
+## Допуск прибытия центра круга к путевой точке, м.
+const ARRIVAL_EPSILON := 0.3
+## Бойцы догоняют центр круга быстрее (построение не отстаёт).
+## Юнит-2: построение разворачивается мгновенно, поэтому слоты после разворота
+## могут оказаться далеко — догоняющая скорость удвоена, чтобы никто не отставал.
+const CATCH_UP_FACTOR := 2.0
+## Юнит-2: запас до стены для реального бойца, м (габарит бойца у стены).
+## Отряд останавливается так, чтобы ближний боец был не дальше этого запаса.
+## 0,2 м: клетка 1 м, а боец должен встать почти вплотную к грани стены
+## (требование — ближний боец не дальше 0,3 м от стены).
+const SOLDIER_WALL_MARGIN := 0.2
+## Шаг «дотягивания» центра к стене на финише приказа, м.
+const APPROACH_STEP := 0.05
+const SOLDIER_TURN_RATE := 10.0
+## Углы локального руления (град, 0 = прямо к путевой точке) — обход углов.
+const STEER_ANGLES: Array[float] = [0.0, 12.0, -12.0, 25.0, -25.0, 40.0, -40.0, 60.0, -60.0, 80.0, -80.0, 100.0, -100.0]
+
+## Позывные для тактического знака (над верхней гранью ромба).
+## Случайно выбирается один при появлении отряда и закрепляется за ним.
+const CALLSIGNS := ["test_dummy"]
+
+## Стадия 4C: радиус расширяющегося поиска вокруг середины «отряд → цель»
+## при поиске точки, откуда цель видна (в клетках).
+const VISIBLE_POINT_SEARCH_RINGS := 20
+## Стадия 4C: предел числа пробных клеток вдоль прямой «отряд → цель».
+const VISIBLE_POINT_MAX_PROBES := 400
+
+# --- Состояние отряда ---
+var squad_id := ""
+var squad_type := ""
+## Позывной отряда (для тактического знака и ростера), выбирается из CALLSIGNS.
+var callsign := ""
+var squad_def: Dictionary = {}
+var team := "player"
+## Сетка карты: пути с клиренсом круга, blockMove. Ставится контроллером.
+var grid: GridData
+## Очередь приказов (Shift+ПКМ): [{"kind": "move", "point": Vector3}] или
+## [{"kind": "attack", "target": InfantrySquad}] (Стадия 4D).
+var order_queue: Array[Dictionary] = []
+## Порядок гибели/передачи ролей (из squad_def.loss_order).
+var loss_order: PackedStringArray = PackedStringArray()
+
+## Бойцы отделения. Поля: id, name, role, weapons, weapon (ПРОИЗВОДНОЕ —
+## weapons[0], в данных его нет), hp, max_hp, alive, enabled, reloading.
+var _soldiers: Array[Dictionary] = []
+## Индексы бойцов в порядке гибели (строится в setup по роли).
+var _loss_order_indices: Array[int] = []
+
+var _accent: Color = DEFAULT_ACCENT
+var _view_radius := 700.0
+var _move_speed := 4.5
+var _spacing := 1.5
+var _footprint_radius := DEFAULT_FOOTPRINT_RADIUS
+
+var _anchor: Vector3 = Vector3.ZERO
+var _formation_yaw: float = 0.0
+var _positions: PackedVector3Array = PackedVector3Array()
+var _facings: PackedFloat32Array = PackedFloat32Array()
+
+var _target: Vector3 = Vector3.ZERO
+## Юнит-2: точка, куда игрок кликнул (может упираться в стену); _target —
+## подтянутый к клиренсу круг цель. На финише центр дотягивается до _request_point.
+var _request_point: Vector3 = Vector3.ZERO
+var _path: Array[Vector3] = []
+var _path_index: int = 0
+var _has_order: bool = false
+var _repath_cooldown: float = 0.0
+var _executing_queue: bool = false
+var _selected: bool = false
+var _initialized: bool = false
+
+## Детерминированный RNG отряда (какой боец получает урон, броски огня).
+var _rng := RandomNumberGenerator.new()
+
+## Ссылка загрузки карточки оружия (data/*.json; фракции — по своим копиям).
+var weapons_path: String = DataLoader.WEAPONS_PATH
+
+# --- МЕХАНИКИ (RefCounted, без узлов; ссылку на отряд передают вызовом) ---
+var fire: InfantryFire = InfantryFire.new()
+var pickup: InfantryPickup = InfantryPickup.new()
+var formation: InfantryFormation = InfantryFormation.new()
+var visuals: InfantryVisual = InfantryVisual.new()
+
+
+# ==========================================================================
+# РАДИУС КРУГА (тот же, что у прежней заглушки-отряда)
+# ==========================================================================
+
+## Радиус круга-площади: по числу бойцов и номинальному интервалу (spacing из
+## formation), с запасом 1.15 + габарит бойца + margin. Тот же радиус используют
+## превью-круг под курсором, 2D-рамка и hit-test контроллера.
+static func compute_footprint_radius(definition: Dictionary, count: int) -> float:
+	if count <= 0:
+		return 1.5
+	var spacing := 1.5
+	if definition.get("formation") is Dictionary:
+		spacing = float((definition["formation"] as Dictionary).get("spacing", spacing))
+	var soldier_radius := Vector2(SOLDIER_SIZE.x, SOLDIER_SIZE.z).length() * 0.5
+	var nominal := sqrt(float(count) / PI) * spacing * 1.15
+	return maxf(nominal + soldier_radius + CIRCLE_MARGIN, 0.75)
+
+
+# ==========================================================================
+# ИНИЦИАЛИЗАЦИЯ
+# ==========================================================================
+
+## Инициализация отряда в мировой точке center (y=0).
+## definition — КАРТОЧКА ОТРЯДА (один отряд = один файл): состав бойцов лежит
+## прямо в ней под ключом "soldiers" (порядок массива = порядок индексов бойцов).
+## facing_deg < 0 — взять spawn_facing_deg из данных.
+func setup(
+		definition: Dictionary,
+		center: Vector3,
+		facing_deg: float = -1.0
+	) -> void:
+	squad_def = definition
+	squad_id = str(definition.get("id", "squad"))
+	squad_type = str(definition.get("type", ""))
+	callsign = _roll_callsign()
+	team = str(definition.get("team", team))
+	_anchor = Vector3(center.x, 0.0, center.z)
+
+	var facing := facing_deg
+	if facing < 0.0:
+		facing = float(definition.get("spawn_facing_deg", 0.0))
+	_formation_yaw = deg_to_rad(facing)
+
+	_accent = _color_from_array(definition.get("accent_color", []), DEFAULT_ACCENT)
+	if definition.get("formation") is Dictionary:
+		var formation_def: Dictionary = definition["formation"]
+		_spacing = float(formation_def.get("spacing", _spacing))
+	_move_speed = float(definition.get("move_speed", _move_speed))
+	_view_radius = float(definition.get("view_radius", _view_radius))
+
+	# --- Состав: ростер ВНУТРИ карточки отряда; HP — squad_def.soldier_hp ---
+	var soldier_hp := maxf(float(definition.get("soldier_hp", 100.0)), 1.0)
+	_soldiers.clear()
+	var roster: Variant = definition.get("soldiers", [])
+	if typeof(roster) == TYPE_ARRAY:
+		for entry in roster:
+			var soldier_def: Dictionary = {}
+			if typeof(entry) == TYPE_DICTIONARY:
+				soldier_def = entry
+			else:
+				push_warning("InfantrySquad '%s': боец ростера не словарь" % squad_id)
+			if soldier_def.is_empty():
+				push_warning("InfantrySquad '%s': пустая запись бойца в ростере" % squad_id)
+				soldier_def = {"id": "", "name": "", "role": "",
+					"weapons": [ORDINARY_WEAPON]}
+			_soldiers.append(_make_soldier(soldier_def, soldier_hp))
+
+	_build_loss_order(definition)
+	_rng.seed = _make_seed(squad_id)
+
+	_footprint_radius = compute_footprint_radius(definition, _soldiers.size())
+	# Паттерн строится ДО расстановки: он зависит от радиуса круга.
+	formation.setup(self)
+	_positions.resize(_soldiers.size())
+	_facings.resize(_soldiers.size())
+	for index in range(_soldiers.size()):
+		_positions[index] = formation.slot_at(self, index, _anchor)
+		_facings[index] = _formation_yaw
+
+	visuals.build_visuals(self)
+	visuals.refresh_colors(self)
+	fire.setup(self)
+	_initialized = true
+	visuals.push_transforms(self)
+	_update_world_visuals()
+	print("[ЮНИТ-1] отряд '%s' (%d бойцов, радиус круга %.2f м) в (%.1f, %.1f)" % [
+		squad_id, _soldiers.size(), _footprint_radius, _anchor.x, _anchor.z])
+
+
+## Боец из карточки отряда: только роль, оружие, имя и ранг. HP — squad_def.soldier_hp,
+## weapon — ПРОИЗВОДНОЕ поле (weapons[0], вычисляется кодом, в данных его нет).
+func _make_soldier(definition: Dictionary, max_hp: float) -> Dictionary:
+	var weapons: Array = []
+	var raw: Variant = definition.get("weapons", [])
+	if typeof(raw) == TYPE_ARRAY:
+		for entry in raw:
+			weapons.append(str(entry))
+	if weapons.is_empty():
+		weapons.append(ORDINARY_WEAPON)
+	return {
+		"id": str(definition.get("id", "")),
+		"name": str(definition.get("name", "")),
+		"role": str(definition.get("role", "")),
+		"weapons": weapons,
+		"weapon": str(weapons[0]),
+		"hp": max_hp,
+		"max_hp": max_hp,
+		"alive": true,
+		"enabled": true,
+		"reloading": false,
+	}
+
+
+## Порядок гибели/передачи ролей: роли -> индексы бойцов построения.
+func _build_loss_order(definition: Dictionary) -> void:
+	_loss_order_indices.clear()
+	loss_order = PackedStringArray()
+	var raw: Variant = definition.get("loss_order", [])
+	if typeof(raw) == TYPE_ARRAY and not (raw as Array).is_empty():
+		for entry in raw:
+			loss_order.append(str(entry))
+	for role in loss_order:
+		var found := -1
+		for index in range(_soldiers.size()):
+			if str(_soldiers[index].get("role", "")) == role:
+				found = index
+				break
+		if found >= 0 and not _loss_order_indices.has(found):
+			_loss_order_indices.append(found)
+	# Добиваем бойцами, которых нет в списке (страховка от расхождения данных).
+	for index in range(_soldiers.size()):
+		if not _loss_order_indices.has(index):
+			_loss_order_indices.append(index)
+
+
+## Детерминированный seed (MECHANICS §1: одинаковый seed → одинаковый бой).
+func _make_seed(id: String) -> int:
+	var value := 1337
+	for character in id:
+		value = (value * 31 + character.unicode_at(0)) & 0x7FFFFFFF
+	return value
+
+
+## Случайный позывной из CALLSIGNS; закрепляется за отрядом до его удаления.
+static func _roll_callsign() -> String:
+	if CALLSIGNS.is_empty():
+		return ""
+	return String(CALLSIGNS[randi() % CALLSIGNS.size()])
+
+
+# ==========================================================================
+# ТИК: ПОРЯДОК ВЫЗОВОВ МЕХАНИК СОХРАНЁН (см. Стадию 1)
+# ==========================================================================
+
+func _process(delta: float) -> void:
+	tick_movement(delta)
+
+
+## Тик ДВИЖЕНИЯ, ПОСТРОЕНИЯ И ВИЗУАЛА. В игре его зовёт _process; headless-тест
+## (узел вне дерева сцены) — через tick_movement_if_needed ниже.
+func tick_movement(delta: float) -> void:
+	if not _initialized:
+		return
+	visuals.tick_marker(delta)
+	if _has_order:
+		_step_anchor(delta)
+	formation.step_soldiers(self, delta)
+	formation.tick_pickup_run(self, delta)
+	formation.separate_soldiers(self)
+	visuals.push_transforms(self)
+	_update_world_visuals()
+
+
+## Тик движения, если отряд ВНЕ дерева сцены (headless-тест): у такого узла
+## _process не вызывается, поэтому движение продвигает сама машина огня —
+## ровно в том же порядке, что и кадр игры (сначала движение, потом огонь).
+func tick_movement_if_needed(delta: float) -> bool:
+	if is_inside_tree():
+		return false
+	tick_movement(delta)
+	return true
+
+
+# ==========================================================================
+# ПРИКАЗЫ
+# ==========================================================================
+
+## Приказ движения (ПКМ по земле). true — принят, false — отклонён (круг не
+## пролезет: клетка цели blockMove или путь пуст). Забег за оружием отменяется.
+## Стадия 4E: любой новый приказ движения снимает приказ атаки.
+func order_move_to(point: Vector3) -> bool:
+	if not _initialized:
+		return false
+	fire.clear_attack_order()
+	return _set_move_path(point, false, true)
+
+
+## Стадия 4B: приказ атаки по назначенной цели. Отряд СТОИТ на месте (текущий
+## приказ движения отменяется) и стреляет только по назначенной цели.
+## attack_move=true (двойной ПКМ) — «идти к точке, откуда цель видна».
+func order_attack(target, attack_move: bool = false) -> bool:
+	if not _initialized:
+		return false
+	if target == null or not is_instance_valid(target):
+		return false
+	if not target.has_alive_soldiers():
+		return false
+	# Новый приказ атаки отменяет текущее движение (но НЕ очередь приказов).
+	_cancel_movement("приказ атаки")
+	fire.set_attack_order(self, target, attack_move)
+	print("[R1] '%s': приказ атаки по '%s'%s" % [
+		squad_id, target.squad_id, " (attack-move)" if attack_move else ""])
+	return true
+
+
+## Стадия 4C: шаг attack-move — путь к ближайшей точке, откуда цель видна.
+## Вызывает механика огня, пока линия до цели закрыта. Обычный шаг, путь по
+## сетке с клиренсом круга (тот же порядок, что у приказа движения).
+func order_attack_move(target) -> bool:
+	if not _initialized:
+		return false
+	if target == null or not is_instance_valid(target):
+		return false
+	var point: Variant = _find_visible_point(target)
+	if point == null:
+		return false
+	# allow_close=true: цель может стоять у стены — подходим настолько близко,
+	# насколько позволяют реальные позиции бойцов (как финиш приказа движения).
+	return _set_move_path(point, true, false)
+
+
+## Общий код постановки пути (order_move_to и шаг attack-move).
+## show_ping — показывать пинг точки приказа (у attack-move не показываем:
+## точка вычислена, игрок её не кликал).
+func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
+	formation.cancel_pickup_run(self, "приказ движения")
+	var target := Vector3(point.x, 0.0, point.z)
+
+	if grid != null and grid.is_block_move(grid.world_to_cell(target)):
+		print("Приказ отклонён: клетка %s непроходима (blockMove)" % str(grid.world_to_cell(target)))
+		return false
+
+	var path := _build_path(target)
+	if path.is_empty():
+		print("Приказ отклонён: круг отделения не пролезет к (%.1f, %.1f)" % [target.x, target.z])
+		return false
+
+	# Круг подтягивается к ближайшей точке, где он влезает (цель могла быть
+	# вплотную к стене). allow_close — точка уже выбрана как клиренс-свободная
+	# (attack-move): не откатываем её назад.
+	var goal: Vector3 = path[path.size() - 1]
+	if grid != null and not allow_close:
+		var adjusted := grid.nearest_clearance_free_cell(
+			grid.world_to_cell(target), _footprint_radius)
+		if adjusted != GridData.NO_CELL:
+			goal = grid.cell_center(adjusted)
+
+	_target = goal
+	# Юнит-2: куда именно кликнул игрок — на финише центр дотягивается до стены
+	# настолько, насколько позволяют реальные позиции бойцов.
+	_request_point = target
+	_path = path
+	_path_index = 0
+	_has_order = true
+	if show_ping:
+		visuals.show_marker(_target)
+	return true
+
+
+## Стадия 4C: ближайшая к отряду точка, из которой цель видна. Сначала идём по
+## прямой «отряд → цель» от ближнего конца, затем — расширяющийся поиск вокруг
+## середины. null — такой точки рядом нет (приказ attack-move не выдаётся).
+func _find_visible_point(target) -> Variant:
+	if grid == null:
+		return _anchor
+	var from_cell := grid.world_to_cell(_anchor)
+	var to_cell := grid.world_to_cell(target.get_center())
+	var delta := to_cell - from_cell
+	var steps := maxi(absi(delta.x), absi(delta.y))
+	if steps <= 0:
+		return _anchor
+	var probes := 0
+	for step in range(1, mini(steps, VISIBLE_POINT_MAX_PROBES) + 1):
+		var cell := from_cell + Vector2i(
+			roundi(float(delta.x) * float(step) / float(steps)),
+			roundi(float(delta.y) * float(step) / float(steps)))
+		if not grid.is_inside(cell):
+			continue
+		if not grid.is_clearance_free(cell, _footprint_radius):
+			continue
+		probes += 1
+		var point := grid.cell_center(cell)
+		if fire.is_visible_from(self, target, point):
+			return point
+	var mid := from_cell + Vector2i(delta.x / 2, delta.y / 2)
+	for ring in range(1, VISIBLE_POINT_SEARCH_RINGS + 1):
+		var best := GridData.NO_CELL
+		var best_distance := INF
+		for cz in range(mid.y - ring, mid.y + ring + 1):
+			for cx in range(mid.x - ring, mid.x + ring + 1):
+				if absi(cx - mid.x) != ring and absi(cz - mid.y) != ring:
+					continue
+				var cell := Vector2i(cx, cz)
+				if not grid.is_inside(cell):
+					continue
+				if not grid.is_clearance_free(cell, _footprint_radius):
+					continue
+				var point := grid.cell_center(cell)
+				if not fire.is_visible_from(self, target, point):
+					continue
+				var distance := _flat_distance(_anchor, point)
+				if distance < best_distance:
+					best_distance = distance
+					best = cell
+		if best != GridData.NO_CELL:
+			return grid.cell_center(best)
+	return null
+
+
+## Поставить приказ в очередь (Shift+ПКМ). Пинг точки играет СРАЗУ — игрок
+## должен видеть, куда поставил приказ. Если отряд стоит — очередь стартует
+## сразу (иначе первый Shift+ПКМ на месте ничего бы не делал).
+## Стадия 4D: элемент {"kind": "attack", "target": <отряд>} выполняется после
+## текущего приказа; недействительная цель при выполнении пропускается.
+func queue_order(order: Dictionary) -> void:
+	order_queue.append(order)
+	var kind := str(order.get("kind", "move"))
+	if kind == "move":
+		var point: Vector3 = order.get("point", Vector3.ZERO)
+		visuals.show_marker(point)
+	print("Очередь '%s': +%s (всего %d)" % [squad_id, kind, order_queue.size()])
+	if is_stopped() and not _executing_queue:
+		_executing_queue = true
+		_execute_next_queued_order()
+		_executing_queue = false
+
+
+## Выполнить следующий приказ из очереди. true — что-то начало выполняться.
+func _execute_next_queued_order() -> bool:
+	while not order_queue.is_empty():
+		var order: Dictionary = order_queue.pop_front()
+		var kind := str(order.get("kind", "move"))
+		if kind == "attack":
+			var target: Variant = order.get("target")
+			if target == null or not is_instance_valid(target) \
+					or not target.has_alive_soldiers():
+				continue
+			if order_attack(target, bool(order.get("attack_move", false))):
+				return true
+			continue
+		if kind != "move":
+			continue
+		var point: Vector3 = order.get("point", Vector3.ZERO)
+		if order_move_to(point):
+			return true
+	return false
+
+
+## СТОП (F / кнопка HUD): сброс пути, очереди, забега за оружием и приказа атаки.
+func stop_all_orders() -> void:
+	_has_order = false
+	_path.clear()
+	_path_index = 0
+	_repath_cooldown = 0.0
+	visuals.hide_marker()
+	order_queue.clear()
+	formation.cancel_pickup_run(self, "СТОП")
+	fire.clear_attack_order()
+	print("[СТОП] '%s': приказы движения сброшены" % squad_id)
+
+
+## Снять текущее движение, не трогая очередь (приказ атаки).
+func _cancel_movement(reason: String) -> void:
+	_has_order = false
+	_path.clear()
+	_path_index = 0
+	_repath_cooldown = 0.0
+	visuals.hide_marker()
+	formation.cancel_pickup_run(self, reason)
+
+
+## После снятия приказа атаки: если отряд стоит, а в очереди есть приказы —
+## берём следующий (то же поведение, что у _finish_order). Зовёт механика огня.
+func resume_queued_orders() -> void:
+	if order_queue.is_empty() or _executing_queue:
+		return
+	if not is_stopped():
+		return
+	_executing_queue = true
+	_execute_next_queued_order()
+	_executing_queue = false
+
+
+## Идёт ли отряд (есть приказ движения).
+func is_moving() -> bool:
+	return _has_order
+
+
+## Есть ли незавершённый забег за оружием (мир перерисовывается каждый кадр).
+func has_pickup_runs() -> bool:
+	return formation.has_runs()
+
+
+## Стоит ли отряд (нет приказа движения и пути).
+func is_stopped() -> bool:
+	return not _has_order and _path.is_empty()
+
+
+## ОСТАВШИЕСЯ точки маршрута (от текущей до финиша) — для отрисовки движения.
+func get_remaining_path_points() -> Array[Vector3]:
+	var result: Array[Vector3] = []
+	for index in range(_path_index, _path.size()):
+		result.append(_path[index])
+	return result
+
+
+## Очистить очередь приказов.
+func clear_order_queue() -> void:
+	order_queue.clear()
+
+
+# ==========================================================================
+# ПУТЬ И ДВИЖЕНИЕ (адаптация Squad: круг обходит препятствия)
+# ==========================================================================
+
+## Путь ЦЕНТРА круга + сглаживание. Клиренс = радиус круга.
+func _build_path(target: Vector3) -> Array[Vector3]:
+	var waypoints: Array[Vector3] = []
+	if grid == null:
+		waypoints.append(target)
+		return waypoints
+
+	var from_cell := grid.world_to_cell(_anchor)
+	var to_cell := grid.world_to_cell(target)
+	var cells := grid.find_path_with_clearance(from_cell, to_cell, _footprint_radius)
+	if cells.is_empty():
+		return waypoints
+
+	var points: Array[Vector3] = []
+	for cell in cells:
+		points.append(grid.cell_center(cell))
+
+	# Сглаживание: пропускаем точки, если центр круга проходит по прямой с тем
+	# же клиренсом.
+	var current := _anchor
+	var index := 0
+	while index < points.size():
+		var chosen := index
+		for probe in range(points.size() - 1, index - 1, -1):
+			if probe == index:
+				chosen = index
+				break
+			if grid.clearance_line_clear(current, points[probe], _footprint_radius):
+				chosen = probe
+				break
+		waypoints.append(points[chosen])
+		current = points[chosen]
+		index = chosen + 1
+	return waypoints
+
+
+func _step_anchor(delta: float) -> void:
+	if _path.is_empty() or _path_index >= _path.size():
+		_finish_order()
+		return
+
+	var waypoint := _path[_path_index]
+	var to_waypoint := waypoint - _anchor
+	to_waypoint.y = 0.0
+	var distance := to_waypoint.length()
+	# Юнит-2: последний участок пути — центру разрешено подойти к препятствию
+	# вплотную (на всю длину шага), если реальные бойцы стену не задевают.
+	var is_final_leg := _path_index >= _path.size() - 1
+
+	if distance <= ARRIVAL_EPSILON:
+		_path_index += 1
+		if _path_index >= _path.size():
+			_anchor = _target
+			_approach_wall()
+			_finish_order()
+		return
+
+	var direction := to_waypoint / distance
+	# Юнит-2: построение разворачивается МГНОВЕННО — yaw ставится сразу по
+	# направлению текущего отрезка, без lerp: все бойцы идут в новом
+	# направлении с одной скоростью, отстающих на развороте нет.
+	_formation_yaw = InfantryFormation.yaw_from_direction(direction)
+
+	var allow_close := is_final_leg and distance <= _footprint_radius + _move_speed * delta
+	var next_anchor := _steer_step(direction, minf(_move_speed * delta, distance), allow_close)
+	if next_anchor.is_equal_approx(_anchor):
+		# На последнем участке круг не может шагнуть по клиренсу — дотягиваем
+		# центр до стены по реальным позициям бойцов.
+		if is_final_leg:
+			var before := _flat_distance(_anchor, _request_point)
+			_approach_wall()
+			if _flat_distance(_anchor, _request_point) < before - 0.001:
+				return
+		# Круг никуда не может шагнуть без задевания: перестраиваем путь.
+		_repath_cooldown -= delta
+		if _repath_cooldown <= 0.0:
+			_repath_cooldown = 0.3
+			var rebuilt := _build_path(_target)
+			if not rebuilt.is_empty():
+				_path = rebuilt
+				_path_index = 0
+		return
+
+	_anchor = next_anchor
+
+
+## Шаг центра круга с локальным рулением: пробуем направление к путевой точке,
+## затем отклонения в стороны, чтобы круг плавно огибал угол стены.
+## Инвариант: принятая позиция клиренс-свободна; исключение — последний участок
+## (allow_close), где проверяются РЕАЛЬНЫЕ позиции бойцов (Юнит-2).
+func _steer_step(direction: Vector3, length: float, allow_close: bool = false) -> Vector3:
+	if grid == null or length <= 0.0:
+		return _anchor + direction * length
+	for angle_deg in STEER_ANGLES:
+		var dir := direction
+		if not is_zero_approx(angle_deg):
+			dir = direction.rotated(Vector3.UP, deg_to_rad(angle_deg))
+		var candidate := _anchor + dir * length
+		if grid.is_clearance_free(grid.world_to_cell(candidate), _footprint_radius):
+			return candidate
+		if allow_close and formation.formation_clear_of_walls(self, candidate):
+			return candidate
+	return _anchor
+
+
+## Юнит-2: дотянуть центр отряда к точке приказа, пока реальные бойцы не
+## упрутся в геометрию стен. Круг при этом может «свисать» над стеной — это и
+## есть требуемое поведение: видимого зазора между бойцами и стеной нет.
+## Двигается только центр; слоты (и бойцы) едут вместе с ним, инвариант
+## «боец внутри круга» не нарушается.
+func _approach_wall() -> void:
+	if grid == null:
+		return
+	var goal := Vector3(_request_point.x, 0.0, _request_point.z)
+	var to_goal := goal - _anchor
+	to_goal.y = 0.0
+	var distance := to_goal.length()
+	if distance <= APPROACH_STEP:
+		return
+	var direction := to_goal / distance
+	var travelled := 0.0
+	while travelled < distance:
+		var step_len := minf(APPROACH_STEP, distance - travelled)
+		var candidate := _anchor + direction * (travelled + step_len)
+		if not formation.formation_clear_of_walls(self, candidate):
+			break
+		travelled += step_len
+	if travelled <= 0.0:
+		return
+	_anchor = _anchor + direction * travelled
+
+
+func _finish_order() -> void:
+	_has_order = false
+	_path.clear()
+	_path_index = 0
+	visuals.hide_marker()
+	# Дошли до конца — берём следующий приказ из очереди (Shift).
+	if not order_queue.is_empty() and not _executing_queue:
+		_executing_queue = true
+		_execute_next_queued_order()
+		_executing_queue = false
+
+
+func _flat_distance(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+# ==========================================================================
+# ДОСТУП МЕХАНИКАМ (короткие методы; в приватные поля механики не лезут)
+# ==========================================================================
+
+## RNG отряда: ОДИН на отряд, порядок вызовов — часть детерминизма боя.
+func rng() -> RandomNumberGenerator:
+	return _rng
+
+
+func squad_initialized() -> bool:
+	return _initialized
+
+
+## Центр круга отряда (он же позиция узла-якоря).
+func squad_anchor() -> Vector3:
+	return _anchor
+
+
+func formation_yaw() -> float:
+	return _formation_yaw
+
+
+## Позиции бойцов (ЖИВОЙ массив: механика правит его на месте).
+func squad_positions() -> PackedVector3Array:
+	return _positions
+
+
+func set_squad_positions(value: PackedVector3Array) -> void:
+	_positions = value
+
+
+## Повороты бойцов (ЖИВОЙ массив).
+func squad_facings() -> PackedFloat32Array:
+	return _facings
+
+
+func set_squad_facings(value: PackedFloat32Array) -> void:
+	_facings = value
+
+
+## Словари бойцов (ЖИВОЙ массив: HP, оружие, роли правятся на месте).
+func soldiers_data() -> Array[Dictionary]:
+	return _soldiers
+
+
+func loss_order_indices() -> Array[int]:
+	return _loss_order_indices
+
+
+func alive_soldier_indices() -> Array[int]:
+	return _alive_indices()
+
+
+func grid_data() -> GridData:
+	return grid
+
+
+func get_move_speed() -> float:
+	return _move_speed
+
+
+func get_view_radius() -> float:
+	return _view_radius
+
+
+func get_accent_color() -> Color:
+	return _accent
+
+
+## Seed паттерна построения (детерминированный, от squad_id и имени узла).
+func formation_seed() -> int:
+	return _make_seed(squad_id + "|" + name)
+
+
+func flat_distance(a: Vector3, b: Vector3) -> float:
+	return _flat_distance(a, b)
+
+
+# ==========================================================================
+# ОБЁРТКИ МЕХАНИК (HUD / директор / контроллер / тест)
+# ==========================================================================
+
+## R1: ЕДИНАЯ ТОЧКА ВХОДА машины огня (InfantryFire). В игре зовёт
+## CombatDirector._process(delta), в headless-тесте — сам тест.
+func tick_fire(delta: float, enemies: Array) -> void:
+	fire.tick_fire(self, delta, enemies)
+
+
+## Урон отделению (InfantryPickup): жертва, HP, гибель, роли, подбор оружия.
+func apply_damage(amount: float) -> Dictionary:
+	return pickup.apply_damage(self, amount)
+
+
+## Отряд получил попадание (флаг для режима «ответный огонь»).
+func note_took_hit() -> void:
+	fire.note_took_hit()
+
+
+## Учесть гибель бойца в сводке боя (роли в порядке ФАКТИЧЕСКОЙ гибели).
+func note_death(role: String) -> void:
+	fire.note_death(role)
+
+
+## Начать забег бойца за оружием погибшего.
+func start_pickup_run(index: int, point: Vector3) -> void:
+	formation.start_run(self, index, point)
+
+
+## Немедленно обновить картинку бойцов (консольный apply_damage не ждёт кадра).
+func refresh_visual_transforms() -> void:
+	visuals.push_transforms(self)
+
+
+## Текущий режим огня отряда.
+func get_fire_policy() -> FirePolicy.Mode:
+	return fire.get_fire_policy()
+
+
+## R1: индекс режима в порядке BattleHUD.FIRE_MODES = ["НЕ СТРЕЛЯТЬ",
+## "ОТВЕТНЫЙ ОГОНЬ", "ОГОНЬ БЕЗ ПРИКАЗА"] → HOLD/RETURN/FIRE_AT_WILL.
+## Enum FirePolicy идёт в другом порядке (FIRE_AT_WILL=0), поэтому перевод явный.
+func fire_mode_hud_index() -> int:
+	return fire.fire_mode_hud_index()
+
+
+## Обратный перевод: индекс HUD (0/1/2) → FirePolicy.Mode.
+static func fire_mode_from_hud_index(index: int) -> FirePolicy.Mode:
+	match index:
+		0:
+			return FirePolicy.Mode.HOLD_FIRE
+		1:
+			return FirePolicy.Mode.RETURN_FIRE
+		_:
+			return FirePolicy.Mode.FIRE_AT_WILL
+
+
+## Переключить режим огня отряда. HOLD полностью блокирует стрельбу.
+func set_fire_policy(mode: FirePolicy.Mode) -> void:
+	if fire.get_fire_policy() == mode:
+		return
+	fire.set_fire_policy(mode)
+	print("[ОГОНЬ R1] '%s': режим → %s" % [squad_id, FirePolicy.label(mode)])
+
+
+## Вкл/выкл бойца (HUD кликает по плиткам ростера).
+func set_soldier_enabled(index: int, value: bool) -> void:
+	if index < 0 or index >= _soldiers.size():
+		return
+	var soldier: Dictionary = _soldiers[index]
+	if not bool(soldier.get("alive", false)):
+		return
+	if bool(soldier.get("enabled", true)) == value:
+		return
+	soldier["enabled"] = value
+	state_changed.emit()
+
+
+## Реальный остаток общего пула БК отряда (HUD показывает его).
+func get_ammo_pool() -> int:
+	return fire.get_ammo_pool()
+
+
+## Сводка огня — для теста и лога боя.
+func get_fire_summary() -> Dictionary:
+	return fire.get_fire_summary()
+
+
+## Роли в порядке ФАКТИЧЕСКОЙ гибели бойцов.
+func get_death_log() -> Array:
+	return fire.get_death_log()
+
+
+## Суммарный ТЕКУЩИЙ HP отряда, БЕЗ округления. Нужен самопроверке R1:
+## критерий «суммарная убыль HP == попадания × урон» требует точного значения,
+## а get_soldier_states() отдаёт HP целым для HUD.
+func get_total_hp() -> float:
+	var total := 0.0
+	for soldier in _soldiers:
+		total += float(soldier.get("hp", 0.0))
+	return total
+
+
+## Есть ли в отряде хоть один живой боец (для выбора цели врагом).
+func has_alive_soldiers() -> bool:
+	return not _alive_indices().is_empty()
+
+
+## Живые индексы бойцов.
+func _alive_indices() -> Array[int]:
+	var result: Array[int] = []
+	for index in range(_soldiers.size()):
+		if _is_alive(index):
+			result.append(index)
+	return result
+
+
+## Живой ли боец.
+func _is_alive(index: int) -> bool:
+	if index < 0 or index >= _soldiers.size():
+		return false
+	return bool(_soldiers[index].get("alive", false))
+
+
+## Позиция бойца по индексу (для линий видимости и визуала выстрела).
+func soldier_position(index: int) -> Vector3:
+	if index < 0 or index >= _positions.size():
+		return _anchor
+	return _positions[index]
+
+
+## Живой ли боец по индексу (публичный доступ для чужого отряда).
+func soldier_alive(index: int) -> bool:
+	return _is_alive(index)
+
+
+## Время боя отряда, с (для самопроверки тайминга в тесте).
+func get_combat_time() -> float:
+	return fire.get_combat_time()
+
+
+## Момент ПЕРВОГО выстрела отряда, с; -1 — выстрелов не было (тест R1).
+func get_first_shot_time() -> float:
+	return fire.get_first_shot_time()
+
+
+## Разброс моментов ПЕРВЫХ ОЧЕРЕДЕЙ стрелков отряда, с (max − min).
+## 0.0 — стрелков меньше двух (разброса нет по определению). Нужен критерию D:
+## против одновременного залпа каждая первая очередь имеет свою задержку.
+func get_first_burst_spread() -> float:
+	return fire.get_first_burst_spread()
+
+
+## ТЕСТ: моменты первых очередей каждого стрелка (по индексу бойца), -1 — не стрелял.
+func get_first_burst_times() -> Array:
+	return fire.get_first_burst_times()
+
+
+## ТЕСТ: принудительно поставить бойца в точку (выравнивание строя в
+## headless-самопроверке — паттерн расстановки случаен по seed отряда).
+func force_soldier_position(index: int, point: Vector3) -> void:
+	if index < 0 or index >= _positions.size():
+		return
+	_positions[index] = formation.clamp_into_circle(self, Vector3(point.x, 0.0, point.z))
+
+
+# ==========================================================================
+# ПУБЛИЧНЫЙ API ДЛЯ КОНТРОЛЛЕРА И HUD
+# ==========================================================================
+
+func set_selected(value: bool) -> void:
+	if _selected == value:
+		return
+	_selected = value
+	visuals.refresh_colors(self)
+
+
+func is_selected() -> bool:
+	return _selected
+
+
+func get_center() -> Vector3:
+	return _anchor
+
+
+func get_footprint_radius() -> float:
+	return _footprint_radius
+
+
+func get_callsign() -> String:
+	return callsign
+
+
+func get_soldier_count() -> int:
+	return _soldiers.size()
+
+
+func get_soldier_positions() -> Array[Vector3]:
+	var result: Array[Vector3] = []
+	for position in _positions:
+		result.append(position)
+	return result
+
+
+## Снимок состояния бойцов для HUD (роль, оружие, HP каждого бойца).
+func get_soldier_states() -> Array:
+	var result: Array = []
+	for index in range(_soldiers.size()):
+		var soldier: Dictionary = _soldiers[index]
+		var role_id := str(soldier.get("role", ""))
+		result.append({
+			"role": pickup.role_label(role_id),
+			"role_id": role_id,
+			"name": str(soldier.get("name", "")),
+			"weapon": pickup.primary_weapon_id(soldier),
+			"hp": int(round(float(soldier.get("hp", 0.0)))),
+			"max_hp": int(round(float(soldier.get("max_hp", 0.0)))),
+			"alive": bool(soldier.get("alive", true)),
+			"enabled": bool(soldier.get("enabled", true)),
+		})
+	return result
+
+
+## Данные для нижней полосы HUD — тот же формат, что у прежней заглушки:
+## soldiers[] с ролью/HP, morale/xp, weapons[] с БК. HP/max_hp/alive — из
+## реального состояния бойцов; оружие — WeaponDisplay.for_squad по текущему
+## оружию живых бойцов.
+func get_ui_data() -> Dictionary:
+	var states := get_soldier_states()
+
+	var weapon_ids: Array = []
+	for state in states:
+		if not bool(state.get("alive", false)):
+			continue
+		var weapon_id := String(state.get("weapon", ""))
+		if weapon_id != "":
+			weapon_ids.append(weapon_id)
+
+	# ЧИСТКА ДАННЫХ: мораль — ОДНА на отряд, из карточки отряда (шкала 0..100).
+	var morale := clampf(float(squad_def.get("morale", 0.0)) / 100.0, 0.0, 1.0)
+
+	var weapons_state: Array = []
+	for weapon in WeaponDisplay.for_squad(weapon_ids):
+		var state: Dictionary = {"id": String(weapon["id"])}
+		if String(weapon["kind"]) == WeaponDisplay.MG_KIND:
+			var belt := int(weapon["belt_capacity"])
+			state["in_belt"] = belt
+			state["spare"] = belt * int(weapon["spare_belts"])
+			var mode := String(weapon["default_fire_mode"])
+			state["mode"] = mode if mode != "" else "long"
+		else:
+			# R1: винтовочный БК — РЕАЛЬНЫЙ остаток общего пула отряда.
+			state["ammo"] = fire.get_ammo_pool()
+			# ЧИСТКА ДАННЫХ: максимум БК — из карточки ОТРЯДА
+			# (sg71_ammo_pool), а не из карточки оружия.
+			state["ammo_max"] = int(squad_def.get(ORDINARY_WEAPON + "_ammo_pool", 0))
+		weapons_state.append(state)
+
+	return {
+		"squad_id": squad_id,
+		"squad_type": squad_type,
+		"callsign": callsign,
+		"soldiers": states,
+		"morale": morale,
+		"xp": float(squad_def.get("xp", 0.0)),
+		"weapons": weapons_state,
+		# R1: режим огня для синхронизации индикатора HUD. Индексы HUD
+		# (BattleHUD.FIRE_MODES): 0 «НЕ СТРЕЛЯТЬ» = HOLD, 1 «ОТВЕТНЫЙ ОГОНЬ» =
+		# RETURN, 2 «ОГОНЬ БЕЗ ПРИКАЗА» = FIRE_AT_WILL. Порядок enum FirePolicy
+		# ДРУГОЙ (FIRE_AT_WILL=0), поэтому переводим явно.
+		"fire_mode": fire_mode_hud_index(),
+		"stats": {
+			"armor": int(squad_def.get("armor", 0)),
+			"move_speed": float(squad_def.get("move_speed", 0.0)),
+			"view_radius": _view_radius,
+		},
+	}
+
+
+# ==========================================================================
+# ВИЗУАЛ (мир)
+# ==========================================================================
+
+## Визуальные обновления мира. Юнит-2: контура-круга на земле больше нет,
+## отдельной мировой геометрии у отряда не осталось — бойцы держатся MultiMesh.
+func _update_world_visuals() -> void:
+	pass
+
+
+func _color_from_array(value: Variant, fallback: Color) -> Color:
+	if typeof(value) != TYPE_ARRAY:
+		return fallback
+	var list: Array = value
+	if list.size() < 3:
+		return fallback
+	return Color(float(list[0]), float(list[1]), float(list[2]), 1.0)

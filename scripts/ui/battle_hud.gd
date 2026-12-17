@@ -27,7 +27,7 @@ extends CanvasLayer
 ## для визуальной оценки — только под dev-флагом CINDER_FAKE_SQUAD / --fake-squad
 ## (дефолт OFF; без флага панель скрыта, как раньше).
 ## UI-4: выделение тестового отряда (spawn по кнопке) показывает в полосе его
-## реальные данные (squads.json/soldiers.json/weapons.json), а не мок.
+## реальные данные (карточка отряда + weapons.json), а не мок.
 ##
 ## Внешний API: setup(map_name, map_size, map_dir), set_camera(cam),
 ## set_reinforcement_controller(ctrl), show_squad_data(data), clear_squad_data().
@@ -75,7 +75,7 @@ const MENU_SCENE := "res://scenes/ui/main_menu.tscn"
 const FIRE_MODES := ["НЕ СТРЕЛЯТЬ", "ОТВЕТНЫЙ ОГОНЬ", "ОГОНЬ БЕЗ ПРИКАЗА"]
 
 ## UI-3: МОК-отряд для визуальной оценки полосы (только под CINDER_FAKE_SQUAD).
-## DEV-данные, НЕ активные данные: data/squads.json (FROZEN) не трогаем,
+## DEV-данные, НЕ активные данные: карточка отряда в data/ (FROZEN) не трогаем,
 ## реальный выбор отряда не реализуется. Состав: 10 бойцов, 1 MG + винтовки.
 ## HP отряда считается как сумма текущих / сумма максимальных HP.
 const MOCK_SQUAD := {
@@ -93,11 +93,14 @@ const MOCK_SQUAD := {
 	],
 	"morale": 0.82,
 	"xp": 0.37,
-	# БК: винтовка — общий пул (ammo_pool=1440), MG — «в ленте / в запасе» + режим.
-	# MG: лента 250, запас 2 ленты × 250 = 500 (belt_capacity=250, spare_belts=2
-	# в data/weapons.json) → счётчик «250/500», заливка 250 из 500 = 50% (ТЗ §5.3).
+	# R1: режим огня для синхронизации индикатора (2 = «ОГОНЬ БЕЗ ПРИКАЗА»).
+	"fire_mode": 2,
+	# БК: винтовка — общий пул отряда (sg71_ammo_pool карточки отряда), MG —
+	# «в ленте / в запасе» + режим. MG: лента 250, запас 2 ленты × 250 = 500
+	# (belt_capacity=250, spare_belts=2 в data/weapons.json) → счётчик «250/500»,
+	# заливка 250 из 500 = 50% (ТЗ §5.3).
 	"weapons": [
-		{"id": "sg71", "ammo": 1440},
+		{"id": "sg71", "ammo": 1440, "ammo_max": 1440},
 		{"id": "mg71", "in_belt": 250, "spare": 500, "mode": "long"},
 	],
 }
@@ -161,14 +164,8 @@ var _modern_grid: GridContainer = null
 var _modern_plate: Panel = null
 var _modern_scan: Control = null
 var _modern_callsign_label: Label = null
-## v19: горизонтальный overflow оружейной ячейки.
+## v20: клип оружейной ячейки; сетка плиток, без скролла.
 var _weapon_clip: Control = null
-var _weapon_scroll := 0.0
-var _weapon_content_w := 0.0
-var _weapon_view_w := 0.0
-var _weapon_left_btn: Button = null
-var _weapon_right_btn: Button = null
-var _weapon_counter_label: Label = null
 var _mg_index := -1
 var _portrait_side := 96.0
 var _icon_side := 58.0
@@ -184,9 +181,16 @@ var _journal_overlay: Control = null
 ## UI-4: верх-право (кнопка вызова подкреплений) и контроллер вызова.
 var _top_right: Panel = null
 var _reinforce_btn: Button = null
+## R1: вторая кнопка — вызов вражеского отряда (test_dummy, team=enemy).
+var _enemy_btn: Button = null
 var _hint_label: Label = null
 var _reinforcements: ReinforcementController = null
 var _placement_active := false
+## R1: троттлинг обновления счётчика БК по сигналу ammo_changed (~4 Гц).
+var _ammo_dirty := false
+var _ammo_timer := 0.0
+## R1: отряды, к ammo_changed которых HUD уже подписан (не переподписываемся).
+var _ammo_watch: Array[InfantrySquad] = []
 
 var _map_name := "—"
 var _map_size := 2000.0
@@ -247,7 +251,10 @@ func _process(delta: float) -> void:
 			var ms := 1000.0 / maxf(float(fps), 1.0)
 			var proc_ms := Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 			var calls := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
-			_readout_label.text = "FPS %d · %.1f МС · PROC %.1f · CALLS %d" % [fps, ms, proc_ms, calls]
+			var phys_ms := Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+			var nav_ms := Performance.get_monitor(Performance.TIME_NAVIGATION_PROCESS) * 1000.0
+			var objects := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) + int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
+			_readout_label.text = "FPS %d · %.1f МС · PROC %.1f · PHYS %.1f · NAV %.1f · CALLS %d · OBJ %d" % [fps, ms, proc_ms, phys_ms, nav_ms, calls, objects]
 	if _camera != null and is_instance_valid(_camera) and _minimap_marker != null and _minimap != null:
 		var focus: Vector3 = _camera.global_position
 		if _camera.has_method("get_focus_position"):
@@ -259,6 +266,8 @@ func _process(delta: float) -> void:
 		_minimap_marker.position = (
 			_minimap.position + t * _minimap.size - _minimap_marker.size * 0.5
 		)
+	# R1: троттлинг обновления счётчика БК (по сигналу ammo_changed).
+	_tick_ammo_refresh(delta)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -436,7 +445,7 @@ func _build_top_left() -> void:
 	_top_left.add_child(_map_label)
 
 	_readout_label = _label("FPS —", 10, PAL_DIM.lightened(0.35))
-	_readout_label.clip_text = true
+	_readout_label.clip_text = false
 	_top_left.add_child(_readout_label)
 
 	_top_left_frame = _add_frame(_top_left)
@@ -462,12 +471,24 @@ func _build_top_right() -> void:
 	_reinforce_btn = _make_button(
 		"ВЫЗОВ ПОДКРЕПЛЕНИЙ",
 		"Тестовый дружественный отряд: пауза, круг под курсором; ЛКМ — поставить, ПКМ / Esc — отмена.",
-		28.0
+		24.0
 	)
 	_reinforce_btn.name = "ReinforceButton"
 	_reinforce_btn.toggle_mode = true
 	_reinforce_btn.toggled.connect(_on_reinforce_toggled)
 	_top_right.add_child(_reinforce_btn)
+
+	# R1: вторая кнопка — вызов ВРАГА (тот же круг-превью/пауза/ЛКМ-спавн, но
+	# отдельный def тестовой фракции из data/test/infantry/rifle_squad/).
+	_enemy_btn = _make_button(
+		"ВЫЗОВ ВРАГА",
+		"Тестовый ВРАЖЕСКИЙ отряд (test_dummy, team=enemy): пауза, круг под курсором; ЛКМ — поставить, ПКМ / Esc — отмена.",
+		24.0
+	)
+	_enemy_btn.name = "EnemyButton"
+	_enemy_btn.toggle_mode = true
+	_enemy_btn.toggled.connect(_on_enemy_toggled)
+	_top_right.add_child(_enemy_btn)
 
 	_hint_label = _label("ПАУЗА · ЛКМ — ПОСТАВИТЬ · ПКМ / ESC — ОТМЕНА", 9, PAL_TEXT)
 	_hint_label.name = "PlacementHint"
@@ -489,7 +510,13 @@ func set_reinforcement_controller(ctrl: ReinforcementController) -> void:
 func set_placement_active(active: bool) -> void:
 	_placement_active = active
 	if _reinforce_btn != null:
-		_reinforce_btn.set_pressed_no_signal(active)
+		_reinforce_btn.set_pressed_no_signal(
+			active and (_reinforcements == null
+				or _reinforcements.get_side() == ReinforcementController.SIDE_PLAYER))
+	if _enemy_btn != null:
+		_enemy_btn.set_pressed_no_signal(
+			active and _reinforcements != null
+				and _reinforcements.get_side() == ReinforcementController.SIDE_ENEMY)
 	if _hint_label != null:
 		_hint_label.visible = active
 	_layout()
@@ -501,9 +528,23 @@ func _on_reinforce_toggled(pressed: bool) -> void:
 			_reinforce_btn.set_pressed_no_signal(false)
 		return
 	if pressed:
-		if not _reinforcements.begin_placement():
+		if not _reinforcements.begin_player_placement():
 			if _reinforce_btn != null:
 				_reinforce_btn.set_pressed_no_signal(false)
+	else:
+		_reinforcements.cancel_placement()
+
+
+## R1: кнопка «ВЫЗОВ ВРАГА» — тот же режим вызова, но вражеский def.
+func _on_enemy_toggled(pressed: bool) -> void:
+	if _reinforcements == null:
+		if _enemy_btn != null:
+			_enemy_btn.set_pressed_no_signal(false)
+		return
+	if pressed:
+		if not _reinforcements.begin_enemy_placement():
+			if _enemy_btn != null:
+				_enemy_btn.set_pressed_no_signal(false)
 	else:
 		_reinforcements.cancel_placement()
 
@@ -598,8 +639,11 @@ func _build_commander_content(body: VBoxContainer, with_title: bool = true) -> v
 			String(c.get("role", "?")), int(c.get("hp", 0)), int(c.get("max_hp", 0))]
 		var squad_stats: Dictionary = _squad_data.get("stats", {})
 		if not squad_stats.is_empty():
-			tip += "\nБроня %d · точность %d · скорость %.1f м/с" % [
-				int(squad_stats.get("armor", 0)), int(squad_stats.get("accuracy", 0)),
+			# ЧИСТКА ДАННЫХ: места под точность отряда в HUD нет — ключ
+			# stats.accuracy больше не читается (база точности живёт в карточке
+			# отряда и в HUD не выводится).
+			tip += "\nБроня %d · скорость %.1f м/с" % [
+				int(squad_stats.get("armor", 0)),
 				float(squad_stats.get("move_speed", 0.0))]
 		_portrait.tooltip_text = tip
 
@@ -812,7 +856,7 @@ func _fire_icon_name(index: int) -> String:
 
 
 ## ЦИКЛ ОГНЯ: FREE(без приказа) → RETURN(ответный) → HOLD(не стрелять) → FREE.
-## Логику режимов не переписываем — зовём _on_fire_mode() (squad_action_panel).
+## Логику режимов не переписываем — зовём _on_fire_mode().
 func _on_fire_cycle() -> void:
 	var order := [2, 1, 0]  # FREE → RETURN → HOLD
 	var pos := order.find(_fire_mode_index)
@@ -1034,18 +1078,6 @@ func _make_modern_button(text: String) -> Button:
 	return b
 
 
-## v19: стрелка скролла оружейной ячейки (видна только при overflow).
-func _make_modern_arrow(text: String, direction: int) -> Button:
-	var b := _make_button(text, "Прокрутить оружие", 0.0)
-	b.name = "WeaponArrowLeft" if direction < 0 else "WeaponArrowRight"
-	b.add_theme_font_size_override("font_size", 14)
-	b.custom_minimum_size = Vector2(18.0, 26.0)
-	b.focus_mode = Control.FOCUS_NONE
-	b.visible = false
-	b.pressed.connect(_on_weapon_arrow.bind(direction))
-	return b
-
-
 func _mg_tile() -> Dictionary:
 	for w in _weapon_tiles:
 		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
@@ -1053,46 +1085,60 @@ func _mg_tile() -> Dictionary:
 	return {}
 
 
-func _on_weapon_scroll(steps: int) -> void:
-	_scroll_weapon(float(steps) * (WEAPON_BOX_W + 1.0))
-
-
-func _on_weapon_arrow(direction: int) -> void:
-	_scroll_weapon(float(direction) * (WEAPON_BOX_W + 1.0))
-
-
-func _scroll_weapon(delta: float) -> void:
-	var max_scroll := maxf(_weapon_content_w - _weapon_view_w, 0.0)
-	_weapon_scroll = clampf(_weapon_scroll + delta, 0.0, max_scroll)
-	_apply_weapon_scroll()
-
-
-## v19: кламп скролла, позиция ленты, видимость стрелок/индикатора k/N.
-func _apply_weapon_scroll() -> void:
-	if _weapons_strip == null or _weapon_row == null:
-		return
-	var max_scroll := maxf(_weapon_content_w - _weapon_view_w, 0.0)
-	_weapon_scroll = clampf(_weapon_scroll, 0.0, max_scroll)
-	_weapons_strip.position.x = -_weapon_scroll
-	var overflow := max_scroll > 0.5
-	if _weapon_left_btn != null:
-		_weapon_left_btn.visible = overflow
-		_weapon_left_btn.disabled = _weapon_scroll <= 0.5
-		_weapon_left_btn.position = Vector2(8.0, 28.0 + (_weapons_strip.size.y - 26.0) * 0.5)
-		_weapon_left_btn.size = Vector2(18.0, 26.0)
-	if _weapon_right_btn != null:
-		_weapon_right_btn.visible = overflow
-		_weapon_right_btn.disabled = _weapon_scroll >= max_scroll - 0.5
-		_weapon_right_btn.position = Vector2(
-			_weapon_row.size.x - 26.0, 28.0 + (_weapons_strip.size.y - 26.0) * 0.5
-		)
-		_weapon_right_btn.size = Vector2(18.0, 26.0)
-	if _weapon_counter_label != null:
-		_weapon_counter_label.visible = overflow
-		if overflow:
-			var n := maxi(_weapon_tiles.size(), 1)
-			var first := clampi(int(floor(_weapon_scroll / (WEAPON_BOX_W + 1.0))) + 1, 1, n)
-			_weapon_counter_label.text = "%d/%d" % [first, n]
+## v20: сетка оружейных плиток внутри W×Hc (без скролла).
+## 1 — вся; 2 — две равные половины; 3 — две половины сверху + одна
+## на всю ширину снизу; 4 — четверти 2×2; N≥5 — 3 колонки, row-major снизу.
+func _modern_weapon_tiles(n: int, w: float, h: float) -> Dictionary:
+	var rects: Array = []
+	var seps: Array = []
+	if n <= 0 or w < 8.0 or h < 8.0:
+		return {"rects": rects, "seps": seps}
+	if n == 1:
+		rects.append(Rect2(0.0, 0.0, w, h))
+	elif n == 2:
+		var tw := (w - 1.0) * 0.5
+		rects.append(Rect2(0.0, 0.0, tw, h))
+		rects.append(Rect2(tw + 1.0, 0.0, tw, h))
+		seps.append(Rect2(tw, 0.0, 1.0, h))
+	elif n == 3:
+		# Исправление v20: две четверти сверху, одна плитка во всю ширину снизу.
+		var tw := (w - 1.0) * 0.5
+		var th := (h - 1.0) * 0.5
+		rects.append(Rect2(0.0, 0.0, tw, th))
+		rects.append(Rect2(tw + 1.0, 0.0, tw, th))
+		rects.append(Rect2(0.0, th + 1.0, w, h - th - 1.0))
+		seps.append(Rect2(tw, 0.0, 1.0, th))
+		seps.append(Rect2(0.0, th, w, 1.0))
+	elif n == 4:
+		var tw := (w - 1.0) * 0.5
+		var th := (h - 1.0) * 0.5
+		rects.append(Rect2(0.0, 0.0, tw, th))
+		rects.append(Rect2(tw + 1.0, 0.0, tw, th))
+		rects.append(Rect2(0.0, th + 1.0, tw, th))
+		rects.append(Rect2(tw + 1.0, th + 1.0, tw, th))
+		seps.append(Rect2(tw, 0.0, 1.0, h))
+		seps.append(Rect2(0.0, th, w, 1.0))
+	else:
+		var cols := 3
+		var rows := int(ceil(float(n) / float(cols)))
+		var tw := (w - float(cols - 1)) / float(cols)
+		var th := (h - float(rows - 1)) / float(rows)
+		for i in n:
+			var row := i / cols
+			var col := i % cols
+			var x := float(col) * (tw + 1.0)
+			var y := h - float(row + 1) * th - float(row)
+			rects.append(Rect2(x, y, tw, th))
+		for row in rows:
+			var y_row := h - float(row + 1) * th - float(row)
+			for col in range(cols - 1):
+				var idx := row * cols + col
+				if idx + 1 < n:
+					var sx := float(col) * (tw + 1.0) + tw
+					seps.append(Rect2(sx, y_row, 1.0, th))
+			if row + 1 < rows:
+				seps.append(Rect2(0.0, y_row - 1.0, w, 1.0))
+	return {"rects": rects, "seps": seps}
 
 
 func _modern_mg_text(mode: String) -> String:
@@ -1205,7 +1251,7 @@ func _build_modern_squad_panel() -> void:
 	_set_margin_container_pad(_weapon_margin, 8, 28, 8, 12)
 	_add_modern_cell_chrome(_weapon_row, "ОРУЖИЕ", false, 4, 8)
 
-	# v19: клип-контейнер со скроллом (только если N*151 > ширины ячейки).
+	# v20: клип-контейнер (без скролла) — сетка плиток всегда влезает в ячейку.
 	_weapon_clip = Control.new()
 	_weapon_clip.name = "WeaponClip"
 	_weapon_clip.clip_contents = true
@@ -1213,24 +1259,6 @@ func _build_modern_squad_panel() -> void:
 	_weapon_clip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_weapon_clip.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_weapon_margin.add_child(_weapon_clip)
-
-	_weapon_counter_label = _label("", 12, PAL_TEXT)
-	_weapon_counter_label.name = "WeaponCounter"
-	_weapon_counter_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_weapon_counter_label.anchor_left = 0.0
-	_weapon_counter_label.anchor_right = 1.0
-	_weapon_counter_label.offset_left = 7.0
-	_weapon_counter_label.offset_right = -12.0
-	_weapon_counter_label.offset_top = 12.0
-	_weapon_counter_label.offset_bottom = 28.0
-	_weapon_counter_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_weapon_counter_label.visible = false
-	_weapon_row.add_child(_weapon_counter_label)
-
-	_weapon_left_btn = _make_modern_arrow("‹", -1)
-	_weapon_row.add_child(_weapon_left_btn)
-	_weapon_right_btn = _make_modern_arrow("›", 1)
-	_weapon_row.add_child(_weapon_right_btn)
 
 	# Скан-линии: один оверлей на всю плиту (материал общий, ≤8 всего).
 	_modern_scan = Control.new()
@@ -1343,6 +1371,11 @@ func _rebuild_squad_content() -> void:
 	_icon_buttons.clear()
 	_roster = null
 	_weapons_strip = null
+	# Юнит-2: _clear_children(_weapon_margin) удаляет узел WeaponClip, но ссылка
+	# на него оставалась, и _ensure_weapon_clip() считал её валидной — новый
+	# WeaponsStrip попадал в уже удалённый узел и блок оружия становился чёрным
+	# при повторном выделении. Сбрасываем ссылку вместе с остальными.
+	_weapon_clip = null
 	_fire_icon = null
 	_stop_icon = null
 	_mg_icon = null
@@ -1364,8 +1397,6 @@ func _rebuild_squad_content() -> void:
 		_build_actions_grid(_right_body)
 	_build_roster_row()
 	_layout()
-	if _ui_mode == Settings.UI_MODE_MODERN:
-		_apply_weapon_scroll()
 
 
 func _update_modern_callsign() -> void:
@@ -1377,18 +1408,103 @@ func _update_modern_callsign() -> void:
 
 ## UI-4: показать данные выбранного отряда в нижней полосе (и показать саму
 ## полосу). Вызывается контроллером подкреплений при выделении тестового отряда.
+## R1: индикатор режима огня берётся ИЗ ДАННЫХ ОТРЯДА («fire_mode»), а не из
+## последнего клика игрока; аммо-счётчик подписывается на сигнал отряда.
 func show_squad_data(data: Dictionary) -> void:
 	_squad_data = data
+	_sync_fire_mode_from_data()
 	_rebuild_squad_content()
 	set_squad_selected(true)
+	_watch_selected_ammo()
+
+
+## R1: синхронизировать индикатор режима огня с режимом отряда.
+## HUD-индексы: 0 HOLD / 1 RETURN / 2 FIRE_AT_WILL (FIRE_MODES, дефолт 2).
+func _sync_fire_mode_from_data() -> void:
+	var mode := 2
+	if _squad_data.has("fire_mode"):
+		mode = clampi(int(_squad_data.get("fire_mode", 2)), 0, 2)
+	_fire_mode_index = mode
 
 
 ## UI-4: снять выделение. Если включён CINDER_FAKE_SQUAD — вернуть мок-отряд,
 ## иначе полоса скрывается (README §5.2: нет выбранного отряда — нет полосы).
 func clear_squad_data() -> void:
 	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
+	# R1: у мока режим огня есть всегда — индикатор не должен ломаться.
+	if not _squad_data.is_empty() and not _squad_data.has("fire_mode"):
+		_squad_data["fire_mode"] = 2
+	_sync_fire_mode_from_data()
 	_rebuild_squad_content()
 	set_squad_selected(DevFlags.fake_squad())
+
+
+# ============================================================================
+# R1: СИНХРОНИЗАЦИЯ СЧЁТЧИКА БК (сигнал ammo_changed, троттлинг ~4 Гц)
+# ============================================================================
+
+## Подписаться на ammo_changed выбранного отряда (один раз на отряд).
+func _watch_selected_ammo() -> void:
+	if _reinforcements == null:
+		return
+	var squad := _reinforcements.get_selected_squad()
+	if squad == null or _ammo_watch.has(squad):
+		return
+	if not squad.ammo_changed.is_connected(_on_ammo_changed):
+		squad.ammo_changed.connect(_on_ammo_changed)
+	_ammo_watch.append(squad)
+
+
+## Отряд потратил патрон — помечаем счётчик к обновлению (не перестраиваем панель).
+func _on_ammo_changed() -> void:
+	_ammo_dirty = true
+
+
+## Стадия 2: отряд удалён/уничтожен — снять подписку и забыть ссылку, чтобы
+## список _ammo_watch не держал удалённый узел.
+func unwatch_squad(squad: InfantrySquad) -> void:
+	if squad == null:
+		return
+	if is_instance_valid(squad) and squad.ammo_changed.is_connected(_on_ammo_changed):
+		squad.ammo_changed.disconnect(_on_ammo_changed)
+	_ammo_watch.erase(squad)
+
+
+## Троттлинг: не чаще ~4 Гц обновляем ТОЛЬКО текст БК (без пересборки панели).
+func _tick_ammo_refresh(delta: float) -> void:
+	_prune_ammo_watch()
+	if not _ammo_dirty:
+		return
+	_ammo_timer += delta
+	if _ammo_timer < 0.25:
+		return
+	_ammo_timer = 0.0
+	_ammo_dirty = false
+	if _reinforcements == null or _squad_data.is_empty():
+		return
+	var squad := _reinforcements.get_selected_squad()
+	# Стадия 2: панель не обновляем для удалённого/погибшего отряда.
+	if squad == null or not is_instance_valid(squad) or not squad.has_alive_soldiers():
+		return
+	var pool := squad.get_ammo_pool()
+	for w in _weapon_tiles:
+		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
+			continue
+		w["ammo_total"] = pool
+	if _weapons_strip != null and is_instance_valid(_weapons_strip):
+		_weapons_strip.refresh()
+
+
+## Стадия 2: выкинуть из _ammo_watch недействительные/погибшие отряды
+## (сигнал удалённого узла больше не должен нас будить).
+func _prune_ammo_watch() -> void:
+	for index in range(_ammo_watch.size() - 1, -1, -1):
+		var squad := _ammo_watch[index]
+		if squad == null or not is_instance_valid(squad) or not squad.has_alive_soldiers():
+			if squad != null and is_instance_valid(squad) \
+					and squad.ammo_changed.is_connected(_on_ammo_changed):
+				squad.ammo_changed.disconnect(_on_ammo_changed)
+			_ammo_watch.remove_at(index)
 
 
 ## Бойцы мок-отряда (пустой массив без флага).
@@ -1437,7 +1553,6 @@ func _build_weapons_row() -> void:
 	_weapons_strip.custom_minimum_size = Vector2(120.0, 40.0)
 	_weapons_strip.block_width = WEAPON_BOX_W
 	_weapons_strip.art_cropped = _ui_mode == Settings.UI_MODE_MODERN
-	_weapons_strip.scroll_requested.connect(_on_weapon_scroll)
 	_weapons_strip.weapon_clicked.connect(_on_weapon_clicked)
 
 	var ids: Array = []
@@ -1479,7 +1594,12 @@ func _build_weapons_row() -> void:
 			if data["mode"] == "":
 				data["mode"] = "long"
 		else:
-			data["ammo_total"] = int(st.get("ammo", entry["ammo_pool"]))
+			# ЧИСТКА ДАННЫХ: у НЕ-MG вида и максимум, и остаток БК приходят из
+			# данных отряда (get_ui_data: ammo_max = <id>_ammo_pool карточки
+			# отряда, ammo = живой остаток пула). Поля ammo_pool в карточке
+			# оружия больше нет.
+			data["ammo_max"] = int(st.get("ammo_max", 0))
+			data["ammo_total"] = int(st.get("ammo", 0))
 		weapons.append(data)
 	_weapons_strip.weapons = weapons
 	if _ui_mode == Settings.UI_MODE_MODERN:
@@ -1691,19 +1811,17 @@ func _layout_modern(vp: Vector2) -> void:
 		_right_panel.size = Vector2(actions_w, strip_h)
 
 	if _weapons_strip != null:
-		# v19: боксы фикс 150px + 1px разделитель; при переполнении клип + скролл.
+		# v20: сетка плиток, без скролла и без хвоста справа.
 		_weapons_strip.block_width = WEAPON_BOX_W
 		var n := _weapon_tiles.size()
-		_weapon_content_w = float(n) * (WEAPON_BOX_W + 1.0) - (1.0 if n > 0 else 0.0)
-		_weapon_view_w = maxf(weapon_w - 16.0, 40.0)
+		var inner_w2 := maxf(weapon_w - 16.0, 40.0)
+		var inner_h2 := maxf(strip_h - 40.0, 20.0)
+		var grid := _modern_weapon_tiles(n, inner_w2, inner_h2)
+		_weapons_strip.tile_rects = grid["rects"]
+		_weapons_strip.sep_rects = grid["seps"]
 		if _weapon_clip != null and _weapons_strip.get_parent() == _weapon_clip:
-			_weapons_strip.size = Vector2(maxf(_weapon_content_w, _weapon_view_w), maxf(strip_h - 40.0, 20.0))
-			_weapon_scroll = clampf(
-				_weapon_scroll,
-				0.0,
-				maxf(_weapon_content_w - _weapon_view_w, 0.0)
-			)
-			_weapons_strip.position = Vector2(-_weapon_scroll, 0.0)
+			_weapons_strip.position = Vector2.ZERO
+		_weapons_strip.size = Vector2(inner_w2, inner_h2)
 		_weapons_strip.refresh()
 
 	if _modern_scan != null:
@@ -1736,8 +1854,6 @@ func _layout_modern(vp: Vector2) -> void:
 				bar.custom_minimum_size = Vector2(BAR_W, hc)
 				bar.size_flags_vertical = Control.SIZE_FILL
 
-	_apply_weapon_scroll()
-
 
 ## Верхние панели (карта/вызов) — общие для legacy и modern. bottom_ref —
 ## высота нижней полосы, выше которой карта должна помещаться.
@@ -1767,17 +1883,21 @@ func _layout_top_panels(vp: Vector2, bottom_ref: float) -> void:
 	_readout_label.position = Vector2(12.0 * s, labels_y + 12.0)
 	_readout_label.size = Vector2(mm, 12.0)
 
-	# Верх-право: кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» + подсказка режима вызова.
+	# Верх-право: кнопки «ВЫЗОВ ПОДКРЕПЛЕНИЙ» и «ВЫЗОВ ВРАГА» + подсказка режима.
 	if _top_right != null:
 		var tr_w := clampf(vp.x * 0.22, 230.0, 300.0)
-		var tr_h := 42.0 + (16.0 if _placement_active else 0.0)
+		var row_h := 26.0
+		var tr_h := row_h * 2.0 + 34.0 + (16.0 if _placement_active else 0.0)
 		_top_right.position = Vector2(vp.x - MARGIN - tr_w, MARGIN)
 		_top_right.size = Vector2(tr_w, tr_h)
 		if _reinforce_btn != null:
 			_reinforce_btn.position = Vector2(8.0, 6.0)
-			_reinforce_btn.size = Vector2(tr_w - 16.0, 28.0)
+			_reinforce_btn.size = Vector2(tr_w - 16.0, row_h)
+		if _enemy_btn != null:
+			_enemy_btn.position = Vector2(8.0, 6.0 + row_h + 4.0)
+			_enemy_btn.size = Vector2(tr_w - 16.0, row_h)
 		if _hint_label != null:
-			_hint_label.position = Vector2(8.0, 38.0)
+			_hint_label.position = Vector2(8.0, 6.0 + row_h * 2.0 + 8.0)
 			_hint_label.size = Vector2(tr_w - 16.0, 14.0)
 
 
@@ -1802,11 +1922,21 @@ func _apply_layout_metrics() -> void:
 # ============================================================================
 
 func _on_fire_mode(index: int) -> void:
-	print("[UI-3] режим огня: %s" % FIRE_MODES[index])
+	# R1: кнопки режимов РЕАЛЬНО переключают режим выбранного отряда (через
+	# контроллер подкреплений). Нет выбранного отряда — только визуал кнопки.
+	if _reinforcements != null and _reinforcements.set_selected_fire_mode(index):
+		print("[R1] режим огня отряда: %s" % FIRE_MODES[clampi(index, 0, 2)])
+	else:
+		print("[UI-3] режим огня: %s (отряд не выбран — только индикатор)" % FIRE_MODES[index])
 
 
+## Юнит-1: СТОП — сброс пути, очереди и забега ВЫБРАННОГО отряда.
+## Кнопка одна, логику исполняет отряд через контроллер подкреплений.
 func _on_stop() -> void:
-	print("[UI-3] СТОП: приказы отряда сброшены (WIP)")
+	if _reinforcements == null or not _reinforcements.stop_selected():
+		print("[UI-3] СТОП: отряд не выбран — останавливать нечего")
+		return
+	print("[UI-3] СТОП: приказы движения выбранного отряда сброшены")
 
 
 func _on_dig_in() -> void:
@@ -1840,13 +1970,20 @@ func _on_mg_mode(button: IconButton = null) -> void:
 	print("[UI-3] режим пулемёта: %s" % mode)
 
 
-## Клик по бойцу: RosterStrip уже переключил enabled; печатаем событие-заглушку.
+## Клик по бойцу: RosterStrip уже переключил enabled — R1 передаёт состояние
+## ВЫБРАННОМУ отряду (set_soldier_enabled), чтобы боец реально не стрелял.
 func _on_fighter_clicked(index: int) -> void:
 	if index < 0 or index >= _fighter_tiles.size():
 		return
 	var f: Dictionary = _fighter_tiles[index]
-	var state := "включён" if bool(f.get("enabled", true)) else "отключён"
-	print("[UI-3] боец %d (%s): %s" % [index + 1, String(f.get("role", "?")), state])
+	var enabled := bool(f.get("enabled", true))
+	var state := "включён" if enabled else "отключён"
+	if _reinforcements == null \
+			or not _reinforcements.set_selected_soldier_enabled(index, enabled):
+		print("[UI-3] боец %d (%s): %s (отряд не выбран)" % [
+			index + 1, String(f.get("role", "?")), state])
+		return
+	print("[R1] боец %d (%s): %s" % [index + 1, String(f.get("role", "?")), state])
 
 
 ## Клик по оружию: WeaponsStrip уже переключил enabled; печатаем событие-заглушку.
@@ -2325,8 +2462,16 @@ class CornerDecor extends Control:
 
 ## Б2: ряд плиток бойцов, рисуется ОДНИМ CanvasItem (10 отдельных Control-плиток
 ## в UI-3 стоили ~44 draw-calls и ~1.1 мс). Клик — hit-test по x (tile_rect).
-## Заливка зелёный/красный по HP, серый = мёртв, тусклый = отключён; клик
-## переключает отключён/включён (мёртвых не трогаем).
+## Клик переключает отключён/включён (мёртвых не трогаем).
+##
+## Юнит-2: узкого столбика HP больше нет — САМА ПЛИТКА и есть вертикальный
+## healthbar: зелёная доля hp/max_hp (C_DIM) прижата к НИЖНЕМУ краю плитки, а
+## верхняя часть — тёмно-красная («кровь»). Зелёное убывает СВЕРХУ ВНИЗ по мере
+## потери HP: 100 HP — вся плитка зелёная; 75 HP — нижние 75 % зелёные, верхние
+## 25 % тёмно-красные; 25 HP — нижняя четверть зелёная, остальное тёмно-красное.
+## Погибший — вся плитка тёмно-красная и в
+## центре череп (assets/ui/dead.png, nearest-фильтр). «Отключён» — тусклая
+## плитка без градиента (отличается и от погибшего, и от раненого).
 class RosterStrip extends Control:
 	const C_MAIN := Color(0.207843, 1.0, 0.435294, 1.0)
 	const C_DIM := Color(0.090196, 0.501961, 0.227451, 1.0)
@@ -2336,16 +2481,28 @@ class RosterStrip extends Control:
 	const C_DEAD := Color(0.415686, 0.415686, 0.415686, 1.0)
 	const C_OFF := Color(0.16, 0.19, 0.17, 1.0)
 	const C_DIV := Color(0.090196, 0.501961, 0.227451, 1.0)  # #17803a
-	## v11: ячейки встык, разделитель 1px.
-	const GAP := 1.0
+	## Юнит-2: «кровавая» доля плитки (потерянное здоровье) и вся плитка
+	## погибшего бойца.
+	const C_HP_LOSS := Color(0.42, 0.12, 0.08, 0.95)
+	## Иконка черепа для погибшего бойца.
+	const DEAD_ICON_PATH := "res://assets/ui/dead.png"
+	## Отступ текста от края плитки (узкого столбика HP больше нет).
+	const TEXT_INSET := 3.0
+	## v21: зазор 3px, фон панели между плитками (разделители убраны).
+	const GAP := 3.0
 
 	var fighters: Array = []
 	var hover_index := -1
+	## Текстура черепа: грузится один раз на процесс (load по пути проекта).
+	static var _dead_icon: Texture2D = null
+	static var _dead_icon_loaded := false
 	signal fighter_clicked(index: int)
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		# Юнит-1: иконка черепа — пиксель-арт, не сглаживаем при уменьшении.
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		mouse_exited.connect(_on_mouse_exited)
 
 	func _on_mouse_exited() -> void:
@@ -2409,10 +2566,6 @@ class RosterStrip extends Control:
 			if rect.size.x < 8.0 or rect.size.y < 16.0:
 				continue
 			_draw_tile_bg(rect, fighters[i], i)
-		# v11: разделители 1px между ячейками (без собственных рамок ячеек).
-		for i in range(1, fighters.size()):
-			var sx := tile_rect(i).position.x - 1.0
-			draw_line(Vector2(sx, 0.0), Vector2(sx, size.y), C_DIV, 1.0)
 		for i in fighters.size():
 			var rect := tile_rect(i)
 			if rect.size.x < 8.0 or rect.size.y < 16.0:
@@ -2425,53 +2578,97 @@ class RosterStrip extends Control:
 		var alive := bool(f.get("alive", true))
 		var enabled := bool(f.get("enabled", true))
 		var frac := 0.0 if max_hp <= 0 else clampf(float(hp) / float(max_hp), 0.0, 1.0)
+		# fill — нижняя («живая») доля плитки; loss — верхняя («кровавая»).
 		var fill := C_DIM
-		var border := Color(0.4, 1.0, 0.6, 0.9)
+		var loss := C_HP_LOSS
 		var text_col := C_TEXT
 		if not alive:
-			fill = C_DEAD
-			border = Color(0.55, 0.55, 0.55, 0.7)
+			# Погибший: вся плитка тёмно-красная (не серая).
+			fill = C_HP_LOSS
+			loss = C_HP_LOSS
 			text_col = Color(0.85, 0.85, 0.85, 0.75)
 		elif not enabled:
+			# Отключён: тусклая плитка без деления по HP.
 			fill = C_OFF
-			border = Color(0.4, 1.0, 0.6, 0.25)
+			loss = C_OFF
 			text_col = Color(0.8, 1.0, 0.866667, 0.38)
-		elif frac < 0.5:
-			fill = Color(0.42, 0.12, 0.08, 0.95)
-			border = Color(1.0, 0.45, 0.3, 0.9)
 		if index == hover_index:
 			fill = fill.lightened(0.08)
-		return {"fill": fill, "border": border, "text": text_col, "frac": frac,
-			"alive": alive, "hp_col": C_MAIN if frac >= 0.5 else C_ALERT}
+			loss = loss.lightened(0.08)
+		return {"fill": fill, "loss": loss, "text": text_col, "frac": frac,
+			"alive": alive, "enabled": enabled}
 
 	func _draw_tile_bg(rect: Rect2, f: Dictionary, index: int) -> void:
-		var w := rect.size.x
-		var h := rect.size.y
-		var x := rect.position.x
-		var y := rect.position.y
 		var c := _tile_colors(f, index)
-		draw_rect(Rect2(x, y, w, h), c["fill"])
-		# HP-полоса сверху: зелёная / красная по доле HP.
-		var frac := float(c["frac"])
-		if bool(c["alive"]) and frac > 0.0:
-			draw_rect(Rect2(x + 1.0, y + 1.0, (w - 2.0) * frac, 3.0), c["hp_col"])
+		var alive := bool(c["alive"])
+		var enabled := bool(c["enabled"])
+		if alive and enabled:
+			# Обычный вертикальный healthbar, только размером с плитку: зелёная
+			# доля прижата к НИЖНЕМУ краю и убывает СВЕРХУ ВНИЗ по мере потери
+			# HP, освободившееся место сверху залито тёмно-красным (c["loss"]).
+			draw_rect(rect, c["loss"])
+			var green_h := rect.size.y * float(c["frac"])
+			if green_h > 0.0:
+				var green_y := rect.position.y + (rect.size.y - green_h)
+				draw_rect(Rect2(rect.position.x, green_y, rect.size.x, green_h),
+					c["fill"])
+		else:
+			# Погибший (вся тёмно-красная) и отключённый (тусклая) — без градиента.
+			draw_rect(rect, c["fill"])
 
 	func _draw_tile_text(font: Font, rect: Rect2, f: Dictionary, index: int) -> void:
 		var w := rect.size.x
 		var h := rect.size.y
-		var x := rect.position.x
+		var x := rect.position.x + TEXT_INSET
 		var y := rect.position.y
 		var c := _tile_colors(f, index)
 		# Номер слота.
 		draw_string(
-			font, Vector2(x + 3.0, y + 13.0), "%d" % (index + 1),
-			HORIZONTAL_ALIGNMENT_LEFT, w - 6.0, 7, Color(0.8, 1.0, 0.866667, 0.55)
+			font, Vector2(x + 1.0, y + 13.0), "%d" % (index + 1),
+			HORIZONTAL_ALIGNMENT_LEFT, w - TEXT_INSET * 2.0 - 2.0, 7,
+			Color(0.8, 1.0, 0.866667, 0.55)
 		)
 		# Подпись роли.
 		draw_string(
-			font, Vector2(x + 2.0, y + h - 4.0), String(f.get("role", "СТРЕЛОК")),
-			HORIZONTAL_ALIGNMENT_LEFT, w - 4.0, 8, c["text"]
+			font, Vector2(x, y + h - 4.0), String(f.get("role", "СТРЕЛОК")),
+			HORIZONTAL_ALIGNMENT_LEFT, w - TEXT_INSET * 2.0, 8, c["text"]
 		)
+		# Юнит-1: иконка черепа в центре плитки погибшего бойца.
+		if not bool(f.get("alive", true)):
+			_draw_dead_icon(rect)
+
+	## Иконка черепа по центру ПЛИТКИ (узкого столбика HP больше нет, поэтому
+	## центрируем по всей плитке) с сохранением пропорций; nearest-фильтр:
+	## пиксель-арт не сглаживаем, только уменьшение при отрисовке.
+	func _draw_dead_icon(rect: Rect2) -> void:
+		var tex := _dead_icon_texture()
+		if tex == null:
+			return
+		var tex_size := Vector2(tex.get_size())
+		if tex_size.x <= 0.0 or tex_size.y <= 0.0:
+			return
+		# Вписываем в 70 % плитки по меньшей стороне, по центру плитки.
+		var available := Vector2(
+			maxf(rect.size.x * 0.70, 4.0),
+			maxf(rect.size.y * 0.70, 4.0))
+		var scale := minf(available.x / tex_size.x, available.y / tex_size.y)
+		var fit_size := tex_size * scale
+		var fit := Rect2(
+			rect.position + (rect.size - fit_size) * 0.5,
+			fit_size)
+		draw_texture_rect(tex, fit, false)
+
+	## Текстура черепа: load() один раз на процесс; при отсутствии файла —
+	## null (иконка не рисуется, замены не придумываем).
+	static func _dead_icon_texture() -> Texture2D:
+		if _dead_icon_loaded:
+			return _dead_icon
+		_dead_icon_loaded = true
+		if not FileAccess.file_exists(DEAD_ICON_PATH):
+			push_warning("BattleHUD: нет иконки черепа %s — плитки погибших без иконки" % DEAD_ICON_PATH)
+			return null
+		_dead_icon = load(DEAD_ICON_PATH) as Texture2D
+		return _dead_icon
 
 
 ## Б3: блоки оружия, рисуются ОДНИМ CanvasItem; клик — hit-test по x.
@@ -2513,8 +2710,10 @@ class WeaponsStrip extends Control:
 	var block_width := 150.0
 	## v19: Modern использует обрезанный по bbox арт и слот с запасом под счётчик.
 	var art_cropped := false
+	## v20: плитки сетки (modern); пусто — legacy-режим с block_width.
+	var tile_rects: Array = []
+	var sep_rects: Array = []
 	signal weapon_clicked(index: int)
-	signal scroll_requested(steps: int)
 	## v8: общий градиент боксов (создаётся один раз на процесс).
 	static var _grad_style: StyleBoxTexture = null
 
@@ -2584,6 +2783,8 @@ class WeaponsStrip extends Control:
 	func block_rect(i: int) -> Rect2:
 		if i < 0 or i >= weapons.size():
 			return Rect2()
+		if not tile_rects.is_empty() and i < tile_rects.size():
+			return tile_rects[i]
 		return Rect2(float(i) * (block_width + GAP), 0.0, block_width, size.y)
 
 	func _index_at(pos: Vector2) -> int:
@@ -2615,15 +2816,6 @@ class WeaponsStrip extends Control:
 			String(w.get("name", "?")), state, _ammo_text(w), mode_text]
 
 	func _gui_input(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.pressed:
-			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-				scroll_requested.emit(-1)
-				accept_event()
-				return
-			if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-				scroll_requested.emit(1)
-				accept_event()
-				return
 		if event is InputEventMouseMotion:
 			var idx := _index_at(event.position)
 			if idx != hover_index:
@@ -2643,6 +2835,15 @@ class WeaponsStrip extends Control:
 		if weapons.is_empty():
 			return
 		# v13: фон/градиент/разделители — здесь; арты и тексты — в дочерних слоях.
+		if not tile_rects.is_empty():
+			for rect in tile_rects:
+				if rect.size.x < 20.0 or rect.size.y < 20.0:
+					continue
+				_draw_block_bg(rect)
+			# v20: 1px разделители между плитками сетки.
+			for sep in sep_rects:
+				draw_rect(sep, C_DIV)
+			return
 		for i in weapons.size():
 			var rect := block_rect(i)
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
@@ -2663,7 +2864,7 @@ class WeaponsStrip extends Control:
 		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
 
 	## v13: состояние заливки БК/перезарядки для ячейки (как в v12, без изменений).
-	func _block_state(w: Dictionary) -> Dictionary:
+	func _block_state(w: Dictionary, tile_w: float = -1.0) -> Dictionary:
 		var enabled := bool(w.get("enabled", true))
 		var ammo_total := int(w.get("ammo_total", 0))
 		var ammo_max := int(w.get("ammo_max", 0))
@@ -2675,14 +2876,14 @@ class WeaponsStrip extends Control:
 			fill = clampf(reload_progress, 0.0, 1.0)
 		elif ammo_max > 0:
 			fill = clampf(float(ammo_total) / float(ammo_max), 0.0, 1.0)
+		var width_for_fill := block_width if tile_w < 0.0 else tile_w
 		return {
 			"enabled": enabled,
 			"empty": empty,
 			"reloading": reloading,
 			"fill": fill,
 			# v13d: заливка горизонтальная — яркая часть слева, убывает вправо.
-			# Ширина — ровно одна ячейка (block_width), а не вся строка.
-			"clip_right": block_width * fill,
+			"clip_right": width_for_fill * fill,
 			"full_cover": fill >= 0.999 and enabled and not empty and not reloading,
 		}
 
@@ -2753,8 +2954,51 @@ class WeaponsStrip extends Control:
 		var fit := Vector2(ts.x * scale, ts.y * scale)
 		return Rect2(slot.position + (slot.size - fit) * 0.5, fit)
 
+	## v20: метрики текста/слота плитки в зависимости от её ширины.
+	func _tile_metrics(rect: Rect2, w: Dictionary) -> Dictionary:
+		var tw := rect.size.x
+		var name_font := 9 if tw >= 140.0 else (8 if tw >= 90.0 else 7)
+		var mode_font := 7 if tw >= 140.0 else 6
+		var counter_font := name_font
+		var name_y := rect.position.y + float(name_font) + 3.0
+		var mode_y := name_y + float(mode_font) + 4.0
+		var text_bottom := mode_y if String(w.get("kind", "rifle")) == "mg" else name_y
+		var counter_baseline := rect.position.y + rect.size.y - 5.0
+		var slot_top := text_bottom + 6.0
+		var bottom_limit := counter_baseline - float(counter_font) - 4.0
+		# v20: арт центрируется по центру ПЛИТКИ по обеим осям; слот при этом
+		# не заходит на текст сверху и счётчик снизу.
+		var tile_center_y := rect.position.y + rect.size.y * 0.5
+		var slot_bottom := minf(bottom_limit, 2.0 * tile_center_y - slot_top)
+		if slot_bottom < slot_top + 4.0:
+			slot_bottom = minf(bottom_limit, slot_top + 4.0)
+		var slot := Rect2(
+			rect.position.x + 4.0,
+			slot_top,
+			maxf(rect.size.x - 8.0, 4.0),
+			maxf(slot_bottom - slot_top, 4.0)
+		)
+		return {
+			"name_font": name_font,
+			"mode_font": mode_font,
+			"counter_font": counter_font,
+			"name_y": name_y,
+			"mode_y": mode_y,
+			"counter_baseline": counter_baseline,
+			"slot": slot,
+		}
+
 	## Рисование артов на additive-слое (вызывается из WeaponArtLayer._draw).
+	##
+	## Юнит-2: в Modern-режиме (art_cropped) ВСЕ картинки блока масштабируются
+	## ОДНИМ коэффициентом. Раньше каждая вписывалась в свой слот независимо,
+	## поэтому пулемёт (у него в плитке ещё строка режима, слот ниже) получался
+	## заметно мельче винтовки. Коэффициент = min по всем видам оружия блока из
+	## (доступная ширина / ширина картинки, доступная высота / высота картинки):
+	## каждая картинка целиком влезает в свою свободную от текста область и при
+	## этом максимально крупная. Центрирование — по центру доступной области.
 	func _paint_art(canvas: CanvasItem) -> void:
+		var common_scale := _common_art_scale()
 		for i in weapons.size():
 			var w: Dictionary = weapons[i]
 			var rect := block_rect(i)
@@ -2763,19 +3007,19 @@ class WeaponsStrip extends Control:
 			var tex := _art_texture(String(w.get("kind", "rifle")), art_cropped)
 			if tex == null:
 				continue
-			var slot := Rect2(
-				rect.position + Vector2(3.0, 3.0),
-				rect.size - Vector2(6.0, 6.0)
-			)
+			var fit: Rect2
 			if art_cropped:
-				# v19b: верхний отступ под имя/режим, нижний — под счётчик БК;
-				# арт центрируется в оставшемся прямоугольнике.
-				slot = Rect2(
-					rect.position + Vector2(4.0, 24.0),
-					rect.size - Vector2(8.0, 48.0)
+				# Слот между текстом сверху (имя/режим) и счётчиком снизу.
+				var slot: Rect2 = _tile_metrics(rect, w)["slot"]
+				var fit_size := Vector2(tex.get_size()) * common_scale
+				fit = Rect2(slot.position + (slot.size - fit_size) * 0.5, fit_size)
+			else:
+				var legacy_slot := Rect2(
+					rect.position + Vector2(3.0, 3.0),
+					rect.size - Vector2(6.0, 6.0)
 				)
-			var fit := _fit_rect(tex, slot)
-			var st := _block_state(w)
+				fit = _fit_rect(tex, legacy_slot)
+			var st := _block_state(w, rect.size.x)
 			var tx_size := Vector2(tex.get_size())
 			# Тусклый полный силуэт (кроме 100% БК / выключенного / пустого).
 			if bool(st["enabled"]) and not bool(st["empty"]) and not bool(st["reloading"]):
@@ -2804,6 +3048,29 @@ class WeaponsStrip extends Control:
 				Color(0.85, 1.0, 0.90, 0.70)
 			)
 
+	## Юнит-2: единый коэффициент масштаба картинок блока (только Modern).
+	## min по всем видам оружия блока из вписывания в СВОБОДНУЮ от текста область
+	## каждой плитки. 1.0 — если картинок нет.
+	func _common_art_scale() -> float:
+		if not art_cropped:
+			return 1.0
+		var common := INF
+		for i in weapons.size():
+			var w: Dictionary = weapons[i]
+			var rect := block_rect(i)
+			if rect.size.x < 40.0 or rect.size.y < 40.0:
+				continue
+			var tex := _art_texture(String(w.get("kind", "rifle")), art_cropped)
+			if tex == null:
+				continue
+			var tex_size := Vector2(tex.get_size())
+			if tex_size.x <= 0.0 or tex_size.y <= 0.0:
+				continue
+			var slot: Rect2 = _tile_metrics(rect, w)["slot"]
+			var scale := minf(slot.size.x / tex_size.x, slot.size.y / tex_size.y)
+			common = minf(common, scale)
+		return common if common != INF else 1.0
+
 	## Тексты/счётчики и серый плейсхолдер для оружия без арта.
 	func _paint_text(canvas: CanvasItem) -> void:
 		var font: Font = get_theme_default_font()
@@ -2824,7 +3091,7 @@ class WeaponsStrip extends Control:
 		var x := rect.position.x
 		var y := rect.position.y
 		var kind := String(w.get("kind", "rifle"))
-		var st := _block_state(w)
+		var st := _block_state(w, bw)
 		var parts: Array = MG_PARTS if kind == "mg" else RIFLE_PARTS
 		var clip_right := x + float(st["clip_right"])
 		for part in parts:
@@ -2869,14 +3136,15 @@ class WeaponsStrip extends Control:
 		var active := enabled and ammo_total > 0 and not reloading
 
 		# Имя оружия.
+		var metrics := _tile_metrics(rect, w)
 		var name_col := C_TEXT if enabled else Color(0.8, 1.0, 0.866667, 0.38)
-		canvas.draw_string(font, Vector2(x + 5.0, y + 12.0), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 9, name_col)
+		canvas.draw_string(font, Vector2(x + 5.0, float(metrics["name_y"])), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, int(metrics["name_font"]), name_col)
 
 		# Индикатор режима MG (режимы — не отдельные оружия; переключаются в Б4).
 		if kind == "mg":
 			var mode_text := "РЕЖИМ: ДЛИННЫЕ" if String(w.get("mode", "long")) == "long" else "РЕЖИМ: КОРОТКИЕ"
 			var mode_col := C_MAIN if enabled else Color(0.8, 1.0, 0.866667, 0.38)
-			canvas.draw_string(font, Vector2(x + 5.0, y + 23.0), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, 7, mode_col)
+			canvas.draw_string(font, Vector2(x + 5.0, float(metrics["mode_y"])), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, int(metrics["mode_font"]), mode_col)
 
 		# Счётчик БК ВНУТРИ бокса.
 		var counter := _ammo_text(w)
@@ -2890,6 +3158,6 @@ class WeaponsStrip extends Control:
 		elif not active:
 			count_col = C_DEAD
 		canvas.draw_string(
-			font, Vector2(x + 5.0, y + bh - 5.0), counter,
-			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, 9, count_col
+			font, Vector2(x + 5.0, float(metrics["counter_baseline"])), counter,
+			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, int(metrics["counter_font"]), count_col
 		)

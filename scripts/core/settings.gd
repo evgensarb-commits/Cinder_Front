@@ -52,11 +52,6 @@ var vignette: bool = false
 var scanlines: bool = false
 var chromatic: bool = false
 var vertex_snap: bool = false
-## PERF-4: WORLD_THROTTLE по умолчанию ВКЛ — мир (WorldViewport) перерисовывается
-## только при движении камеры (в покое FPS ~40 вместо ~28). Тумблер — в настройках
-## («Оптимизация мира (throttle)»). Dev-флаг CINDER_NO_THROTTLE / --no-throttle
-## принудительно выключает throttle для замеров (см. battle.gd).
-var world_throttle: bool = true
 ## Размер окна в оконном режиме (см. RESOLUTIONS).
 var window_width: int = WINDOW_WIDTH_DEFAULT
 var window_height: int = WINDOW_HEIGHT_DEFAULT
@@ -109,7 +104,6 @@ func load_settings() -> void:
 	scanlines = bool(cfg.get_value("video", "scanlines", false))
 	chromatic = bool(cfg.get_value("video", "chromatic", false))
 	vertex_snap = bool(cfg.get_value("video", "vertex_snap", false))
-	world_throttle = bool(cfg.get_value("video", "world_throttle", true))
 	window_width = int(cfg.get_value("video", "window_width", WINDOW_WIDTH_DEFAULT))
 	window_height = int(cfg.get_value("video", "window_height", WINDOW_HEIGHT_DEFAULT))
 	exclusive_fullscreen = bool(cfg.get_value("video", "exclusive_fullscreen", false))
@@ -125,7 +119,6 @@ func save_settings() -> void:
 	cfg.set_value("video", "scanlines", scanlines)
 	cfg.set_value("video", "chromatic", chromatic)
 	cfg.set_value("video", "vertex_snap", vertex_snap)
-	cfg.set_value("video", "world_throttle", world_throttle)
 	cfg.set_value("video", "window_width", window_width)
 	cfg.set_value("video", "window_height", window_height)
 	cfg.set_value("video", "exclusive_fullscreen", exclusive_fullscreen)

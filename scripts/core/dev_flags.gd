@@ -23,9 +23,6 @@ extends RefCounted
 ##   CINDER_LIGHTS_OFF / --lights-off      — Sun/FillLight visible=false;
 ##   CINDER_TERRAIN_TEX_OFF / --terrain-tex-off — albedo_texture=null;
 ##   CINDER_TERRAIN_OFF / --terrain-off    — Terrain.visible=false;
-##   CINDER_NO_THROTTLE / --no-throttle    — принудительно ВЫКЛЮЧИТЬ WORLD_THROTTLE
-##                                           (throttle по умолчанию ON из Settings.world_throttle;
-##                                           флаг — force-off для замеров/отладки);
 ##   CINDER_FAKE_SQUAD / --fake-squad      — UI-3: мок-отряд для визуальной оценки
 ##                                           нижней полосы (dev, НЕ реальный выбор отряда).
 ##
@@ -47,7 +44,6 @@ const FLAGS := {
 	"lights_off": ["CINDER_LIGHTS_OFF", "--lights-off"],
 	"terrain_tex_off": ["CINDER_TERRAIN_TEX_OFF", "--terrain-tex-off"],
 	"terrain_off": ["CINDER_TERRAIN_OFF", "--terrain-off"],
-	"no_throttle": ["CINDER_NO_THROTTLE", "--no-throttle"],
 	"fake_squad": ["CINDER_FAKE_SQUAD", "--fake-squad"],
 }
 
@@ -139,12 +135,6 @@ static func terrain_tex_off() -> bool:
 
 static func terrain_off() -> bool:
 	return flag("terrain_off")
-
-
-## PERF-4: принудительное ВЫКЛЮЧЕНИЕ WORLD_THROTTLE для замеров/отладки.
-## Сам throttle по умолчанию ON из Settings.world_throttle (см. battle.gd).
-static func no_throttle() -> bool:
-	return flag("no_throttle")
 
 
 ## UI-3: мок-отряд для визуальной оценки нижней полосы (дефолт OFF).

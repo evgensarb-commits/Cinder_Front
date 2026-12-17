@@ -1,0 +1,760 @@
+class_name InfantryFire
+extends RefCounted
+## МЕХАНИКА ОГНЯ ОТРЯДА (R1) — вынесена из infantry_squad.gd (Стадия 1).
+##
+## Здесь ВСЯ машина огня: скан целей 1 Гц, видимость по сетке, общее наведение
+## отделения, личный цикл стрелков, очередь/пауза, броски, ЛИЧНАЯ пристрелка,
+## урон за патрон, пул БК, режимы FirePolicy, сводки и тестовые геттеры времени
+## первых выстрелов.
+##
+## Механика НЕ создаёт узлов и НЕ зависит от дерева сцены: тот же вызов делает и
+## CombatDirector в игре, и headless-тест (_tmp_check_fire.gd) напрямую.
+## Состояние отряда читается через публичные доступы InfantrySquad
+## (squad_positions(), soldiers_data(), rng(), grid_data(), ...) — в приватные
+## поля отряда механика не лезет.
+##
+## Параметр squad — БЕЗ аннотации типа: InfantrySquad держит InfantryFire как
+## тип поля, поэтому типизированный параметр замкнул бы разбор классов.
+##
+## Контракт R1 (отступления запрещены):
+##  1) СТРЕЛКИ — бойцы с weapon == "sg71" (8 из 10: все, кроме пулемётчика и
+##     гранатомётчика). Не стреляют погибшие, отключённые (enabled=false) и
+##     подобравшие спецоружие.
+##  2) НАВЕДЕНИЕ ОБЩЕЕ НА ОТДЕЛЕНИЕ: при получении НОВОЙ цели-отряда (цели не
+##     было ИЛИ она сменилась) — один таймер aim_time (карточка sg71, 1.0 c).
+##     Все стрелки ждут его разом, патроны не тратятся. Потеря цели отменяет
+##     наведение; повторное обнаружение — наведение заново.
+##  3) ЛИЧНЫЙ ЦИКЛ: очередь burst_rounds патронов с интервалом
+##     60/fire_rate_rpm → случайная пауза burst_pause_min..burst_pause_max →
+##     следующая очередь. Первая очередь после наведения — со случайной
+##     стартовой задержкой 0..(burst_pause_max − burst_pause_min) из карточки
+##     оружия (против одновременного залпа; ≤ 0 → задержки нет).
+##  4) ЦЕЛЬ ОТРЯДА — скан раз в 1 c: ближайший вражеский отряд (по расстоянию
+##     ЦЕНТРОВ), у которого есть живой боец в view_radius от ЦЕНТРА нашего
+##     отряда и с чистой линией центр → боец по GridData (blockSight).
+##  5) ЦЕЛЬ СТРЕЛКА — случайный живой боец целевого отряда, видимый СТРЕЛКУ
+##     (линия позиция стрелка → позиция бойца чиста по сетке). Список видимых
+##     пересчитывается раз в 1 c. Стрелок ДЕРЖИТ выбранного, пока тот жив и
+##     виден; перевыбор — когда погиб/стал невидим.
+##  6) ШАНС — ОДИН раз на очередь, чистое сложение в ПУНКТАХ процента:
+##     percent = base + ranging + band + move (кламп 0..100), затем
+##     burst_rounds НЕЗАВИСИМЫХ бросков. Все броски — через _rng отряда.
+##     base — base_accuracy карточки ОТРЯДА. ПРИСТРЕЛКА (ranging) — ЛИЧНАЯ у
+##     каждого стрелка: min(его завершённых очередей × ranging_step, ranging_cap),
+##     то есть кап достигается за 8 его собственных очередей. Сброс пристрелки —
+##     у ВСЕХ стрелков при смене цели-отряда (включая потерю цели). Смена
+##     бойца-цели стрелка пристрелку НЕ сбрасывает.
+##  7) УРОН — каждый попавший патрон целиком ОДНОМУ случайному живому бойцу
+##     врага через существующий apply_damage (жертву выбирает он сам).
+##  8) БК — ОДНО число на отряд (ammo_pool), −1 за каждый выстрел.
+##  9) РЕЖИМЫ — FirePolicy.Mode, HOLD блокирует стрельбу, RETURN разрешает
+##     автоогонь только после первого попадания по отряду.
+## 11) ВИЗУАЛ — сигнал round_fired; симуляция от визуала не зависит.
+##
+## Стадия 2: цель-отряд считается ПОТЕРЯННОЙ, если её узел недействителен ИЛИ в
+## ней нет живых бойцов — проверяется и при выборе цели, и перед каждым выстрелом.
+##
+## Стадия 4: НАЗНАЧЕННАЯ ЦЕЛЬ (приказ атаки) имеет приоритет над автоподбором;
+## отряд стреляет только по ней, других врагов игнорирует. Цель потеряна —
+## приказ снимается, отряд возвращается к самостоятельному выбору.
+##
+## Числа баланса — ТОЛЬКО в data/*.json (карточка sg71). Raycast не используется:
+## видимость — только GridData.
+
+## Фазы личного цикла стрелка.
+const PHASE_NOT_ARMED := 0  ## ждёт ОБЩЕЕ наведение отделения
+const PHASE_FIRST_DELAY := 1  ## личная стартовая задержка 0..(пауза_max − пауза_min)
+const PHASE_FIRING := 2  ## идёт очередь
+const PHASE_PAUSE := 3  ## пауза между очередями
+
+## Каденс скана целей/видимых бойцов, с.
+const TARGET_SCAN_INTERVAL := 1.0
+
+## Режим огня отряда (FirePolicy.Mode), дефолт — «огонь без приказа».
+var _fire_policy: int = FirePolicy.Mode.FIRE_AT_WILL
+## Карточка винтовки sg71 (числа — из data/weapons.json).
+var _rifle: Dictionary = {}
+var _fire_initialized := false
+## БК — ОДИН пул на отряд.
+var _ammo_pool := 0
+## Общее на отряд наведение по текущей цели-отряду.
+var _aim_timer := 0.0
+var _aim_done := false
+var _aim_time := 0.0
+## Текущая цель-отряд (ссылка, не id: два отряда могут иметь один id).
+var _target_squad = null
+var _scan_timer := 0.0
+## Отряд получил попадание (RETURN_FIRE → автоогонь разрешён до конца боя).
+var _took_hit := false
+## Личное состояние стрелков — параллельные массивы по индексу бойца.
+var _shooter_phase := PackedByteArray()
+var _shooter_rounds := PackedInt32Array()
+var _shooter_timer := PackedFloat32Array()
+var _shooter_target := PackedInt32Array()
+var _shooter_roll_index := PackedInt32Array()
+## ПРИСТРЕЛКА — ЛИЧНАЯ у каждого стрелка (пункт 6): число ЗАВЕРШЁННЫХ очередей
+## этого стрелка. Сбрасывается всем при смене цели-отряда (включая потерю цели).
+var _shooter_bursts := PackedInt32Array()
+## Предброски попаданий текущей очереди (int -> PackedByteArray), по стрелку.
+var _shooter_rolls: Dictionary = {}
+## Видимые стрелку бойцы цели (int -> PackedInt32Array), пересчёт раз в 1 с.
+var _visible_by_shooter: Dictionary = {}
+## Время боя отряда (для самопроверки тайминга) и моменты ПЕРВЫХ очередей.
+var _combat_time := 0.0
+var _shooter_first_burst := PackedFloat32Array()
+
+# --- Сводка/журнал для теста ---
+var _rounds_fired := 0
+var _hits := 0
+## НОМИНАЛЬНЫЙ урон (попадания × урон за патрон) — как считает стрелок.
+var _damage_dealt := 0.0
+## ФАКТИЧЕСКИ снятый HP (с учётом «перебора» через ноль у последнего патрона).
+var _damage_applied := 0.0
+var _deaths := 0
+## Роли в порядке ФАКТИЧЕСКОЙ гибели бойцов (пишет InfantryPickup).
+var _death_log: Array[String] = []
+
+# --- Стадия 4: ПРИКАЗ АТАКИ ---
+## Назначенная цель (ссылка на отряд) — приоритет над автоподбором.
+var _ordered_target = null
+## true — приказ attack-move (двойной ПКМ): идти к точке, откуда цель видна.
+var _attack_move := false
+## Пауза между попытками построить путь attack-move, с. Поиск пути имеет бюджет
+## времени (GridData.SEARCH_TIME_BUDGET_MS) и под нагрузкой может не успеть —
+## тогда попытку ПОВТОРЯЕМ, а приказ НЕ снимаем (цель жива, просто нет пути).
+var _attack_move_cooldown := 0.0
+const ATTACK_MOVE_RETRY_PAUSE := 0.5
+
+
+# ==========================================================================
+# ИНИЦИАЛИЗАЦИЯ (зовёт InfantrySquad.setup)
+# ==========================================================================
+
+## Разложить карточку sg71 в поля огня и инициализировать состояние стрелков.
+func setup(squad) -> void:
+	var weapons_path: String = squad.weapons_path
+	var weapons := DataLoader.load_weapons(weapons_path)
+	var ordinary: String = squad.ORDINARY_WEAPON
+	_rifle = weapons.get(ordinary, {})
+	if _rifle.is_empty():
+		push_warning("InfantrySquad '%s': нет карточки оружия '%s' в %s" % [
+			squad.squad_id, ordinary, weapons_path])
+	_aim_time = maxf(float(_rifle.get("aim_time", 1.0)), 0.0)
+	# ЧИСТКА ДАННЫХ: пул БК винтовок — НА ОТРЯД, из карточки ОТРЯДА
+	# (<id оружия>_ammo_pool). У карточки оружия поля ammo_pool больше нет.
+	_ammo_pool = maxi(int(squad.squad_def.get(ordinary + "_ammo_pool", 0)), 0)
+	var count: int = squad.get_soldier_count()
+	_shooter_phase.resize(count)
+	_shooter_phase.fill(PHASE_NOT_ARMED)
+	_shooter_rounds.resize(count)
+	_shooter_rounds.fill(0)
+	_shooter_timer.resize(count)
+	_shooter_timer.fill(0.0)
+	_shooter_target.resize(count)
+	_shooter_target.fill(-1)
+	_shooter_roll_index.resize(count)
+	_shooter_roll_index.fill(0)
+	_shooter_first_burst.resize(count)
+	_shooter_first_burst.fill(-1.0)
+	# 1А: счётчик завершённых очередей КАЖДОГО стрелка (личная пристрелка).
+	_shooter_bursts.resize(count)
+	_shooter_bursts.fill(0)
+	_fire_initialized = true
+
+
+# ==========================================================================
+# ЕДИНАЯ ТОЧКА ВХОДА
+# ==========================================================================
+
+## ЕДИНАЯ ТОЧКА ВХОДА машины огня. В игре зовёт CombatDirector._process(delta),
+## в headless-тесте — сам тест (без дерева и без директора).
+## enemies: массив других InfantrySquad (директор раздаёт список врагов отряда).
+func tick_fire(squad, delta: float, enemies: Array) -> void:
+	if not squad.squad_initialized() or not _fire_initialized or delta <= 0.0:
+		return
+	# Тик движения/построения отряда. В игре его уже сделал _process отряда
+	# (SceneTree) ДО вызова машины огня — повторный тик запрещён флагом кадра;
+	# в headless-тесте узел вне дерева, поэтому двигает сам вызов огня.
+	squad.tick_movement_if_needed(delta)
+	_combat_time += delta
+
+	# --- Скан раз в 1 c: цель отряда + списки видимых бойцов у стрелков ---
+	_scan_timer -= delta
+	if _scan_timer <= 0.0:
+		_scan_timer = TARGET_SCAN_INTERVAL
+		_rescan_targets(squad, enemies)
+
+	# --- Стадия 2: цель потеряна (узел удалён ИЛИ живых бойцов нет) — сброс
+	# наведения и личных пристрелок немедленно, не дожидаясь скана 1 Гц ---
+	if _target_squad != null and (not is_instance_valid(_target_squad) \
+			or not _target_squad.has_alive_soldiers()):
+		_set_order_target(squad, null)
+
+	# --- Стадия 4: приказ атаки (назначенная цель / потеря цели) ---
+	_tick_attack_order(squad, delta)
+
+	# --- ОБЩЕЕ наведение отделения (патроны не тратятся) ---
+	if _target_squad != null and not _aim_done:
+		_aim_timer += delta
+		if _aim_timer >= _aim_time:
+			_aim_done = true
+
+	# HOLD — полный блок стрельбы (циклы стоят на месте, патроны целы).
+	if _fire_policy == FirePolicy.Mode.HOLD_FIRE:
+		return
+	# Стадия 4: назначенная цель в «ответном» режиме стреляет без ожидания
+	# попадания по отряду (игрок прямо указал цель) — FirePolicy.allows_fire.
+	if not _auto_fire_allowed():
+		return
+	_tick_shooters(squad, delta)
+
+
+## Разрешён ли автоогонь в текущем режиме. RETURN_FIRE — только после первого
+## попадания по отряду (флаг ставит apply_damage) и до конца боя.
+## Приказ атаки (назначенная цель) действует и в «ответном» режиме: игрок прямо
+## указал цель (FirePolicy.allows_fire(mode, manual_order=true)); HOLD блокирует.
+func _auto_fire_allowed() -> bool:
+	return FirePolicy.allows_fire(_fire_policy, _ordered_target != null) \
+		or (_fire_policy == FirePolicy.Mode.RETURN_FIRE and _took_hit)
+
+
+# ==========================================================================
+# СТАДИЯ 4 — ПРИКАЗ АТАКИ
+# ==========================================================================
+
+## Назначить цель приказом (ПКМ по врагу / двойной ПКМ — attack-move).
+func set_attack_order(squad, target, attack_move: bool) -> void:
+	_ordered_target = target
+	_attack_move = attack_move
+	_set_order_target(squad, target)
+
+
+## Снять приказ атаки (СТОП, новый приказ движения, потеря цели).
+func clear_attack_order() -> void:
+	_ordered_target = null
+	_attack_move = false
+
+
+## true — цель видна ИЗ ЗАДАННОЙ ТОЧКИ (центр отряда, если точка не задана):
+## у цели есть живой боец в пределах view_radius с чистой линией по сетке.
+## Нужно приказу attack-move (Стадия 4C) и скану целей.
+func is_visible_from(squad, target, from_point: Vector3 = Vector3.INF) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	if not target.has_alive_soldiers():
+		return false
+	var origin: Vector3 = squad.squad_anchor() if from_point == Vector3.INF else from_point
+	var view_radius: float = squad.get_view_radius()
+	for index in range(target.get_soldier_count()):
+		if not target.soldier_alive(index):
+			continue
+		var point: Vector3 = target.soldier_position(index)
+		if squad.flat_distance(origin, point) > view_radius:
+			continue
+		if _line_clear(squad, origin, point):
+			return true
+	return false
+
+
+## Есть ли действующий приказ атаки.
+func has_attack_order() -> bool:
+	return _ordered_target != null
+
+
+## Текущая цель-отряд (приказ атаки или автоподбор) — для теста/отладки.
+func get_target_squad():
+	return _target_squad
+
+
+## Тик приказа атаки: потеря цели снимает приказ; attack-move при закрытой линии
+## ведёт отряд к точке, откуда цель видна (обычным шагом, путь — по сетке).
+func _tick_attack_order(squad, delta: float) -> void:
+	if _attack_move_cooldown > 0.0:
+		_attack_move_cooldown = maxf(_attack_move_cooldown - delta, 0.0)
+	if _ordered_target == null:
+		return
+	if not is_instance_valid(_ordered_target) or not _ordered_target.has_alive_soldiers():
+		_lose_ordered_target(squad)
+		return
+	# Attack-move: отряд стоит, а цель не видна из центра — идти к видимой точке.
+	# Пока отряд идёт, повторный приказ не выдаётся (движение не перебивается).
+	if _attack_move and squad.is_stopped() and not _has_visible_soldier(squad, _ordered_target):
+		if _attack_move_cooldown > 0.0:
+			return
+		if not squad.order_attack_move(_ordered_target):
+			# Точки, откуда цель видна, сейчас не нашлось (в т.ч. поиск пути не
+			# уложился в бюджет): приказ НЕ снимаем — пробуем снова. Если цель
+			# жива, приказ снимается только по её потере.
+			_attack_move_cooldown = ATTACK_MOVE_RETRY_PAUSE
+			return
+		_attack_move_cooldown = ATTACK_MOVE_RETRY_PAUSE
+
+
+## Потеря назначенной цели: приказ снимается, при attack-move отряд
+## останавливается там, где стоит (Стадия 4C).
+func _lose_ordered_target(squad) -> void:
+	var was_move := _attack_move
+	_ordered_target = null
+	_attack_move = false
+	_set_order_target(squad, null)
+	if was_move:
+		squad.stop_all_orders()
+	squad.resume_queued_orders()
+
+
+# ==========================================================================
+# ЦЕЛЬ ОТРЯДА И ВИДИМОСТЬ (только сетка, без лучей)
+# ==========================================================================
+
+## Скан раз в 1 c: перевыбор цели-отряда и пересчёт видимости для стрелков.
+func _rescan_targets(squad, enemies: Array) -> void:
+	var candidate = _pick_enemy_squad(squad, enemies)
+	if candidate != _target_squad:
+		_set_order_target(squad, candidate)
+	if _target_squad == null:
+		_visible_by_shooter.clear()
+		return
+	_refresh_visibility(squad)
+
+
+## Ближайший вражеский отряд (по расстоянию ЦЕНТРОВ), у которого есть хотя бы
+## один живой боец в нашем view_radius и с чистой линией от нашего ЦЕНТРА.
+## Стадия 4: при назначенной цели автоподбор не работает — только она.
+func _pick_enemy_squad(squad, enemies: Array):
+	if _ordered_target != null:
+		if not is_instance_valid(_ordered_target) or not _ordered_target.has_alive_soldiers():
+			return null
+		return _ordered_target
+	var best = null
+	var best_distance := INF
+	for entry in enemies:
+		var other = entry
+		if other == null or not is_instance_valid(other) or other == squad:
+			continue
+		if other.team == squad.team:
+			continue
+		if not other.has_alive_soldiers():
+			continue
+		var distance: float = squad.flat_distance(squad.squad_anchor(), other.get_center())
+		if distance >= best_distance:
+			continue
+		if not _has_visible_soldier(squad, other):
+			continue
+		best_distance = distance
+		best = other
+	return best
+
+
+## Есть ли у отряда other живой боец в нашем view_radius с чистой линией от
+## нашего ЦЕНТРА (пункты 4а и 4б).
+func _has_visible_soldier(squad, other) -> bool:
+	return is_visible_from(squad, other)
+
+
+## Чиста ли линия мира по сетке (blockSight). Сетки нет — считаем чистотой
+## (headless-тест без стен задаёт grid всегда; null — режим «препятствий нет»).
+func _line_clear(squad, from_world: Vector3, to_world: Vector3) -> bool:
+	var grid: GridData = squad.grid_data()
+	if grid == null:
+		return true
+	return grid.line_clear_world(from_world, to_world)
+
+
+## Смена цели-отряда: наведение заново, ЛИЧНАЯ пристрелка всех стрелков в ноль
+## (ПУНКТ 6: сброс при смене цели-отряда, включая потерю цели).
+func _set_order_target(squad, next) -> void:
+	if next == _target_squad:
+		return
+	_target_squad = next
+	_aim_timer = 0.0
+	_aim_done = false
+	_visible_by_shooter.clear()
+	for index in range(_shooter_target.size()):
+		_shooter_target[index] = -1
+		if index < _shooter_bursts.size():
+			_shooter_bursts[index] = 0
+
+
+## Раз в 1 c: список видимых СТРЕЛКУ бойцов цели и удержание/перевыбор цели
+## стрелка (случайный видимый; перевыбор — только если текущий погиб/невидим).
+func _refresh_visibility(squad) -> void:
+	_visible_by_shooter.clear()
+	if _target_squad == null or not is_instance_valid(_target_squad):
+		for index in range(_shooter_target.size()):
+			_shooter_target[index] = -1
+		return
+	var positions: PackedVector3Array = squad.squad_positions()
+	var enemy_alive: Array[int] = []
+	for index in range(_target_squad.get_soldier_count()):
+		if _target_squad.soldier_alive(index):
+			enemy_alive.append(index)
+	for index in range(squad.get_soldier_count()):
+		if not _is_shooter(squad, index):
+			_shooter_target[index] = -1
+			continue
+		var visible := PackedInt32Array()
+		for enemy_index in enemy_alive:
+			if _line_clear(squad, positions[index],
+					_target_squad.soldier_position(enemy_index)):
+				visible.append(enemy_index)
+		_visible_by_shooter[index] = visible
+		var held := _shooter_target[index]
+		if held >= 0 and visible.has(held) and _target_squad.soldier_alive(held):
+			continue
+		if visible.is_empty():
+			_shooter_target[index] = -1
+		else:
+			_shooter_target[index] = visible[squad.rng().randi_range(0, visible.size() - 1)]
+
+
+# ==========================================================================
+# ЛИЧНЫЙ ЦИКЛ СТРЕЛКОВ
+# ==========================================================================
+
+## Стрелок: жив, включён, weapon == sg71 (подобравший спецоружие уже не стрелок).
+func _is_shooter(squad, index: int) -> bool:
+	var soldiers: Array[Dictionary] = squad.soldiers_data()
+	if index < 0 or index >= soldiers.size():
+		return false
+	if not squad.soldier_alive(index):
+		return false
+	if not bool(soldiers[index].get("enabled", true)):
+		return false
+	return str(soldiers[index].get("weapon", "")) == squad.ORDINARY_WEAPON
+
+
+func _tick_shooters(squad, delta: float) -> void:
+	var burst := _burst_rounds()
+	var interval := _burst_interval()
+	for index in range(squad.get_soldier_count()):
+		if not _is_shooter(squad, index):
+			# Сменил оружие / погиб / отключён — личный цикл сбрасывается.
+			_shooter_phase[index] = PHASE_NOT_ARMED
+			_shooter_rounds[index] = 0
+			_shooter_target[index] = -1
+			continue
+
+		var phase := int(_shooter_phase[index])
+
+		if phase == PHASE_NOT_ARMED:
+			# Пункт 2: все стрелки ждут ОБЩЕЕ наведение отделения разом.
+			if not _aim_done:
+				continue
+			# Пункт 3: личная стартовая задержка против одновременного залпа.
+			# 1Б: граница задержки — ИЗ КАРТОЧКИ ОРУЖИЯ (burst_pause_max −
+			# burst_pause_min); ≤ 0 → задержки нет. Числа баланса в коде нет.
+			_shooter_phase[index] = PHASE_FIRST_DELAY
+			_shooter_timer[index] = squad.rng().randf_range(0.0, _first_burst_delay_max())
+			phase = PHASE_FIRST_DELAY
+
+		if phase == PHASE_PAUSE:
+			# Пункт 3: случайная пауза между очередями, у каждого стрелка своя.
+			_shooter_timer[index] -= delta
+			if _shooter_timer[index] > 0.0:
+				continue
+			_shooter_phase[index] = PHASE_FIRING
+			_shooter_rounds[index] = 0
+			_shooter_timer[index] = 0.0
+			phase = PHASE_FIRING
+
+		if phase == PHASE_FIRST_DELAY:
+			_shooter_timer[index] -= delta
+			if _shooter_timer[index] > 0.0:
+				continue
+			_shooter_phase[index] = PHASE_FIRING
+			_shooter_rounds[index] = 0
+			_shooter_timer[index] = 0.0
+			phase = PHASE_FIRING
+
+		# --- ФАЗА ОГНЯ: очередь burst_rounds с интервалом 60/fire_rate_rpm ---
+		if not _shooter_has_target(squad, index):
+			# Пункт 5: нет видимого бойца — не стреляем и патроны НЕ тратим.
+			# Начатая очередь прерывается и уходит в свою паузу.
+			if _shooter_rounds[index] > 0 or _shooter_phase[index] != PHASE_PAUSE:
+				_shooter_rounds[index] = 0
+				_shooter_phase[index] = PHASE_PAUSE
+				_shooter_timer[index] = _roll_burst_pause(squad)
+			continue
+
+		_shooter_timer[index] -= delta
+		if _shooter_timer[index] > 0.0:
+			continue
+
+		if _shooter_rounds[index] <= 0:
+			# Пункт 6: шанс считается ОДИН раз на очередь — броски сразу все.
+			_shooter_rolls[index] = _roll_burst(squad, _burst_chance(squad, index))
+			_shooter_roll_index[index] = 0
+		_shooter_timer[index] += interval
+
+		_fire_round(squad, index, _round_hits(index))
+
+		_shooter_rounds[index] += 1
+		if _shooter_rounds[index] >= burst:
+			# Очередь ЭТОГО стрелка ЗАВЕРШЕНА: растёт ЕГО личная пристрелка.
+			_shooter_rounds[index] = 0
+			_shooter_phase[index] = PHASE_PAUSE
+			_shooter_timer[index] = _roll_burst_pause(squad)
+			_shooter_bursts[index] += 1
+
+
+## Есть ли у стрелка живой видимый боец цели (условие выстрела, пункт 5).
+## Стадия 2: цель-отряд потеряна, если её узел недействителен или в ней нет живых.
+func _shooter_has_target(squad, index: int) -> bool:
+	if _target_squad == null or not is_instance_valid(_target_squad):
+		return false
+	if not _target_squad.has_alive_soldiers():
+		return false
+	var victim := _shooter_target[index]
+	return victim >= 0 and _target_squad.soldier_alive(victim)
+
+
+## Один выстрел стрелка: расход патрона (попал/промах), сигнал визуалу, урон.
+func _fire_round(squad, shooter_index: int, hit: bool) -> void:
+	# Пункт 8: пул пуст — стрельбы нет (патрон не тратится и не «сгорает»).
+	if _ammo_pool <= 0:
+		return
+	var victim := _shooter_target[shooter_index]
+	if _target_squad == null or not is_instance_valid(_target_squad):
+		return
+	# Стадия 2: перед КАЖДЫМ выстрелом цель проверяется на живость целиком.
+	if not _target_squad.has_alive_soldiers():
+		return
+	if victim < 0 or not _target_squad.soldier_alive(victim):
+		return
+
+	_ammo_pool -= 1
+	_rounds_fired += 1
+	if _shooter_first_burst[shooter_index] < 0.0:
+		_shooter_first_burst[shooter_index] = _combat_time
+	squad.ammo_changed.emit()
+	var positions: PackedVector3Array = squad.squad_positions()
+	squad.round_fired.emit(
+		positions[shooter_index], _target_squad.soldier_position(victim), hit)
+	if not hit:
+		return
+	_hits += 1
+	# Пункт 7: урон целиком одному случайному живому бойцу врага (жертву
+	# выбирает сам apply_damage — подбор оружия и роли уже реализованы там).
+	var damage := _damage_per_round() * CombatMath.ap_multiplier(
+		_rifle_ap(), float(_target_squad.squad_def.get("armor", 0.0)))
+	if damage <= 0.0:
+		return
+	_damage_dealt += damage
+	var result: Dictionary = _target_squad.apply_damage(damage)
+	# Фактически снятый HP (последний патрон по бойцу может «перебрать» ноль).
+	_damage_applied += float(result.get("applied", 0.0))
+
+
+# ==========================================================================
+# ЧИСЛА ИЗ КАРТОЧКИ ОРУЖИЯ (никаких чисел баланса в коде)
+# ==========================================================================
+
+func _burst_rounds() -> int:
+	return maxi(int(_rifle.get("burst_rounds", 1)), 1)
+
+
+func _burst_interval() -> float:
+	var rpm := maxf(float(_rifle.get("fire_rate_rpm", 0.0)), 0.001)
+	return 60.0 / rpm
+
+
+func _roll_burst_pause(squad) -> float:
+	var low := float(_rifle.get("burst_pause_min", 0.0))
+	var high := maxf(float(_rifle.get("burst_pause_max", low)), low)
+	return squad.rng().randf_range(low, high)
+
+
+## 1Б: верхняя граница ЛИЧНОЙ стартовой задержки первой очереди — ИЗ КАРТОЧКИ
+## ОРУЖИЯ: burst_pause_max − burst_pause_min. ≤ 0 → задержки нет (0.0).
+func _first_burst_delay_max() -> float:
+	var low := float(_rifle.get("burst_pause_min", 0.0))
+	var high := maxf(float(_rifle.get("burst_pause_max", low)), low)
+	return maxf(high - low, 0.0)
+
+
+func _damage_per_round() -> float:
+	return maxf(float(_rifle.get("damage_per_round", 0.0)), 0.0)
+
+
+func _rifle_ap() -> float:
+	return float(_rifle.get("ap", 0.0))
+
+
+func _ranging_step() -> float:
+	return maxf(float(_rifle.get("ranging_step", 0.0)), 0.0)
+
+
+func _ranging_cap() -> float:
+	return maxf(float(_rifle.get("ranging_cap", 0.0)), 0.0)
+
+
+## Пункт 6: percent = base + ranging + band + move, кламп 0..100, затем /100.
+## Считается ОДИН раз на очередь, для конкретного СТРЕЛКА и его цели.
+func _burst_chance(squad, shooter_index: int) -> float:
+	if _target_squad == null or not is_instance_valid(_target_squad):
+		return 0.0
+	var victim := _shooter_target[shooter_index]
+	if victim < 0:
+		return 0.0
+	var positions: PackedVector3Array = squad.squad_positions()
+	var distance: float = squad.flat_distance(
+		positions[shooter_index], _target_squad.soldier_position(victim))
+	return clampf(
+		_accuracy_percent(squad, _shooter_accuracy(squad), distance, shooter_index),
+		0.0, 100.0) / 100.0
+
+
+## Пункт 6: percent = base + ranging(CТРЕЛКА) + band + move, кламп 0..100.
+func _accuracy_percent(squad, base_points: float, distance: float,
+		shooter_index: int) -> float:
+	var percent := base_points + _shooter_ranging(shooter_index)
+	percent += CombatMath.distance_bonus(
+		distance,
+		_rifle.get("dist_bands", []),
+		_rifle.get("band_bonus", []),
+		float(_rifle.get("fixed_magnification_min", 0.0))
+	)
+	# Пункт 6: move = move_penalty, если отряд движется.
+	if squad.is_moving():
+		percent += float(_rifle.get("move_penalty", 0.0))
+	return percent
+
+
+## Пункт 6 + 1А: пристрелка ЛИЧНАЯ, ПУНКТЫ процента:
+## min(завершённых очередей стрелка × ranging_step, ranging_cap).
+func _shooter_ranging(index: int) -> float:
+	if index < 0 or index >= _shooter_bursts.size():
+		return 0.0
+	return minf(float(_shooter_bursts[index]) * _ranging_step(), _ranging_cap())
+
+
+## Точность стрелка в ПУНКТАХ: base_accuracy карточки ОТРЯДА (fallback 50).
+func _shooter_accuracy(squad) -> float:
+	return float(squad.squad_def.get("base_accuracy", 50.0))
+
+
+## Все burst_rounds бросков очереди разом (детерминизм: _rng отряда).
+func _roll_burst(squad, chance: float) -> PackedByteArray:
+	var rolls := PackedByteArray()
+	var count := _burst_rounds()
+	rolls.resize(count)
+	var rng: RandomNumberGenerator = squad.rng()
+	for index in range(count):
+		rolls[index] = 1 if rng.randf() < chance else 0
+	return rolls
+
+
+## Следующий бросок очереди; броски кончились — промах (страховка).
+func _round_hits(shooter_index: int) -> bool:
+	var rolls: Variant = _shooter_rolls.get(shooter_index)
+	if typeof(rolls) != TYPE_PACKED_BYTE_ARRAY:
+		return false
+	var list: PackedByteArray = rolls
+	var cursor := int(_shooter_roll_index[shooter_index])
+	if cursor < 0 or cursor >= list.size():
+		return false
+	_shooter_roll_index[shooter_index] = cursor + 1
+	return list[cursor] == 1
+
+
+# ==========================================================================
+# ПУБЛИЧНЫЙ API ОГНЯ (HUD / тест / директор) — отряд отдаёт его обёртками
+# ==========================================================================
+
+## Текущий режим огня отряда.
+func get_fire_policy() -> FirePolicy.Mode:
+	return _fire_policy
+
+
+## R1: индекс режима в порядке BattleHUD.FIRE_MODES = ["НЕ СТРЕЛЯТЬ",
+## "ОТВЕТНЫЙ ОГОНЬ", "ОГОНЬ БЕЗ ПРИКАЗА"] → HOLD/RETURN/FIRE_AT_WILL.
+## Enum FirePolicy идёт в другом порядке (FIRE_AT_WILL=0), поэтому перевод явный.
+func fire_mode_hud_index() -> int:
+	match _fire_policy:
+		FirePolicy.Mode.HOLD_FIRE:
+			return 0
+		FirePolicy.Mode.RETURN_FIRE:
+			return 1
+		_:
+			return 2
+
+
+## Переключить режим огня отряда. HOLD полностью блокирует стрельбу.
+func set_fire_policy(mode: FirePolicy.Mode) -> void:
+	if _fire_policy == int(mode):
+		return
+	_fire_policy = int(mode)
+
+
+## Отряд получил попадание: режим «ответный огонь» разрешает автоогонь
+## (пункт 9); до конца боя флаг больше не сбрасывается.
+func note_took_hit() -> void:
+	_took_hit = true
+
+
+## Учесть гибель бойца: счётчик и журнал ролей в порядке ФАКТИЧЕСКОЙ гибели.
+func note_death(role: String) -> void:
+	_deaths += 1
+	_death_log.append(role)
+
+
+## Роли в порядке ФАКТИЧЕСКОЙ гибели бойцов (для теста/сводки).
+func get_death_log() -> Array:
+	return _death_log.duplicate()
+
+
+## Реальный остаток общего пула БК отряда (HUD показывает его).
+func get_ammo_pool() -> int:
+	return _ammo_pool
+
+
+## Сводка огня — для теста и лога боя.
+func get_fire_summary() -> Dictionary:
+	return {
+		"rounds": _rounds_fired,
+		"hits": _hits,
+		"ammo": _ammo_pool,
+		"deaths": _deaths,
+		"damage_dealt": _damage_dealt,
+		"damage_applied": _damage_applied,
+	}
+
+
+## Время боя отряда, с (для самопроверки тайминга в тесте).
+func get_combat_time() -> float:
+	return _combat_time
+
+
+## Момент ПЕРВОГО выстрела отряда, с; -1 — выстрелов не было (тест R1).
+func get_first_shot_time() -> float:
+	var first := -1.0
+	for value in _shooter_first_burst:
+		if value < 0.0:
+			continue
+		if first < 0.0 or value < first:
+			first = value
+	return first
+
+
+## Разброс моментов ПЕРВЫХ ОЧЕРЕДЕЙ стрелков отряда, с (max − min).
+## 0.0 — стрелков меньше двух (разброса нет по определению). Нужен критерию D:
+## против одновременного залпа каждая первая очередь имеет свою задержку.
+func get_first_burst_spread() -> float:
+	var low := INF
+	var high := -INF
+	for value in _shooter_first_burst:
+		if value < 0.0:
+			continue
+		low = minf(low, value)
+		high = maxf(high, value)
+	if low == INF or high == -INF:
+		return 0.0
+	return high - low
+
+
+## ТЕСТ: моменты первых очередей каждого стрелка (по индексу бойца), -1 — не стрелял.
+func get_first_burst_times() -> Array:
+	var result: Array = []
+	for value in _shooter_first_burst:
+		result.append(float(value))
+	return result

@@ -1,0 +1,4 @@
+SCRIPT ERROR: Invalid call 'String' constructor: 0/500
+   at: _initialize (res://_tmp_check_ds.gd:23)
+   GDScript backtrace (most recent call first):
+       [0] _initialize (res://_tmp_check_ds.gd:23)

@@ -3,19 +3,24 @@ extends RefCounted
 ## UI-3: тонкий whitelist-адаптер data/weapons.json для нижней полосы отряда.
 ##
 ## Читает ТОЛЬКО пер-выстрел-нейтральные поля:
-##   id, name, type, enabled, ammo_pool, belt_capacity, spare_belts,
+##   id, name, type, enabled, belt_capacity, spare_belts,
 ##   default_fire_mode, fire_modes (только ключи режимов).
 ## R1-поля (damage_per_cycle, rounds_per_subpacket, suppression_per_subpacket,
 ## damage_per_packet, rifle_math) НЕ читаются — адаптер переживёт перезапись
-## weapons.json под per-shot (имя/класс/пул/обойма от модели огня не зависят).
+## weapons.json под per-shot (имя/класс от модели огня не зависят).
+##
+## ЧИСТКА ДАННЫХ: ammo_pool винтовок в карточке оружия больше НЕТ — максимум БК
+## винтовок приходит из карточки ОТРЯДА (sg71_ammo_pool) через get_ui_data().
 ##
 ## Класс оружия (kind): если в доке есть поле "type" — берём его ("rifle"/"mg").
 ## Если поля нет — выводим: есть belt_capacity/spare_belts/fire_modes → "mg";
 ## иначе есть ammo_pool → "rifle"; иначе "other".
+## sg71 остаётся "rifle" по ветке "type": "rifle" (она срабатывает ПЕРВОЙ).
 ## Один MG = один блок: for_squad() схлопывает дубли id, режимы (long/short)
 ## переключаются в Б4, а не отдельными блоками оружия.
 
-const DATA_PATH := "res://data/weapons.json"
+## Юнит-2: данные по фракциям — фракция → род войск → тип отделения.
+const DATA_PATH := "res://data/nsr/infantry/rifle_squad/weapons.json"
 const RIFLE_KIND := "rifle"
 const MG_KIND := "mg"
 const OTHER_KIND := "other"
@@ -56,7 +61,6 @@ static func _adapt(w: Dictionary) -> Dictionary:
 		"name": String(w.get("name", "?")),
 		"kind": _kind_of(w),
 		"enabled": bool(w.get("enabled", true)),
-		"ammo_pool": int(w.get("ammo_pool", 0)),
 		"belt_capacity": int(w.get("belt_capacity", 0)),
 		"spare_belts": int(w.get("spare_belts", 0)),
 		"default_fire_mode": String(w.get("default_fire_mode", "")),
@@ -87,12 +91,14 @@ static func by_id(id: String) -> Dictionary:
 	return {}
 
 
-## Максимальный БК блока: винтовка — общий пул ammo_pool; MG — лента + запасные
-## ленты (belt_capacity * (1 + spare_belts)).
+## Максимальный БК блока: MG — лента + запасные ленты
+## (belt_capacity * (1 + spare_belts)). Для винтовки здесь 0: максимум БК
+## винтовок приходит из карточки ОТРЯДА (sg71_ammo_pool) через get_ui_data(),
+## потому что пул БК — свойство отряда, а не оружия.
 static func capacity(entry: Dictionary) -> int:
 	if String(entry.get("kind", "")) == MG_KIND:
 		return int(entry.get("belt_capacity", 0)) * (1 + int(entry.get("spare_belts", 0)))
-	return int(entry.get("ammo_pool", 0))
+	return 0
 
 
 ## Блоки оружия для состава отряда (список id). Порядок: базовое (rifle) первым,

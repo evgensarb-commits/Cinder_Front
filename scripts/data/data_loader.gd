@@ -6,11 +6,13 @@ extends RefCounted
 
 
 const GRID_PATH := "res://data/grid.json"
-const SOLDIERS_PATH := "res://data/soldiers.json"
-const SQUADS_PATH := "res://data/squads.json"
-const WEAPONS_PATH := "res://data/weapons.json"
+## Юнит-2: данные отделения живут по фракциям: фракция → род войск → тип отделения.
+## В папке только числа; код механики — в scripts/.
+## ЧИСТКА ДАННЫХ: один отряд = один файл. Карточка отряда (со встроенным
+## ростером "soldiers") лежит рядом с weapons.json и читается load_squads(папка).
+const SQUAD_DATA_DIR := "res://data/nsr/infantry/rifle_squad"
+const WEAPONS_PATH := SQUAD_DATA_DIR + "/weapons.json"
 const STRUCTURES_PATH := "res://data/structures.json"
-const TARGETS_PATH := "res://data/target_dummy.json"
 const COVERS_PATH := "res://data/cover.json"
 
 
@@ -54,14 +56,31 @@ static func _load_indexed(path: String, root_key: String) -> Dictionary:
 	return result
 
 
-## id бойца -> словарь бойца (MECHANICS.md §11 — Soldier).
-static func load_soldiers(path: String = SOLDIERS_PATH) -> Dictionary:
-	return _load_indexed(path, "soldiers")
-
-
 ## id отделения -> словарь отделения (MECHANICS.md §11 — Squad).
-static func load_squads(path: String = SQUADS_PATH) -> Dictionary:
-	return _load_indexed(path, "squads")
+## ЧИСТКА ДАННЫХ: path — ПАПКА фракции. Один отряд = один файл: читаются все
+## *.json в папке, КРОМЕ weapons.json (это карточки оружия, не отряды).
+## Файл без "id" — push_warning и пропуск; пустой/битый JSON — через load_json.
+static func load_squads(path: String = SQUAD_DATA_DIR) -> Dictionary:
+	var result: Dictionary = {}
+	var dir := DirAccess.open(path)
+	if dir == null:
+		push_warning("DataLoader: папка отрядов не найдена — %s" % path)
+		return result
+	for file_name in dir.get_files():
+		if not file_name.ends_with(".json"):
+			continue
+		if file_name == "weapons.json":
+			continue
+		var file_path := path.path_join(file_name)
+		var item := load_json(file_path)
+		if item.is_empty():
+			continue
+		var id := str(item.get("id", ""))
+		if id.is_empty():
+			push_warning("DataLoader: карточка отряда без id пропущена в %s" % file_path)
+			continue
+		result[id] = item
+	return result
 
 
 ## id оружия -> словарь оружия (MECHANICS.md §11 — Weapon, M2.2/M2.3).
@@ -79,28 +98,5 @@ static func load_covers(path: String = COVERS_PATH) -> Dictionary:
 	return _load_indexed(path, "covers")
 
 
-## Отряды-заглушки для обнаружения/атаки (M2.1): {squads: [...], soldiers: [...]}.
-## Возвращает {"squads": Dictionary id->def, "soldiers": Dictionary id->def}.
-static func load_targets(path: String = TARGETS_PATH) -> Dictionary:
-	var root := load_json(path)
-	var squads: Dictionary = {}
-	var soldiers: Dictionary = {}
-	var squad_list: Variant = root.get("targets", [])
-	if typeof(squad_list) == TYPE_ARRAY:
-		for entry in squad_list:
-			if typeof(entry) != TYPE_DICTIONARY:
-				continue
-			var item: Dictionary = entry
-			var id := str(item.get("id", ""))
-			if not id.is_empty():
-				squads[id] = item
-	var soldier_list: Variant = root.get("soldiers", [])
-	if typeof(soldier_list) == TYPE_ARRAY:
-		for entry in soldier_list:
-			if typeof(entry) != TYPE_DICTIONARY:
-				continue
-			var item: Dictionary = entry
-			var id := str(item.get("id", ""))
-			if not id.is_empty():
-				soldiers[id] = item
-	return {"squads": squads, "soldiers": soldiers}
+## Отряды-заглушки для обнаружения/атаки (M2.1) убраны: файл-мишень
+## data/target_dummy.json удалён вместе с тестовым полигоном (Юнит-2).

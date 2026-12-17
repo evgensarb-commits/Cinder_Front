@@ -1,0 +1,164 @@
+{
+  "_superseded_by": "БОЛЬШЕ НЕ SUPERSEDED: R1 (огонь = ПЕР-ВЫСТРЕЛ) от 2026-12 — актуальная база. Спецификация — README.md; расчёт — scripts/units/infantry_squad.gd, секция «ОГОНЬ СТРЕЛКОВ (R1)». Модель компрессии стволов ОТМЕНЕНА.",
+  "_meta": {
+    "note": "R1 — оружие. Все числа — из спецификации этапа, не из кода.",
+    "groups": "4 группы оружия: rifles / mg / rpg / ugl. Активны rifles и mg.",
+    "rifle_math": "R1: винтовка стреляет ПЕР-ВЫСТРЕЛ. Цикл стрелка: burst_rounds патронов с интервалом 60/fire_rate_rpm → пауза burst_pause_min..burst_pause_max. Первая очередь — со стартовой задержкой 0..(burst_pause_max − burst_pause_min). Шанс — ОДИН раз на очередь: base + ranging + band + move (ПУНКТЫ процента), затем burst_rounds независимых бросков. Пристрелка — ЛИЧНАЯ у стрелка. Урон попадания = damage_per_round × CombatMath.ap_multiplier(ap, armor цели).",
+    "ammo": "Пул БК винтовок — НЕ здесь: он на ОТРЯД, поле sg71_ammo_pool в карточке отряда. У другого отряда будут другие числа.",
+    "mg_math": "Пулемёт НЕ переписан в R1: свои поля (лента, режимы) остаются, расчёт — отдельная задача.",
+    "accuracy_units": "band_bonus, move_penalty — ПУНКТЫ процента. База шанса попадания — base_accuracy карточки ОТРЯДА (squad_nsr_rifle.json / test_dummy.json), одна на отделение.",
+    "cover": "Укрытие/подавление в R1 НЕ вводятся."
+  },
+  "weapons": [
+    {
+      "id": "sg71",
+      "name": "SG-71",
+      "type": "rifle",
+      "group": "rifles",
+      "enabled": true,
+      "caliber": "placeholder",
+      "tags": [
+        "rifle"
+      ],
+      "fire_rate_rpm": 650,
+      "burst_rounds": 3,
+      "burst_pause_min": 1.0,
+      "burst_pause_max": 2.5,
+      "aim_time": 1.0,
+      "damage_per_round": 10.0,
+      "ranging_step": 2.5,
+      "ranging_cap": 20.0,
+      "ap": 10,
+      "can_fire_on_move": true,
+      "move_penalty": -10,
+      "dist_bands": [
+        350.0,
+        550.0,
+        600.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50
+    },
+    {
+      "id": "mg71",
+      "name": "MG-71",
+      "type": "mg",
+      "group": "mg",
+      "enabled": true,
+      "caliber": "placeholder",
+      "tags": [
+        "mg"
+      ],
+      "damage_per_packet": 0.25,
+      "ap": 10,
+      "aim_time": 1.5,
+      "belt_capacity": 250,
+      "reload_time": 8.0,
+      "spare_belts": 2,
+      "dist_bands": [
+        350.0,
+        550.0,
+        700.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "can_fire_on_move": false,
+      "move_penalty": -20.0,
+      "default_fire_mode": "long",
+      "fire_modes": {
+        "long": {
+          "interval": 0.5,
+          "rounds_per_packet": 10,
+          "accuracy_modifier": -20.0,
+          "suppression_per_packet": 5.0
+        },
+        "short": {
+          "interval": 0.5,
+          "rounds_per_packet": 5,
+          "accuracy_modifier": 10.0,
+          "suppression_per_packet": 2.5
+        }
+      },
+      "cover_ignore": 0.0,
+      "_belt_math": "Лента 250 делится нацело: long 10 → 25 пакетов, short 5 → 50 пакетов. Остатка нет."
+    },
+    {
+      "id": "rpg_placeholder",
+      "name": "RPG (placeholder)",
+      "type": "rpg",
+      "group": "rpg",
+      "enabled": false,
+      "caliber": "placeholder",
+      "tags": [
+        "anti_tank"
+      ],
+      "damage_per_cycle": 0.0,
+      "ap": 30,
+      "base_interval": 8.0,
+      "interval_step": 0.0,
+      "interval_floor": 2.0,
+      "aim_time": 2.0,
+      "dist_bands": [
+        150.0,
+        300.0,
+        400.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "can_fire_on_move": false,
+      "move_penalty": -20.0,
+      "rounds_per_subpacket": 1,
+      "ammo_pool": 0,
+      "has_reload": true,
+      "suppression_per_subpacket": 2.0,
+      "cover_ignore": 0.0
+    },
+    {
+      "id": "ag71",
+      "name": "AG-71 (placeholder)",
+      "type": "ugl",
+      "group": "ugl",
+      "enabled": false,
+      "caliber": "placeholder",
+      "tags": [
+        "ugl"
+      ],
+      "damage_per_cycle": 0.0,
+      "ap": 20,
+      "base_interval": 5.0,
+      "interval_step": 0.0,
+      "interval_floor": 2.0,
+      "aim_time": 1.5,
+      "dist_bands": [
+        100.0,
+        250.0,
+        350.0
+      ],
+      "band_bonus": [
+        10.0,
+        0.0,
+        -10.0
+      ],
+      "fixed_magnification_min": 50.0,
+      "can_fire_on_move": false,
+      "move_penalty": -20.0,
+      "rounds_per_subpacket": 1,
+      "ammo_pool": 0,
+      "has_reload": true,
+      "suppression_per_subpacket": 2.0,
+      "cover_ignore": 0.0
+    }
+  ]
+}

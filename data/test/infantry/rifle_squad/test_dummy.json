@@ -1,0 +1,60 @@
+{
+  "_meta": {
+    "note": "Один отряд = один файл. Здесь всё, что одинаково для всех бойцов отделения; у бойца — только роль, оружие, имя и ранг; у оружия (weapons.json) — только свойства оружия.",
+    "accuracy": "base_accuracy — база шанса попадания в ПУНКТАХ процента, одна на отделение.",
+    "ammo": "Пул БК — на отряд и на каждый вид оружия отдельно: <id оружия>_ammo_pool. У другого отряда будут другие числа."
+  },
+  "id": "test_dummy",
+  "type": "infantry_rifle",
+  "team": "enemy",
+  "commander_id": "sold_01",
+  "unit_kind": "infantry",
+  "soldier_hp": 100,
+  "armor": 10,
+  "base_accuracy": 50,
+  "sg71_ammo_pool": 1440,
+  "morale": 70,
+  "has_rhbz": false,
+  "loss_order": [
+    "rifleman_1",
+    "rifleman_2",
+    "rifleman_3",
+    "rifleman_4",
+    "mg_assist",
+    "rpg_assist",
+    "radio",
+    "mg_gunner",
+    "rpg_gunner",
+    "sergeant"
+  ],
+  "formation": {
+    "columns": 5,
+    "spacing": 1.5,
+    "rank_gap": 1.6
+  },
+  "move_speed": 4.5,
+  "view_radius": 700.0,
+  "spawn_position": [
+    -6.0,
+    0.0,
+    14.0
+  ],
+  "spawn_facing_deg": 180.0,
+  "accent_color": [
+    0.42,
+    0.28,
+    0.20
+  ],
+  "soldiers": [
+    { "id": "sold_01", "name": "Боец 01", "rank": "placeholder", "role": "sergeant", "weapons": ["sg71", "ag71"] },
+    { "id": "sold_02", "name": "Боец 02", "rank": "placeholder", "role": "radio", "weapons": ["sg71"] },
+    { "id": "sold_03", "name": "Боец 03", "rank": "placeholder", "role": "mg_gunner", "weapons": ["mg71"] },
+    { "id": "sold_04", "name": "Боец 04", "rank": "placeholder", "role": "mg_assist", "weapons": ["sg71"] },
+    { "id": "sold_05", "name": "Боец 05", "rank": "placeholder", "role": "rpg_gunner", "weapons": ["rpg_placeholder"] },
+    { "id": "sold_06", "name": "Боец 06", "rank": "placeholder", "role": "rpg_assist", "weapons": ["sg71"] },
+    { "id": "sold_07", "name": "Боец 07", "rank": "placeholder", "role": "rifleman_1", "weapons": ["sg71"] },
+    { "id": "sold_08", "name": "Боец 08", "rank": "placeholder", "role": "rifleman_2", "weapons": ["sg71"] },
+    { "id": "sold_09", "name": "Боец 09", "rank": "placeholder", "role": "rifleman_3", "weapons": ["sg71"] },
+    { "id": "sold_10", "name": "Боец 10", "rank": "placeholder", "role": "rifleman_4", "weapons": ["sg71"] }
+  ]
+}

@@ -1,0 +1,159 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/army_painter.gd" id="1_script"]
+[ext_resource type="Theme" path="res://assets/theme/cinder_theme.tres" id="2_theme"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_frame"]
+bg_color = Color(0, 0, 0, 0)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.207843, 1, 0.435294, 1)
+anti_aliasing = false
+
+[sub_resource type="Environment" id="Environment_viewer"]
+background_mode = 1
+background_color = Color(0.0392157, 0.0588235, 0.0392157, 1)
+ambient_light_source = 1
+tonemap_mode = 0
+glow_enabled = false
+
+; Юнит-1: заглушка-бокс вместо рига солдата. Габарит 0.6 × 1.75 × 0.45 м —
+; ровно как у бойцов в бою (SOLDIER_SIZE в infantry_squad.gd). Пивот прежний:
+; центр бокса приподнят на половину роста, поэтому ступни на y = 0.
+[sub_resource type="BoxMesh" id="BoxMesh_soldier"]
+size = Vector3(0.6, 1.75, 0.45)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_paint"]
+albedo_color = Color(0.36, 0.42, 0.28, 1)
+roughness = 0.95
+
+[node name="ArmyPainter" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_script")
+
+[node name="Dim" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.012, 0.06, 0.03, 0.7)
+
+[node name="Frame" type="Panel" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 8.0
+offset_top = 8.0
+offset_right = -8.0
+offset_bottom = -8.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_frame")
+
+[node name="TitleLabel" type="Label" parent="."]
+layout_mode = 1
+offset_left = 28.0
+offset_top = 18.0
+offset_right = 460.0
+offset_bottom = 54.0
+theme_override_colors/font_color = Color(0.207843, 1, 0.435294, 1)
+theme_override_font_sizes/font_size = 24
+text = "ПОКРАСКА АРМИИ"
+vertical_alignment = 1
+
+[node name="BackButton" type="Button" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 0
+anchor_left = 1.0
+anchor_top = 0.0
+anchor_right = 1.0
+anchor_bottom = 0.0
+offset_left = -160.0
+offset_top = 16.0
+offset_right = -24.0
+offset_bottom = 58.0
+grow_horizontal = 0
+text = "НАЗАД"
+
+[node name="HintLabel" type="Label" parent="."]
+layout_mode = 1
+anchors_preset = 0
+anchor_left = 0.0
+anchor_top = 1.0
+anchor_right = 0.0
+anchor_bottom = 1.0
+offset_left = 28.0
+offset_top = -42.0
+offset_right = 760.0
+offset_bottom = -18.0
+grow_vertical = 0
+theme_override_colors/font_color = Color(0.207843, 1, 0.435294, 0.85)
+theme_override_font_sizes/font_size = 14
+text = "ЛМБ — ВРАЩАТЬ · КОЛЕСО — МАСШТАБ · R — СБРОС"
+vertical_alignment = 1
+
+[node name="ViewportContainer" type="SubViewportContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 0
+anchor_left = 0.25
+anchor_top = 0.25
+anchor_right = 0.75
+anchor_bottom = 0.75
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+stretch = true
+
+[node name="Viewport" type="SubViewport" parent="ViewportContainer"]
+unique_name_in_owner = true
+own_world_3d = true
+handle_input_locally = false
+size = Vector2i(960, 540)
+render_target_update_mode = 2
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="ViewportContainer/Viewport"]
+environment = SubResource("Environment_viewer")
+
+[node name="KeyLight" type="DirectionalLight3D" parent="ViewportContainer/Viewport"]
+unique_name_in_owner = true
+transform = Transform3D(-0.866025, -0.286788, 0.409576, 0, 0.819152, 0.573576, -0.5, 0.496732, -0.709406, 0, 4, 2)
+light_color = Color(1, 1, 1, 1)
+light_energy = 1.0
+
+[node name="FillLight" type="OmniLight3D" parent="ViewportContainer/Viewport"]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 1.5, -2)
+light_color = Color(1, 1, 1, 1)
+light_energy = 0.3
+omni_range = 6.0
+
+[node name="Pivot" type="Node3D" parent="ViewportContainer/Viewport"]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.95, 0)
+
+[node name="SoldierBox" type="MeshInstance3D" parent="ViewportContainer/Viewport/Pivot"]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.075, 0)
+mesh = SubResource("BoxMesh_soldier")
+material_override = SubResource("StandardMaterial3D_paint")
+
+[node name="Camera" type="Camera3D" parent="ViewportContainer/Viewport"]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.382, -2.167)
+current = true
+fov = 75.0

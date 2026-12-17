@@ -5,3 +5,8 @@ export_presets.cfg
 *.tmp
 Thumbs.db
 .DS_Store
+# рабочий мусор корня — не публиковать
+ui_v*.png
+_v20*
+.mine_hold/
+.dsh-bundles/
