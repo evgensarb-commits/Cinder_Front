@@ -200,6 +200,9 @@ var _chunks: Dictionary = {}
 ## Юнит-2: поиск пути обходит ТОЛЬКО эти чанки, а не все существующие (иначе на
 ## карте 2×2 км с редкими стенами окно в 1000 чанков перебиралось бы целиком).
 var _move_chunks: Dictionary = {}
+## Кэш линий видимости: int-ключ пары клеток -> bool (см. line_clear_cached).
+## Чистится при любом изменении blockSight: геометрия обзора поменялась.
+var _los_cache: Dictionary = {}
 
 
 func _init() -> void:
@@ -222,11 +225,13 @@ func apply_config(config: Dictionary) -> void:
 		origin = Vector3(float(list[0]), float(list[1]), float(list[2]))
 	_chunks.clear()
 	_move_chunks.clear()
+	_los_cache.clear()
 
 
 func clear() -> void:
 	_chunks.clear()
 	_move_chunks.clear()
+	_los_cache.clear()
 
 
 # --- координаты ---
@@ -348,6 +353,8 @@ func set_block_sight(cell: Vector2i, value: bool) -> void:
 	chunk.block_sight[_local_index(cell)] = 1 if value else 0
 	if value:
 		chunk.sight_blocked_any = true
+	# Обзор изменился — прежние ответы по линиям больше не верны.
+	_los_cache.clear()
 
 
 # --- coverBonus ---
@@ -421,6 +428,15 @@ func line_clear(from_cell: Vector2i, to_cell: Vector2i) -> bool:
 	var x := x0
 	var y := y0
 
+	# Быстрый путь: линия целиком лежит в прямоугольнике чанков, где НЕТ ни
+	# одного блокиратора обзора, — идти по сотням клеток незачем (на 400 м это
+	# 600 проверок словаря на луч, а отрядов в бою десятки).
+	# Только для клеток внутри карты: за краем карты линия обязана обрываться
+	# (is_block_sight вне сетки = true), это проверяет обычный проход.
+	if is_inside(from_cell) and is_inside(to_cell) \
+			and _sight_bbox_clean(from_cell, to_cell):
+		return true
+
 	while true:
 		if not (x == x0 and y == y0):
 			# is_block_sight вне сетки = true → линия обрывается о край карты.
@@ -450,6 +466,65 @@ func line_clear(from_cell: Vector2i, to_cell: Vector2i) -> bool:
 ## То же, но по мировым точкам.
 func line_clear_world(from_world: Vector3, to_world: Vector3) -> bool:
 	return line_clear(world_to_cell(from_world), world_to_cell(to_world))
+
+
+## Нет ли в прямоугольнике чанков между клетками ни одного блокиратора обзора.
+## Линия между клетками не выходит за этот прямоугольник, поэтому «все чанки
+## чистые» = линия чистая.
+func _sight_bbox_clean(from_cell: Vector2i, to_cell: Vector2i) -> bool:
+	if _chunks.is_empty():
+		return true
+	var from_coord := _chunk_coord(from_cell)
+	var to_coord := _chunk_coord(to_cell)
+	var min_cx := mini(from_coord.x, to_coord.x)
+	var max_cx := maxi(from_coord.x, to_coord.x)
+	var min_cz := mini(from_coord.y, to_coord.y)
+	var max_cz := maxi(from_coord.y, to_coord.y)
+	for cz in range(min_cz, max_cz + 1):
+		for cx in range(min_cx, max_cx + 1):
+			var chunk: Variant = _chunks.get(Vector2i(cx, cz))
+			if chunk != null and (chunk as Chunk).sight_blocked_any:
+				return false
+	return true
+
+
+## Линия видимости по мировым точкам через кэш пар клеток.
+func line_clear_world_cached(from_world: Vector3, to_world: Vector3) -> bool:
+	return line_clear_cached(world_to_cell(from_world), world_to_cell(to_world))
+
+
+## true, если линия от клетки к клетке чистая — с кэшем пар клеток.
+## Линия симметрична, поэтому пара упорядочивается лексикографически: проверка
+## A→B и B→A делит одну запись. Кэш дешёвый: int-ключ (42/28/14/0 бит), при
+## 2000×2000 координаты < 16384 влезают в 14 бит, ключ < 2^57.
+## Меняется геометрия обзора — set_block_sight/clear_los_cache кэш чистят.
+func line_clear_cached(from_cell: Vector2i, to_cell: Vector2i) -> bool:
+	if from_cell == to_cell:
+		return true
+	# Вне карты не кэшируем: отрицательные координаты не влезают в 14 бит.
+	if not is_inside(from_cell) or not is_inside(to_cell):
+		return line_clear(from_cell, to_cell)
+	var a := from_cell
+	var b := to_cell
+	if a.x > b.x or (a.x == b.x and a.y > b.y):
+		a = to_cell
+		b = from_cell
+	var key := (a.x << 42) | (a.y << 28) | (b.x << 14) | b.y
+	var cached: Variant = _los_cache.get(key)
+	if cached != null:
+		return cached
+	var is_clear := line_clear(a, b)
+	# Ограничение размера: самые дешёвые линии уже посчитаны, кэш не должен
+	# расти без предела (отряды двигаются, пары клеток новые каждый кадр).
+	if _los_cache.size() > 200000:
+		_los_cache.clear()
+	_los_cache[key] = is_clear
+	return is_clear
+
+
+## Сброс кэша линий видимости (для тестов и при смене геометрии).
+func clear_los_cache() -> void:
+	_los_cache.clear()
 
 
 ## Дистанция до первого блокиратора обзора вдоль луча (для Alt-круга).
@@ -744,6 +819,175 @@ func find_path_with_clearance(
 	return _search(from_cell, goal, clearance_m)
 
 
+## Дешёвый пошаговый путь для больших дистанций (публичный вход).
+## Жадный обход без очереди с приоритетом: укладывается в 60 мс и на 400 м, где
+## сеточный A* не успевает за общий бюджет. Не оптимален, зато всегда идёт
+## вперёд. Пустой массив — пути нет (или вышли из бюджета).
+func find_path_stepped(
+		from_cell: Vector2i,
+		to_cell: Vector2i,
+		clearance_m: float
+	) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	if not is_inside(from_cell) or not is_inside(to_cell):
+		return result
+	result = _stepped_path(from_cell, to_cell, clearance_m,
+		Time.get_ticks_usec() + 60000)
+	if not result.is_empty():
+		last_search_kind = "пошаговый обход"
+	return result
+
+
+## Жадный «пошаговый обход»: 8-связные шаги к цели, локальный обход углов и
+## «скольжение» вдоль препятствия, если все шаги к цели перекрыты.
+## Без PriorityQueue и без масок окна — стоимость линейна числу шагов.
+## deadline_usec — абсолютное время (мкс) по Time.get_ticks_usec().
+func _stepped_path(
+		from_cell: Vector2i,
+		goal: Vector2i,
+		clearance_m: float,
+		deadline_usec: int
+	) -> Array[Vector2i]:
+	var empty: Array[Vector2i] = []
+	var result: Array[Vector2i] = []
+	var current := from_cell
+	var previous := NO_CELL
+	# Посещённые клетки: без этого жадный обход в «кармане» у стены ходит по
+	# кругу (A→B→C→A) и выедает бюджет, так и не сдвинувшись к цели.
+	# Ключ — int (x << 16 | y), а не Vector2i: хеш int в Dictionary заметно
+	# дешевле хеша Vector2i, а обход делает тысячи проверок.
+	var visited: Dictionary = {}
+	visited[(from_cell.x << 16) | from_cell.y] = true
+	# Проходимость проверенных клеток (int-ключ -> bool). У стены одна и та же
+	# клетка-кандидат проверяется из 3-4 соседних позиций, а одна проверка
+	# клиренса стоит ~80 мкс: кэш экономит больше половины бюджета.
+	var known: Dictionary = {}
+	# Порядок соседей фиксированный; выбор — по октильной дистанции к цели.
+	var neighbours: Array[Vector2i] = [
+		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
+	var cands: Array[Vector2i] = []
+	cands.resize(8)
+	var dists := PackedFloat32Array()
+	dists.resize(8)
+	# int-ключи кандидатов (x << 16 | y): один и тот же ключ нужен и для known.
+	var keys := PackedInt32Array()
+	keys.resize(8)
+
+	for _iteration in range(600):
+		if Time.get_ticks_usec() > deadline_usec:
+			# Бюджет кончился: отдаём уже пройденный префикс (отряд идёт, а не
+			# стоит). Пустой префикс — пути нет.
+			return result
+		if current == goal:
+			return result
+		# Цель может быть непроходимой для круга (враг стоит в ней): подходим
+		# вплотную и добавляем цель в конец.
+		if absi(current.x - goal.x) <= 2 and absi(current.y - goal.y) <= 2:
+			result.append(goal)
+			return result
+		var current_distance := _octile(current.x, current.y, goal.x, goal.y)
+		var pick := _stepped_pick(current, previous, goal, clearance_m,
+			current_distance + 3.0, visited, known, neighbours, cands, dists, keys)
+		if pick != NO_CELL:
+			previous = current
+			current = pick
+			visited[(pick.x << 16) | pick.y] = true
+			result.append(pick)
+			continue
+		# Все шаги к цели перекрыты — «скользим» вдоль препятствия (до 30 клеток)
+		# без ограничения «не отдаляться», чтобы выбраться из угла.
+		var before_slide := current_distance
+		var slide := 0
+		while slide < 30:
+			if Time.get_ticks_usec() > deadline_usec:
+				return result
+			var step_cell := _stepped_pick(current, previous, goal, clearance_m,
+				INF, visited, known, neighbours, cands, dists, keys)
+			if step_cell == NO_CELL:
+				break
+			previous = current
+			current = step_cell
+			visited[(step_cell.x << 16) | step_cell.y] = true
+			result.append(step_cell)
+			slide += 1
+			if current == goal:
+				return result
+			if absi(current.x - goal.x) <= 2 and absi(current.y - goal.y) <= 2:
+				result.append(goal)
+				return result
+		if slide == 0:
+			return empty
+		# Скольжение не вернуло продвижения к цели — это тупик. Префикс здесь
+		# бесполезен (отряд топтался бы на месте), поэтому пути нет.
+		if _octile(current.x, current.y, goal.x, goal.y) >= before_slide:
+			return empty
+	return empty
+
+
+## Один шаг пошагового обхода: первый ПРОХОДИМЫЙ сосед текущей клетки (кроме
+## previous и уже посещённых) в порядке возрастания октильной дистанции к цели.
+## Соседи, которые отдаляют сильнее limit_distance, не берутся. NO_CELL — шага
+## нет. cands/dists — рабочие буферы (передаются снаружи, чтобы не создавать
+## массивы на каждую из сотен итераций).
+func _stepped_pick(
+		current: Vector2i,
+		previous: Vector2i,
+		goal: Vector2i,
+		clearance_m: float,
+		limit_distance: float,
+		visited: Dictionary,
+		known: Dictionary,
+		neighbours: Array[Vector2i],
+		cands: Array[Vector2i],
+		dists: PackedFloat32Array,
+		keys: PackedInt32Array
+	) -> Vector2i:
+	var count := 0
+	for offset in neighbours:
+		var cand: Vector2i = current + offset
+		if cand == previous:
+			continue
+		var cand_key := (cand.x << 16) | cand.y
+		if visited.has(cand_key):
+			continue
+		var distance := _octile(cand.x, cand.y, goal.x, goal.y)
+		# Вставка по возрастанию дистанции (соседей максимум 8 — это дешевле
+		# sort_custom с Callable на каждый шаг).
+		var pos := count
+		while pos > 0 and dists[pos - 1] > distance:
+			dists[pos] = dists[pos - 1]
+			cands[pos] = cands[pos - 1]
+			pos -= 1
+		dists[pos] = distance
+		cands[pos] = cand
+		keys[pos] = cand_key
+		count += 1
+	for pos in range(count):
+		if dists[pos] > limit_distance:
+			return NO_CELL
+		if _stepped_free(cands[pos], keys[pos], clearance_m, known):
+			return cands[pos]
+	return NO_CELL
+
+
+## Проходимость клетки для пошагового обхода с локальным кэшем known
+## (int-ключ клетки, чтобы не хешировать Vector2i тысячи раз).
+func _stepped_free(
+		cell: Vector2i,
+		key: int,
+		clearance_m: float,
+		known: Dictionary
+	) -> bool:
+	var cached: Variant = known.get(key)
+	if cached != null:
+		return cached
+	var result := is_clearance_free(cell, clearance_m)
+	known[key] = result
+	return result
+
+
+
 ## Основной поиск: граф видимости → сеточный A* как запасной путь.
 func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
@@ -770,7 +1014,15 @@ func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[V
 		last_search_kind = "граф видимости"
 		return result
 
-	# 2) Сеточный A*: окно маршрута, при неудаче — вся карта, но только если на
+	# 2) Пошаговый обход: идти в сторону цели, обходя углы. Дешёвый (без масок
+	# окна и PriorityQueue), поэтому работает на 200-400 м, где сеточный A* не
+	# успевает за общий бюджет. Путь не оптимальный — зато отряд идёт.
+	result = find_path_stepped(from_cell, goal, clearance_m)
+	if not result.is_empty():
+		last_search_ms = float(Time.get_ticks_usec() - started) / 1000.0
+		return result
+
+	# 3) Сеточный A*: окно маршрута, при неудаче — вся карта, но только если на
 	# запасной поиск осталось не меньше FALLBACK_MIN_REMAINING_MS: маска окна
 	# строится секунды, и запускать его на исчерпанном бюджете бессмысленно.
 	var rect := _search_rect(from_cell, goal)

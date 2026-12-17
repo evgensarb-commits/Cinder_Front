@@ -124,6 +124,16 @@ var _attack_move := false
 ## тогда попытку ПОВТОРЯЕМ, а приказ НЕ снимаем (цель жива, просто нет пути).
 var _attack_move_cooldown := 0.0
 const ATTACK_MOVE_RETRY_PAUSE := 0.5
+## Минимальная пауза между попытками приказа attack-move, с. Постановка пути —
+## тяжёлый поиск, поэтому после ЛЮБОЙ попытки (удачной или нет) приказ не
+## повторяется раньше этой паузы: иначе поиск вызывается почти каждый кадр.
+const ATTACK_MOVE_MIN_PAUSE := 1.0
+## Проверка видимости для attack-move — 4 раза в секунду, не каждый кадр.
+var _los_timer: float = 0.0
+var _los_visible: bool = false
+const LOS_CHECK_INTERVAL := 0.25
+## Неудачные попытки поставить путь подряд: пауза между ними растёт.
+var _approach_failures: int = 0
 
 
 # ==========================================================================
@@ -226,6 +236,9 @@ func _auto_fire_allowed() -> bool:
 func set_attack_order(squad, target, attack_move: bool) -> void:
 	_ordered_target = target
 	_attack_move = attack_move
+	# Новый приказ — видимость пересчитать на ближайшем тике.
+	_los_timer = 0.0
+	_approach_failures = 0
 	_set_order_target(squad, target)
 
 
@@ -256,6 +269,37 @@ func is_visible_from(squad, target, from_point: Vector3 = Vector3.INF) -> bool:
 	return false
 
 
+## Виден ли ЖИВОЙ боец target_index отряда target из точки from_point:
+## в пределах view_radius и с чистой линией по сетке. ОДИН проход линии.
+func is_soldier_visible_from(squad, target, target_index: int, from_point: Vector3) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	if target_index < 0 or target_index >= target.get_soldier_count():
+		return false
+	if not target.soldier_alive(target_index):
+		return false
+	var point: Vector3 = target.soldier_position(target_index)
+	if squad.flat_distance(from_point, point) > squad.get_view_radius():
+		return false
+	return _line_clear(squad, from_point, point)
+
+
+## Индекс ближайшего ЖИВОГО бойца отряда target к точке from_point (-1 — нет живых).
+func nearest_alive_soldier_index(squad, target, from_point: Vector3) -> int:
+	if target == null or not is_instance_valid(target):
+		return -1
+	var best_index := -1
+	var best_distance := INF
+	for index in range(target.get_soldier_count()):
+		if not target.soldier_alive(index):
+			continue
+		var distance: float = squad.flat_distance(from_point, target.soldier_position(index))
+		if distance < best_distance:
+			best_distance = distance
+			best_index = index
+	return best_index
+
+
 ## Есть ли действующий приказ атаки.
 func has_attack_order() -> bool:
 	return _ordered_target != null
@@ -266,8 +310,9 @@ func get_target_squad():
 	return _target_squad
 
 
-## Тик приказа атаки: потеря цели снимает приказ; attack-move при закрытой линии
-## ведёт отряд к точке, откуда цель видна (обычным шагом, путь — по сетке).
+## Тик приказа атаки: потеря цели снимает приказ. Attack-move: отряд всегда
+## стремится к цели; поиск точки видимости ограничен бюджетом; проверка
+## видимости — 4 раза в секунду.
 func _tick_attack_order(squad, delta: float) -> void:
 	if _attack_move_cooldown > 0.0:
 		_attack_move_cooldown = maxf(_attack_move_cooldown - delta, 0.0)
@@ -276,18 +321,43 @@ func _tick_attack_order(squad, delta: float) -> void:
 	if not is_instance_valid(_ordered_target) or not _ordered_target.has_alive_soldiers():
 		_lose_ordered_target(squad)
 		return
-	# Attack-move: отряд стоит, а цель не видна из центра — идти к видимой точке.
-	# Пока отряд идёт, повторный приказ не выдаётся (движение не перебивается).
-	if _attack_move and squad.is_stopped() and not _has_visible_soldier(squad, _ordered_target):
-		if _attack_move_cooldown > 0.0:
-			return
-		if not squad.order_attack_move(_ordered_target):
-			# Точки, откуда цель видна, сейчас не нашлось (в т.ч. поиск пути не
-			# уложился в бюджет): приказ НЕ снимаем — пробуем снова. Если цель
-			# жива, приказ снимается только по её потере.
-			_attack_move_cooldown = ATTACK_MOVE_RETRY_PAUSE
-			return
-		_attack_move_cooldown = ATTACK_MOVE_RETRY_PAUSE
+	if not _attack_move:
+		return
+	# Видимость пересчитываем не чаще LOS_CHECK_INTERVAL (4 раза в секунду).
+	_los_timer -= delta
+	if _los_timer <= 0.0:
+		_los_timer = LOS_CHECK_INTERVAL
+		_los_visible = _has_visible_soldier(squad, _ordered_target)
+	if not squad.is_stopped():
+		# Отряд ИДЁТ: дошёл до точки, откуда цель видна, — движение снимаем,
+		# приказ атаки и очередь приказов остаются (стрельба в _tick_shooters).
+		if _los_visible:
+			squad.halt_movement("цель видна")
+			_attack_move_cooldown = 0.0
+			_approach_failures = 0
+		return
+	# Отряд СТОИТ: цель видна — стрельба, идти некуда.
+	if _los_visible:
+		_approach_failures = 0
+		return
+	if _attack_move_cooldown > 0.0:
+		return
+	# Цель не видна: идти к видимой точке, иначе — обычный подход к центру цели.
+	# Приказ в обоих случаях НЕ снимаем; при неудаче пауза растёт.
+	# Попытка стоит дорого (поиск пути + поиск точки видимости), поэтому после
+	# ЛЮБОЙ попытки — не меньше ATTACK_MOVE_MIN_PAUSE: иначе поиск идёт почти
+	# каждый кадр и шаг симуляции растягивается на сотни миллисекунд.
+	var moved: bool = squad.order_attack_move(_ordered_target)
+	if not moved:
+		moved = squad.order_attack_approach(_ordered_target)
+	if moved:
+		_approach_failures = 0
+		_attack_move_cooldown = maxf(ATTACK_MOVE_RETRY_PAUSE, ATTACK_MOVE_MIN_PAUSE)
+	else:
+		_approach_failures += 1
+		_attack_move_cooldown = maxf(minf(
+			ATTACK_MOVE_RETRY_PAUSE * pow(2.0, _approach_failures), 4.0),
+			ATTACK_MOVE_MIN_PAUSE)
 
 
 ## Потеря назначенной цели: приказ снимается, при attack-move отряд
@@ -357,7 +427,7 @@ func _line_clear(squad, from_world: Vector3, to_world: Vector3) -> bool:
 	var grid: GridData = squad.grid_data()
 	if grid == null:
 		return true
-	return grid.line_clear_world(from_world, to_world)
+	return grid.line_clear_world_cached(from_world, to_world)
 
 
 ## Смена цели-отряда: наведение заново, ЛИЧНАЯ пристрелка всех стрелков в ноль
@@ -375,9 +445,16 @@ func _set_order_target(squad, next) -> void:
 			_shooter_bursts[index] = 0
 
 
+## Бюджет пересчёта списков видимости, мкс. Полный пересчёт — 10 стрелков ×
+## 10 врагов × линия по сетке (~600 клеток): 76–85 мс за один скан, то есть
+## просадка кадра раз в секунду. Считаем, сколько успели за бюджет; остальные
+## стрелки получат списки на следующем скане (раз в 1 c).
+const VISIBILITY_REFRESH_BUDGET_USEC := 20000
+
 ## Раз в 1 c: список видимых СТРЕЛКУ бойцов цели и удержание/перевыбор цели
 ## стрелка (случайный видимый; перевыбор — только если текущий погиб/невидим).
 func _refresh_visibility(squad) -> void:
+	var started := Time.get_ticks_usec()
 	_visible_by_shooter.clear()
 	if _target_squad == null or not is_instance_valid(_target_squad):
 		for index in range(_shooter_target.size()):
@@ -389,11 +466,17 @@ func _refresh_visibility(squad) -> void:
 		if _target_squad.soldier_alive(index):
 			enemy_alive.append(index)
 	for index in range(squad.get_soldier_count()):
+		# Бюджет: время вышло — выходим из обоих циклов, уже посчитанные списки
+		# видимости остаются как есть.
+		if Time.get_ticks_usec() - started > VISIBILITY_REFRESH_BUDGET_USEC:
+			break
 		if not _is_shooter(squad, index):
 			_shooter_target[index] = -1
 			continue
 		var visible := PackedInt32Array()
 		for enemy_index in enemy_alive:
+			if Time.get_ticks_usec() - started > VISIBILITY_REFRESH_BUDGET_USEC:
+				break
 			if _line_clear(squad, positions[index],
 					_target_squad.soldier_position(enemy_index)):
 				visible.append(enemy_index)

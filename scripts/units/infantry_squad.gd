@@ -85,7 +85,9 @@ const CALLSIGNS := ["test_dummy"]
 ## при поиске точки, откуда цель видна (в клетках).
 const VISIBLE_POINT_SEARCH_RINGS := 20
 ## Стадия 4C: предел числа пробных клеток вдоль прямой «отряд → цель».
-const VISIBLE_POINT_MAX_PROBES := 400
+const VISIBLE_POINT_MAX_PROBES := 64
+## Бюджет поиска точки видимости, мкс: поиск живёт в кадре, дольше — просадка FPS.
+const VISIBLE_POINT_BUDGET_USEC := 3000
 
 # --- Состояние отряда ---
 var squad_id := ""
@@ -130,6 +132,10 @@ var _repath_cooldown: float = 0.0
 ## Неудачные перестройки пути подряд: после 3 отряд останавливается, иначе
 ## каждая перестройка — тяжёлый поиск, и отряд зависает в бесконечных попытках.
 var _repath_failures: int = 0
+## Последний запрос запасного «пошагового обхода» в _set_move_path. Тот же самый
+## запрос (та же пара клеток) повторять нельзя: поиск тяжёлый, а отряд стоит.
+var _stepped_last_from: Vector2i = GridData.NO_CELL
+var _stepped_last_to: Vector2i = GridData.NO_CELL
 var _executing_queue: bool = false
 var _selected: bool = false
 var _initialized: bool = false
@@ -378,6 +384,31 @@ func order_attack_move(target) -> bool:
 	return _set_move_path(point, true, false)
 
 
+## Запасной вариант attack-move: идти к ТОЧКЕ ПЕРЕД целью обычным путём, НЕ
+## снимая приказ атаки. true — путь построен.
+## Точка — не центр врага, а клетка перед ним со стороны своего отряда: круг не
+## пытается занять место вражеского отделения (иначе поиск упирается в его
+## бойцов/стену). allow_close=false — пусть цель сама прижмётся к своей
+## ближайшей свободной клетке.
+func order_attack_approach(target) -> bool:
+	if not _initialized:
+		return false
+	if target == null or not is_instance_valid(target):
+		return false
+	var center: Vector3 = target.get_center()
+	var dir := Vector3(_anchor.x - center.x, 0.0, _anchor.z - center.z)
+	if dir.length_squared() < 0.000001:
+		dir = Vector3.FORWARD
+	dir = dir.normalized()
+	var point := center + dir * (_footprint_radius + 1.5)
+	return _set_move_path(point, false, false)
+
+
+## Остановить движение, сохранив приказ атаки и очередь приказов.
+func halt_movement(reason: String = "") -> void:
+	_cancel_movement(reason)
+
+
 ## Общий код постановки пути (order_move_to и шаг attack-move).
 ## show_ping — показывать пинг точки приказа (у attack-move не показываем:
 ## точка вычислена, игрок её не кликал).
@@ -390,6 +421,19 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 		return false
 
 	var path := _build_path(target)
+	if path.is_empty() and grid != null:
+		# Запасной дешёвый путь для больших дистанций: «идти в сторону цели,
+		# обходя углы». Нужен, когда основной поиск упёрся в бюджет времени.
+		# Один и тот же запрос повторять нельзя: он уже не дал пути, а поиск
+		# тяжёлый (иначе он вызывается почти каждый кадр).
+		var from_cell: Vector2i = grid.world_to_cell(_anchor)
+		var to_cell: Vector2i = grid.world_to_cell(target)
+		if from_cell != _stepped_last_from or to_cell != _stepped_last_to:
+			_stepped_last_from = from_cell
+			_stepped_last_to = to_cell
+			var cells := grid.find_path_stepped(from_cell, to_cell, _footprint_radius)
+			for cell in cells:
+				path.append(grid.cell_center(cell))
 	if path.is_empty():
 		print("Приказ отклонён: круг отделения не пролезет к (%.1f, %.1f)" % [target.x, target.z])
 		return false
@@ -412,6 +456,10 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 	_path_index = 0
 	_has_order = true
 	_repath_failures = 0
+	# Путь поставлен — запомненный неудачный запрос «пошагового обхода» больше
+	# не актуален (позиция отряда изменится).
+	_stepped_last_from = GridData.NO_CELL
+	_stepped_last_to = GridData.NO_CELL
 	if show_ping:
 		visuals.show_marker(_target)
 	return true
@@ -421,6 +469,7 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 ## прямой «отряд → цель» от ближнего конца, затем — расширяющийся поиск вокруг
 ## середины. null — такой точки рядом нет (приказ attack-move не выдаётся).
 func _find_visible_point(target) -> Variant:
+	var started := Time.get_ticks_usec()
 	if grid == null:
 		return _anchor
 	var from_cell := grid.world_to_cell(_anchor)
@@ -431,6 +480,8 @@ func _find_visible_point(target) -> Variant:
 		return _anchor
 	var probes := 0
 	for step in range(1, mini(steps, VISIBLE_POINT_MAX_PROBES) + 1):
+		if Time.get_ticks_usec() - started > VISIBLE_POINT_BUDGET_USEC:
+			return null
 		var cell := from_cell + Vector2i(
 			roundi(float(delta.x) * float(step) / float(steps)),
 			roundi(float(delta.y) * float(step) / float(steps)))
@@ -440,14 +491,26 @@ func _find_visible_point(target) -> Variant:
 			continue
 		probes += 1
 		var point := grid.cell_center(cell)
+		# Дешёвый тест (один проход линии с кэшем): ближайший боец цели.
+		var index: int = fire.nearest_alive_soldier_index(self, target, point)
+		if index < 0 or not fire.is_soldier_visible_from(self, target, index, point):
+			continue
+		# Полная проверка — только подтверждение найденной клетки.
 		if fire.is_visible_from(self, target, point):
 			return point
 	var mid := from_cell + Vector2i(delta.x / 2, delta.y / 2)
 	for ring in range(1, VISIBLE_POINT_SEARCH_RINGS + 1):
+		if Time.get_ticks_usec() - started > VISIBLE_POINT_BUDGET_USEC:
+			return null
 		var best := GridData.NO_CELL
 		var best_distance := INF
 		for cz in range(mid.y - ring, mid.y + ring + 1):
 			for cx in range(mid.x - ring, mid.x + ring + 1):
+				# Бюджет проверяется на КАЖДОЙ клетке, а не только на границе
+				# кольца: одна проверка видимости клетки стоит ~80 мкс, и внутри
+				# кольца их до (2·ring+1)² — кадр растягивался на десятки мс.
+				if Time.get_ticks_usec() - started > VISIBLE_POINT_BUDGET_USEC:
+					return null
 				if absi(cx - mid.x) != ring and absi(cz - mid.y) != ring:
 					continue
 				var cell := Vector2i(cx, cz)
@@ -456,6 +519,10 @@ func _find_visible_point(target) -> Variant:
 				if not grid.is_clearance_free(cell, _footprint_radius):
 					continue
 				var point := grid.cell_center(cell)
+				# Та же дешёвая предпроверка, что и в прямом проходе.
+				var index: int = fire.nearest_alive_soldier_index(self, target, point)
+				if index < 0 or not fire.is_soldier_visible_from(self, target, index, point):
+					continue
 				if not fire.is_visible_from(self, target, point):
 					continue
 				var distance := _flat_distance(_anchor, point)
@@ -513,6 +580,8 @@ func stop_all_orders() -> void:
 	_path_index = 0
 	_repath_cooldown = 0.0
 	_repath_failures = 0
+	_stepped_last_from = GridData.NO_CELL
+	_stepped_last_to = GridData.NO_CELL
 	visuals.hide_marker()
 	order_queue.clear()
 	formation.cancel_pickup_run(self, "СТОП")
@@ -591,6 +660,13 @@ func _build_path(target: Vector3) -> Array[Vector3]:
 	for cell in cells:
 		points.append(grid.cell_center(cell))
 
+	# «Пошаговый обход» — уже ПЛОТНАЯ цепочка клеток, клиренс каждой проверен
+	# поиском. Сглаживание по ней стоило бы O(n²) полных проходов линии (на
+	# 400 м это ~1 с), а выигрыш нулевой: шаг 1 клетка = 1 м. Поэтому такой
+	# путь берём как есть.
+	if grid.last_search_kind == "пошаговый обход":
+		return points
+
 	# Сглаживание: пропускаем точки, если центр круга проходит по прямой с тем
 	# же клиренсом.
 	var current := _anchor
@@ -650,18 +726,17 @@ func _step_anchor(delta: float) -> void:
 		# Круг никуда не может шагнуть без задевания: перестраиваем путь.
 		_repath_cooldown -= delta
 		if _repath_cooldown <= 0.0:
-			_repath_cooldown = 0.3
 			var rebuilt := _build_path(_target)
 			if not rebuilt.is_empty():
 				_path = rebuilt
 				_path_index = 0
 				_repath_failures = 0
+				_repath_cooldown = 0.3
 			else:
-				# Нет пути — поиск был тяжёлым и его нельзя повторять бесконечно.
+				# Нет пути — каждая перестройка тяжела, повторяем с растущей паузой.
+				# Приказ НЕ снимаем: отряд продолжает пытаться идти к цели.
 				_repath_failures += 1
-				if _repath_failures >= 3:
-					print("[ЮНИТ-2] '%s': путь не найден, отряд остановился" % squad_id)
-					stop_all_orders()
+				_repath_cooldown = minf(0.3 * pow(2.0, _repath_failures), 2.4)
 		return
 
 	_anchor = next_anchor
