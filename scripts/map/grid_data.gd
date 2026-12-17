@@ -698,6 +698,11 @@ const HEURISTIC_WEIGHT: float = 1.7
 ## Граф ищется за O(V²) проверок видимости, поэтому предел невысокий: при
 ## большем числе стен выгоднее сеточный A*.
 const MAX_VISIBILITY_NODES: int = 240
+## Запасной поиск требует времени на построение маски окна, запускать его без
+## запаса бессмысленно: маска большого окна строится секунды.
+const FALLBACK_MIN_REMAINING_MS: float = 60.0
+## Окно больше этого не строится: маска строилась бы секунды.
+const MAX_WINDOW_CELLS: int = 1_000_000
 
 ## Замеры последнего поиска пути (для отчёта/лога).
 var last_search_ms: float = 0.0
@@ -706,6 +711,9 @@ var last_search_window: Vector2i = Vector2i.ZERO
 var last_search_kind: String = ""
 ## Момент, после которого запасные попытки поиска не начинаются (мкс).
 var _search_deadline_usec: int = 0
+## Поиск упёрся в бюджет времени (для last_search_kind после выхода из _astar
+## и _coarse_corridor: сам _search иначе затрёт его своим "сеточный A*").
+var _search_time_limited: bool = false
 
 
 ## Путь без клиренса (тонкий).
@@ -742,6 +750,7 @@ func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[V
 	var started := Time.get_ticks_usec()
 	last_search_expanded = 0
 	last_search_window = Vector2i.ZERO
+	_search_time_limited = false
 	# Общий бюджет времени на ВЕСЬ поиск (включая запасные попытки): пауза при
 	# отдаче приказа больше SEARCH_TIME_BUDGET_MS неприемлема.
 	_search_deadline_usec = started + int(SEARCH_TIME_BUDGET_MS * 1000.0)
@@ -761,21 +770,28 @@ func _search(from_cell: Vector2i, goal: Vector2i, clearance_m: float) -> Array[V
 		last_search_kind = "граф видимости"
 		return result
 
-	# 2) Сеточный A*: окно маршрута, при неудаче — вся карта.
+	# 2) Сеточный A*: окно маршрута, при неудаче — вся карта, но только если на
+	# запасной поиск осталось не меньше FALLBACK_MIN_REMAINING_MS: маска окна
+	# строится секунды, и запускать его на исчерпанном бюджете бессмысленно.
 	var rect := _search_rect(from_cell, goal)
 	result = _search_in_rect(rect, from_cell, goal, clearance_m)
-	if result.is_empty() and _within_budget():
+	if result.is_empty() and _remaining_budget_ms() >= FALLBACK_MIN_REMAINING_MS:
 		var full := Rect2i(0, 0, maxi(width, 1), maxi(height, 1))
 		if rect != full:
 			result = _search_in_rect(full, from_cell, goal, clearance_m)
 	last_search_ms = float(Time.get_ticks_usec() - started) / 1000.0
-	last_search_kind = "сеточный A*"
+	# При выходе за бюджет last_search_kind ставится в _astar/_coarse_corridor —
+	# не затираем его, чтобы лимит времени было видно в логе.
+	if result.is_empty() and _search_time_limited:
+		last_search_kind = "лимит времени"
+	else:
+		last_search_kind = "сеточный A*"
 	return result
 
 
-## Не вышел ли общий бюджет времени поиска.
-func _within_budget() -> bool:
-	return Time.get_ticks_usec() < _search_deadline_usec
+## Остаток бюджета времени поиска, мс (может быть отрицательным).
+func _remaining_budget_ms() -> float:
+	return float(_search_deadline_usec - Time.get_ticks_usec()) / 1000.0
 
 
 # ===========================================================================
@@ -1215,6 +1231,11 @@ func _coarse_corridor(
 		start_index)
 	var found := false
 	var expanded := 0
+	# Тот же общий бюджет времени, что у _astar: раньше грубый уровень его не
+	# проверял вовсе и на каждом раскрытии делал 8 соседей с coarse_solid.
+	var deadline := _search_deadline_usec
+	if deadline <= 0:
+		deadline = Time.get_ticks_usec() + int(SEARCH_TIME_BUDGET_MS * 1000.0)
 	while true:
 		var current := queue.pop_min()
 		if current < 0:
@@ -1228,6 +1249,10 @@ func _coarse_corridor(
 		if current == goal_index:
 			found = true
 			break
+		if (expanded & 127) == 0 and Time.get_ticks_usec() > deadline:
+			_search_time_limited = true
+			last_search_kind = "лимит времени"
+			return empty
 		var cx := current % cw
 		var cz := current / cw
 		var base_g := g_score[current]
@@ -1307,6 +1332,9 @@ func _astar(
 	var w := rect.size.x
 	var h := rect.size.y
 	var total := w * h
+	# Окно больше MAX_WINDOW_CELLS не строится: маски нет — пути нет.
+	if mask.size() != total:
+		return result
 	var w_max := w - 1
 	var h_max := h - 1
 
@@ -1356,7 +1384,11 @@ func _astar(
 			break
 		if expanded > MAX_EXPANSIONS:
 			break
-		if (expanded & 1023) == 0 and Time.get_ticks_usec() > deadline:
+		# Время проверяется каждые 128 раскрытий: раскрытие — 8 соседей, и на
+		# разреженной проверке (1024) можно было проскочить бюджет в разы.
+		if (expanded & 127) == 0 and Time.get_ticks_usec() > deadline:
+			_search_time_limited = true
+			last_search_kind = "лимит времени"
 			break
 
 		var cz := current / w
@@ -1481,11 +1513,16 @@ var _obstacle_boxes: Array[Rect2i] = []
 func _build_window_mask(rect: Rect2i, clearance_m: float) -> PackedByteArray:
 	var w := rect.size.x
 	var h := rect.size.y
+	if w <= 0 or h <= 0:
+		return PackedByteArray()
+	# Окно больше MAX_WINDOW_CELLS не строится: маска такого размера (resize +
+	# fill + обход всех блокирующих клеток с дилатацией) заняла бы секунды.
+	# Пустой ответ означает «пути нет» — отряд остановится, а не зависнет.
+	if w * h > MAX_WINDOW_CELLS:
+		return PackedByteArray()
 	var mask := PackedByteArray()
 	mask.resize(w * h)
 	mask.fill(0)
-	if w <= 0 or h <= 0:
-		return mask
 
 	var r_cells := clearance_radius_cells(clearance_m)
 	var span := ceili(maxf(r_cells, 0.0))
@@ -1584,12 +1621,19 @@ func debug_clearance_mask(clearance_m: float) -> PackedByteArray:
 		mini(DEBUG_WINDOW, width),
 		mini(DEBUG_WINDOW, height)
 	)
-	return _build_window_mask(rect, maxf(snappedf(clearance_m, 0.01), 0.0))
+	var mask := _build_window_mask(rect, maxf(snappedf(clearance_m, 0.01), 0.0))
+	if mask.size() != rect.size.x * rect.size.y:
+		return PackedByteArray()
+	return mask
 
 
-## Маска клиренса для произвольного окна (для тестов).
+## Маска клиренса для произвольного окна (для тестов). Пустой массив — окно
+## больше MAX_WINDOW_CELLS (не строится).
 func debug_clearance_mask_window(rect: Rect2i, clearance_m: float) -> PackedByteArray:
-	return _build_window_mask(rect, maxf(snappedf(clearance_m, 0.01), 0.0))
+	var mask := _build_window_mask(rect, maxf(snappedf(clearance_m, 0.01), 0.0))
+	if mask.size() != rect.size.x * rect.size.y:
+		return PackedByteArray()
+	return mask
 
 
 ## Первая размеченная клетка (для отладочных окон).

@@ -127,6 +127,9 @@ var _path: Array[Vector3] = []
 var _path_index: int = 0
 var _has_order: bool = false
 var _repath_cooldown: float = 0.0
+## Неудачные перестройки пути подряд: после 3 отряд останавливается, иначе
+## каждая перестройка — тяжёлый поиск, и отряд зависает в бесконечных попытках.
+var _repath_failures: int = 0
 var _executing_queue: bool = false
 var _selected: bool = false
 var _initialized: bool = false
@@ -408,6 +411,7 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 	_path = path
 	_path_index = 0
 	_has_order = true
+	_repath_failures = 0
 	if show_ping:
 		visuals.show_marker(_target)
 	return true
@@ -508,6 +512,7 @@ func stop_all_orders() -> void:
 	_path.clear()
 	_path_index = 0
 	_repath_cooldown = 0.0
+	_repath_failures = 0
 	visuals.hide_marker()
 	order_queue.clear()
 	formation.cancel_pickup_run(self, "СТОП")
@@ -650,6 +655,13 @@ func _step_anchor(delta: float) -> void:
 			if not rebuilt.is_empty():
 				_path = rebuilt
 				_path_index = 0
+				_repath_failures = 0
+			else:
+				# Нет пути — поиск был тяжёлым и его нельзя повторять бесконечно.
+				_repath_failures += 1
+				if _repath_failures >= 3:
+					print("[ЮНИТ-2] '%s': путь не найден, отряд остановился" % squad_id)
+					stop_all_orders()
 		return
 
 	_anchor = next_anchor

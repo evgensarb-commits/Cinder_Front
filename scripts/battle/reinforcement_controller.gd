@@ -211,6 +211,7 @@ func process_wiped_squads() -> int:
 		if was_selected and not _selected_list.is_empty():
 			_selected = _selected_list[0]
 			if _hud != null and is_instance_valid(_selected):
+				# Главный отряд выделения СМЕНИЛСЯ — панель строится заново.
 				_hud.show_squad_data(_selected.get_ui_data())
 		# (2) наведение
 		if _hovered == squad:
@@ -526,6 +527,7 @@ func select_squads(squads: Array, primary: InfantrySquad = null) -> void:
 		print("[ЮНИТ-1] выделение снято")
 	else:
 		if _hud != null:
+			# Выбор отряда — панель строится заново (полная пересборка).
 			_hud.show_squad_data(_selected.get_ui_data())
 		if _selected_list.size() > 1:
 			print("[ЮНИТ-1] выделено отрядов: %d (главный '%s')" % [
@@ -574,10 +576,13 @@ func remove_if_wiped(squad: InfantrySquad) -> bool:
 
 ## Юнит-1: обновить данные нижней полосы HUD по текущему состоянию отряда
 ## (вызывается на signal state_changed — HP/состав/оружие изменились).
+## PERF: state_changed идёт от КАЖДОГО попадания (apply_damage), поэтому здесь
+## только ОБНОВЛЕНИЕ НА МЕСТЕ (update_squad_data), без пересборки узлов панели.
+## Полная пересборка (show_squad_data) — только при ВЫБОРЕ отряда.
 func refresh_selected_ui() -> void:
 	if _hud == null or _selected == null or not is_instance_valid(_selected):
 		return
-	_hud.show_squad_data(_selected.get_ui_data())
+	_hud.update_squad_data(_selected.get_ui_data())
 
 
 ## Проекция мира в координаты корневого viewport (canvas-единицы HUD).

@@ -603,18 +603,9 @@ func _build_commander_content(body: VBoxContainer, with_title: bool = true) -> v
 	_bars_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	row.add_child(_bars_box)
 
-	# HP отряда = сумма текущих / сумма максимальных HP (из мока).
-	var hp_sum := 0.0
-	var hp_max := 0.0
-	for soldier in _soldiers():
-		hp_sum += float(soldier.get("hp", 0))
-		hp_max += float(soldier.get("max_hp", 0))
-	var hp_frac := 0.0 if hp_max <= 0.0 else clampf(hp_sum / hp_max, 0.0, 1.0)
-	var bar_data := [
-		["HP", hp_frac, "%d%%" % int(round(hp_frac * 100.0))],
-		["МОРАЛЬ", float(_squad_data.get("morale", 0.0)), "%d%%" % int(round(float(_squad_data.get("morale", 0.0)) * 100.0))],
-		["ОПЫТ", float(_squad_data.get("xp", 0.0)), "%d%%" % int(round(float(_squad_data.get("xp", 0.0)) * 100.0))],
-	]
+	# Значения шкал — ОДИН расчёт на полную сборку и на обновление на месте
+	# (update_squad_data): HP отряда = сумма текущих / сумма максимальных HP.
+	var bar_data := _commander_bar_data()
 	for entry in bar_data:
 		var bar := Bar.new()
 		bar.title = entry[0]
@@ -630,22 +621,48 @@ func _build_commander_content(body: VBoxContainer, with_title: bool = true) -> v
 	# Задел: при гибели командира портрет/подпись переходят к следующему
 	# по порядку потерь (порядок ростера = порядок потерь). Пока данные — из мока
 	# или из выбранного тестового отряда; реальной симуляции нет, поэтому
-	# меняется только tooltip-подпись.
+	# меняется только tooltip-подпись. Текст — общий расчёт с update_squad_data.
 	var cmd := _current_commander()
 	if cmd >= 0 and _portrait != null:
-		var c: Dictionary = _soldiers()[cmd]
-		var tip := "Позывной: %s\nКомандир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
-			String(_squad_data.get("callsign", _squad_data.get("squad_id", "—"))), cmd + 1,
-			String(c.get("role", "?")), int(c.get("hp", 0)), int(c.get("max_hp", 0))]
-		var squad_stats: Dictionary = _squad_data.get("stats", {})
-		if not squad_stats.is_empty():
-			# ЧИСТКА ДАННЫХ: места под точность отряда в HUD нет — ключ
-			# stats.accuracy больше не читается (база точности живёт в карточке
-			# отряда и в HUD не выводится).
-			tip += "\nБроня %d · скорость %.1f м/с" % [
-				int(squad_stats.get("armor", 0)),
-				float(squad_stats.get("move_speed", 0.0))]
-		_portrait.tooltip_text = tip
+		_portrait.tooltip_text = _commander_tooltip()
+
+
+## Значения трёх шкал командира: [подпись, доля 0..1, подпись-процент].
+## ОДИН расчёт на полную сборку (_build_commander_content) и на обновление
+## на месте (update_squad_data) — правила не расходятся.
+func _commander_bar_data() -> Array:
+	var hp_sum := 0.0
+	var hp_max := 0.0
+	for soldier in _soldiers():
+		hp_sum += float(soldier.get("hp", 0))
+		hp_max += float(soldier.get("max_hp", 0))
+	var hp_frac := 0.0 if hp_max <= 0.0 else clampf(hp_sum / hp_max, 0.0, 1.0)
+	return [
+		["HP", hp_frac, "%d%%" % int(round(hp_frac * 100.0))],
+		["МОРАЛЬ", float(_squad_data.get("morale", 0.0)), "%d%%" % int(round(float(_squad_data.get("morale", 0.0)) * 100.0))],
+		["ОПЫТ", float(_squad_data.get("xp", 0.0)), "%d%%" % int(round(float(_squad_data.get("xp", 0.0)) * 100.0))],
+	]
+
+
+## Tooltip портрета командира (текст из данных; HP меняется от попаданий).
+## ОДИН расчёт на полную сборку и на обновление на месте (update_squad_data).
+func _commander_tooltip() -> String:
+	var cmd := _current_commander()
+	if cmd < 0:
+		return ""
+	var c: Dictionary = _soldiers()[cmd]
+	var tip := "Позывной: %s\nКомандир: %d. %s · HP %d/%d\nПри гибели — следующий по порядку потерь." % [
+		String(_squad_data.get("callsign", _squad_data.get("squad_id", "—"))), cmd + 1,
+		String(c.get("role", "?")), int(c.get("hp", 0)), int(c.get("max_hp", 0))]
+	var squad_stats: Dictionary = _squad_data.get("stats", {})
+	if not squad_stats.is_empty():
+		# ЧИСТКА ДАННЫХ: места под точность отряда в HUD нет — ключ
+		# stats.accuracy больше не читается (база точности живёт в карточке
+		# отряда и в HUD не выводится).
+		tip += "\nБроня %d · скорость %.1f м/с" % [
+			int(squad_stats.get("armor", 0)),
+			float(squad_stats.get("move_speed", 0.0))]
+	return tip
 
 
 ## Портрет создаётся один раз (SubViewport + таймер на HUD); при пересборке
@@ -1410,12 +1427,90 @@ func _update_modern_callsign() -> void:
 ## полосу). Вызывается контроллером подкреплений при выделении тестового отряда.
 ## R1: индикатор режима огня берётся ИЗ ДАННЫХ ОТРЯДА («fire_mode»), а не из
 ## последнего клика игрока; аммо-счётчик подписывается на сигнал отряда.
+## PERF: эта функция — ПОЛНАЯ пересборка содержимого, она для СМЕНЫ отряда
+## (выделение) и для первого показа полосы. Изменение состояния ТОГО ЖЕ отряда
+## (HP, гибель бойца, вкл/выкл бойца) — только update_squad_data().
 func show_squad_data(data: Dictionary) -> void:
 	_squad_data = data
 	_sync_fire_mode_from_data()
 	_rebuild_squad_content()
 	set_squad_selected(true)
 	_watch_selected_ammo()
+
+
+## PERF: обновить полосу ПО МЕСТУ, без удаления и создания узлов. Вызывается на
+## каждый signal state_changed — в бою это КАЖДОЕ попадание (apply_damage), то
+## есть горячий путь; _rebuild_squad_content() здесь вызывается ТОЛЬКО если
+## сменился состав ячеек (другой отряд/бойцы/набор оружия).
+## Полная пересборка — show_squad_data() (смена отряда) и первый показ.
+func update_squad_data(data: Dictionary) -> void:
+	_squad_data = data
+	_sync_fire_mode_from_data()
+	var soldiers: Array = _soldiers()
+	# Число ячеек бойцов/оружия прежнее? Если нет — это уже другая панель:
+	# пересобираем (смена отряда, смена числа бойцов, подбор оружия).
+	if _roster == null or not is_instance_valid(_roster) \
+			or _fighter_tiles.size() != soldiers.size() \
+			or _weapon_entries_changed():
+		_rebuild_squad_content()
+		return
+	_update_fighter_tiles(soldiers)
+	_update_commander_bars()
+	_update_commander_tooltip()
+
+
+## PERF: переписать поля бойцов в СУЩЕСТВУЮЩИХ словарях. _fighter_tiles и
+## RosterStrip.fighters — ОДИН и тот же массив, поэтому ссылку на массив не
+## заменяем (иначе плитки перестали бы видеть данные). Один redraw на пачку.
+func _update_fighter_tiles(soldiers: Array) -> void:
+	for i in soldiers.size():
+		var s: Dictionary = soldiers[i]
+		var f: Dictionary = _fighter_tiles[i]
+		f["role"] = String(s.get("role", "СТРЕЛОК"))
+		f["hp"] = int(s.get("hp", 0))
+		f["max_hp"] = int(s.get("max_hp", 100))
+		f["alive"] = bool(s.get("alive", true))
+		f["enabled"] = bool(s.get("enabled", true))
+	if _roster != null and is_instance_valid(_roster):
+		_roster.queue_redraw()
+
+
+## PERF: обновить ТОЛЬКО значения шкал командира (узлы Bar не пересоздаются).
+## Правила значений — те же, что в полной сборке (_commander_bar_data).
+func _update_commander_bars() -> void:
+	if _bars.is_empty():
+		return
+	var bar_data := _commander_bar_data()
+	for i in mini(_bars.size(), bar_data.size()):
+		var bar = _bars[i]
+		if bar == null or not is_instance_valid(bar):
+			continue
+		var entry: Array = bar_data[i]
+		bar.value = float(entry[1])
+		bar.readout = String(entry[2])
+		bar.queue_redraw()
+
+
+## PERF: обновить tooltip портрета — HP командира меняется от попаданий.
+func _update_commander_tooltip() -> void:
+	if _portrait == null or not is_instance_valid(_portrait):
+		return
+	var tip := _commander_tooltip()
+	if tip != "":
+		_portrait.tooltip_text = tip
+
+
+## PERF: изменился бы набор блоков оружия при полной сборке? Сравниваем id
+## блоков, которые построит _build_weapons_row по ТЕКУЩИМ данным, с уже
+## построенными ячейками: при подборе/смене оружия строку надо пересобрать.
+func _weapon_entries_changed() -> bool:
+	var entries := WeaponDisplay.for_squad(_weapon_ids())
+	if entries.size() != _weapon_tiles.size():
+		return true
+	for i in entries.size():
+		if String(entries[i]["id"]) != String(_weapon_tiles[i].get("id", "")):
+			return true
+	return false
 
 
 ## R1: синхронизировать индикатор режима огня с режимом отряда.
@@ -1540,6 +1635,19 @@ func _build_roster_row() -> void:
 	_fighter_tiles = fighters
 
 
+## id оружия для строки оружия: оружие КАЖДОГО бойца (погибшие тоже — строка
+## остаётся, как и раньше) + id из записей БК данных отряда. ОДИН расчёт на
+## полную сборку (_build_weapons_row) и на проверку в update_squad_data.
+func _weapon_ids() -> Array:
+	var ids: Array = []
+	for s in _soldiers():
+		ids.append(String(s.get("weapon", "")))
+	for w in _squad_data.get("weapons", []):
+		if w is Dictionary:
+			ids.append(String(w.get("id", "")))
+	return ids
+
+
 ## Центр-верх: строка оружия. Боксы фиксированной ширины (WEAPON_BOX_W),
 ## слева направо, SG-71 первым; высота = внутр. высота строки.
 ## Состав — id оружия бойцов + записи БК; WeaponDisplay.for_squad() ставит
@@ -1555,14 +1663,11 @@ func _build_weapons_row() -> void:
 	_weapons_strip.art_cropped = _ui_mode == Settings.UI_MODE_MODERN
 	_weapons_strip.weapon_clicked.connect(_on_weapon_clicked)
 
-	var ids: Array = []
-	for s in _soldiers():
-		ids.append(String(s.get("weapon", "")))
+	var ids: Array = _weapon_ids()
 	var state_by_id := {}
 	for w in _squad_data.get("weapons", []):
 		if w is Dictionary:
 			state_by_id[String(w.get("id", ""))] = w
-			ids.append(String(w.get("id", "")))
 	var entries := WeaponDisplay.for_squad(ids)
 	var weapons: Array = []
 	for entry in entries:
