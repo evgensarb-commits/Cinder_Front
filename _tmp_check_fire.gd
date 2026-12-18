@@ -24,6 +24,10 @@ extends SceneTree
 ##       возвращается к самостоятельному выбору (стреляет по оставшемуся врагу).
 ##   T5. Цель с нулём живых считается потерянной: выстрелов по ней нет, rounds не
 ##       растёт, цель у стрелка сбрасывается.
+##   M1..M5. Пулемёт MG-71 пер-выстрел (лента, режимы, пристрелка, перезарядка).
+##   W1..W6. Отключение/включение ТИПА ОРУЖИЯ отряда (клик по плитке HUD):
+##       выключенный тип не тратит ни одного патрона и не делает выстрелов;
+##       выключение в середине очереди очередь НЕ догорает; пристрелка цела.
 ##
 ## Прогон B (soldier_hp=8 и передача спецоружия) УБРАН по требованию автора:
 ## по действующим правилам боец, подобравший спецоружие (mg71/rpg_placeholder),
@@ -66,6 +70,13 @@ const MG_RELOAD_RUN_SECONDS := 120.0
 ## M5: дистанция приказа движения (в стороне от цели), м.
 const MG_MOVE_DISTANCE := 300.0
 
+## Секция W (отключение типа оружия): длительность каждого прогона, с.
+const W_RUN_SECONDS := 10.0
+## W4: предел поиска момента «пулемёт в середине очереди» (тиков по 0.1 c).
+const W4_MAX_STEPS := 600
+## W4: сколько тиков (0.3 c) следим, что после выключения очередь НЕ догорает.
+const W4_WATCH_TICKS := 3
+
 var _fails: Array = []
 var _notes: Array = []
 ## ТЕСТ: моменты уничтожения отрядов A/B в последнем прогоне (для отчёта).
@@ -98,6 +109,7 @@ func _initialize() -> void:
 	_check_m3(nsr_def, test_def)
 	_check_m4(nsr_def, test_def)
 	_check_m5(nsr_def, test_def)
+	_check_w(nsr_def, test_def)
 	_finish()
 
 
@@ -935,6 +947,184 @@ func _mg_carrier_index(squad: InfantrySquad) -> int:
 		if String(state.get("weapon", "")) == "mg71":
 			return index
 	return -1
+
+
+# ==========================================================================
+# W. ОТКЛЮЧЕНИЕ ТИПА ОРУЖИЯ ОТРЯДА (клик по плитке оружия в HUD)
+# ==========================================================================
+##
+## W1. sg71 выключен, 10 c: приращение винтовочных rounds = 0, mg_rounds > 0.
+## W2. sg71 снова включён, ещё 10 c: винтовочные rounds растут (> 0).
+## W3. mg71 выключен, ещё 10 c: приращение mg_rounds = 0, винтовочные растут.
+## W4. Выключение mg71 В СЕРЕДИНЕ очереди: за следующие 3 тика (0.3 c)
+##     mg_rounds не изменилось и лента не уменьшилась (очередь не «догорает»
+##     задним числом).
+## W5. set_weapon_enabled: true при изменении, false при повторе;
+##     get_disabled_weapons() содержит/не содержит id.
+## W6. get_ui_data(): "enabled" false для выключенного типа, true после включения.
+##
+## Отряды — СВОИ (не отряды секции A). Дистанция 150 м, обе стороны видят друг
+## друга; B держит огонь (HOLD), чтобы за 30 c не выбить стрелков A и все
+## приращения считались по одному источнику (как M1/M2).
+
+func _check_w(nsr_def: Dictionary, test_def: Dictionary) -> void:
+	var grid := GridData.new()
+	var a := _make_squad("TestSquadA", nsr_def, CENTER_A, grid)
+	var b := _make_squad("TestSquadB", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid)
+	if a == null or b == null:
+		_fail("W: отряды не созданы")
+		return
+	_line_up(a, LINE_STEP)
+	_line_up(b, LINE_STEP)
+	b.set_fire_policy(FirePolicy.Mode.HOLD_FIRE)
+
+	# --- W1: винтовка выключена → винтовочных выстрелов нет, пулемёт работает ---
+	if not a.set_weapon_enabled("sg71", false):
+		_fail("W1: set_weapon_enabled('sg71', false) не изменил состояние")
+	var r0 := int(a.get_fire_summary()["rounds"])
+	var m0 := int(a.get_fire_summary()["mg_rounds"])
+	_run_w_ticks(a, b, W_RUN_SECONDS)
+	var d_rifle := int(a.get_fire_summary()["rounds"]) - r0
+	var d_mg := int(a.get_fire_summary()["mg_rounds"]) - m0
+	if d_rifle != 0:
+		_fail("W1: при выключенной винтовке винтовочных выстрелов %d != 0" % d_rifle)
+	if d_mg <= 0:
+		_fail("W1: пулемёт не стрелял при выключенной винтовке (mg +%d)" % d_mg)
+	_notes.append("W1: sg71 выключен %.0f c: винтовочных +%d, mg +%d" % [
+		W_RUN_SECONDS, d_rifle, d_mg])
+
+	# --- W2: винтовка включена → цикл продолжается с обычных условий ---
+	if not a.set_weapon_enabled("sg71", true):
+		_fail("W2: set_weapon_enabled('sg71', true) не изменил состояние")
+	r0 = int(a.get_fire_summary()["rounds"])
+	_run_w_ticks(a, b, W_RUN_SECONDS)
+	d_rifle = int(a.get_fire_summary()["rounds"]) - r0
+	if d_rifle <= 0:
+		_fail("W2: после включения винтовки винтовочных выстрелов %d (ожидалось > 0)" % d_rifle)
+	_notes.append("W2: sg71 включён %.0f c: винтовочных +%d" % [W_RUN_SECONDS, d_rifle])
+
+	# --- W3: пулемёт выключен → mg-выстрелов нет, винтовка продолжает ---
+	if not a.set_weapon_enabled("mg71", false):
+		_fail("W3: set_weapon_enabled('mg71', false) не изменил состояние")
+	r0 = int(a.get_fire_summary()["rounds"])
+	m0 = int(a.get_fire_summary()["mg_rounds"])
+	_run_w_ticks(a, b, W_RUN_SECONDS)
+	d_rifle = int(a.get_fire_summary()["rounds"]) - r0
+	d_mg = int(a.get_fire_summary()["mg_rounds"]) - m0
+	if d_mg != 0:
+		_fail("W3: при выключенном пулемёте mg-выстрелов %d != 0" % d_mg)
+	if d_rifle <= 0:
+		_fail("W3: винтовка не стреляла при выключенном пулемёте (винтовочных +%d)" % d_rifle)
+	_notes.append("W3: mg71 выключен %.0f c: винтовочных +%d, mg +%d" % [
+		W_RUN_SECONDS, d_rifle, d_mg])
+
+	# --- W4: выключение mg71 В СЕРЕДИНЕ очереди ---
+	# ОТДЕЛЬНАЯ пара отрядов: в W1–W3 отряд B выбит винтовочным огнём A (за 30 c
+	# урона больше, чем HP отряда), а W4 нужно поймать ЖИВУЮ цель в середине
+	# очереди пулемёта (первая очередь — сразу после наведения 1.5 c).
+	var grid4 := GridData.new()
+	var a4 := _make_squad("TestSquadW4A", nsr_def, CENTER_A, grid4)
+	var b4 := _make_squad("TestSquadW4B", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid4)
+	if a4 == null or b4 == null:
+		_fail("W4: отряды не созданы")
+		return
+	_line_up(a4, LINE_STEP)
+	_line_up(b4, LINE_STEP)
+	b4.set_fire_policy(FirePolicy.Mode.HOLD_FIRE)
+	var caught := false
+	var guard := 0
+	while guard < W4_MAX_STEPS:
+		guard += 1
+		var belt_before := int(a4.get_fire_summary()["mg_belt"])
+		var bursts_before := int(a4.get_fire_summary()["mg_bursts"])
+		a4.tick_fire(STEP, [b4])
+		b4.tick_fire(STEP, [a4])
+		var belt_after := int(a4.get_fire_summary()["mg_belt"])
+		var bursts_after := int(a4.get_fire_summary()["mg_bursts"])
+		# Лента уменьшилась, а очередь НЕ завершилась → патрон в середине очереди
+		# (остаток в текущей очереди > 0 и < её размера).
+		if belt_after < belt_before and bursts_after == bursts_before:
+			caught = true
+			break
+	if not caught:
+		_fail("W4: не удалось поймать пулемёт в середине очереди за %d тиков" % W4_MAX_STEPS)
+	else:
+		var mid_rounds := int(a4.get_fire_summary()["mg_rounds"])
+		var mid_belt := int(a4.get_fire_summary()["mg_belt"])
+		if not a4.set_weapon_enabled("mg71", false):
+			_fail("W4: выключение mg71 в середине очереди не изменило состояние")
+		for _step in range(W4_WATCH_TICKS):
+			a4.tick_fire(STEP, [b4])
+			b4.tick_fire(STEP, [a4])
+		var after_rounds := int(a4.get_fire_summary()["mg_rounds"])
+		var after_belt := int(a4.get_fire_summary()["mg_belt"])
+		if after_rounds != mid_rounds:
+			_fail("W4: за %d тика после выключения mg_rounds %d != %d (очередь догорела)" % [
+				W4_WATCH_TICKS, after_rounds, mid_rounds])
+		if after_belt != mid_belt:
+			_fail("W4: за %d тика после выключения лента %d != %d (патроны потрачены)" % [
+				W4_WATCH_TICKS, after_belt, mid_belt])
+		_notes.append("W4: середина очереди поймана на тике %d (лента %d→%d, mg_rounds=%d), после выключения за %.1f c mg_rounds=%d лента=%d" % [
+			guard, mid_belt + 1, mid_belt, mid_rounds, float(W4_WATCH_TICKS) * STEP,
+			after_rounds, after_belt])
+
+	# --- W5: возвращаемые значения и список выключенных id ---
+	if a.is_weapon_enabled("sg71"):
+		if not a.set_weapon_enabled("sg71", false):
+			_fail("W5: первое выключение sg71 вернуло false")
+	if a.set_weapon_enabled("sg71", false):
+		_fail("W5: повторное выключение sg71 вернуло true")
+	if not a.get_disabled_weapons().has("sg71"):
+		_fail("W5: get_disabled_weapons() не содержит 'sg71': %s" % str(a.get_disabled_weapons()))
+	if not a.is_weapon_enabled("mg71"):
+		if not a.set_weapon_enabled("mg71", true):
+			_fail("W5: включение mg71 вернуло false")
+	if not a.set_weapon_enabled("sg71", true):
+		_fail("W5: включение sg71 вернуло false")
+	if a.set_weapon_enabled("sg71", true):
+		_fail("W5: повторное включение sg71 вернуло true")
+	if a.get_disabled_weapons().has("sg71"):
+		_fail("W5: после включения get_disabled_weapons() содержит 'sg71'")
+	_notes.append("W5: выключено после проверки: %s" % str(a.get_disabled_weapons()))
+
+	# --- W6: get_ui_data() отдаёт РЕАЛЬНОЕ состояние типа оружия ---
+	if not a.set_weapon_enabled("sg71", false):
+		_fail("W6: выключение sg71 не изменило состояние")
+	var state := _weapon_state_by_id(a)
+	if not state.has("sg71"):
+		_fail("W6: в get_ui_data() нет записи sg71")
+	elif bool(state["sg71"].get("enabled", true)):
+		_fail("W6: sg71 выключен, но get_ui_data() отдаёт enabled=true")
+	if not a.set_weapon_enabled("sg71", true):
+		_fail("W6: включение sg71 не изменило состояние")
+	state = _weapon_state_by_id(a)
+	if not state.has("sg71"):
+		_fail("W6: в get_ui_data() нет записи sg71 после включения")
+	elif not bool(state["sg71"].get("enabled", false)):
+		_fail("W6: sg71 включён, но get_ui_data() отдаёт enabled=false")
+	if state.has("mg71") and not bool(state["mg71"].get("enabled", false)):
+		_fail("W6: mg71 включён, но get_ui_data() отдаёт enabled=false")
+	_notes.append("W6: enabled в get_ui_data(): sg71=%s mg71=%s" % [
+		str(state.get("sg71", {}).get("enabled", "<нет>")),
+		str(state.get("mg71", {}).get("enabled", "<нет>"))])
+
+
+## Прогон секунд шагом STEP с тиком ОБОИХ отрядов (как в прочих секциях).
+func _run_w_ticks(a: InfantrySquad, b: InfantrySquad, seconds: float) -> void:
+	for _step in range(int(seconds / STEP)):
+		a.tick_fire(STEP, [b])
+		b.tick_fire(STEP, [a])
+
+
+## Записи оружия из get_ui_data() отряда по id (состояние ТИПА оружия).
+func _weapon_state_by_id(squad: InfantrySquad) -> Dictionary:
+	var out := {}
+	for w in squad.get_ui_data().get("weapons", []):
+		if w is Dictionary:
+			out[String(w.get("id", ""))] = w
+	return out
 
 
 # ==========================================================================

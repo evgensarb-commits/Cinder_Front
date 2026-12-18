@@ -398,6 +398,19 @@ func set_selected_soldier_enabled(index: int, value: bool) -> bool:
 	return true
 
 
+## R1: вкл/выкл ТИП ОРУЖИЯ выбранного отряда (клик по плитке оружия в HUD).
+## true — состояние изменено. false — отряд не выбран, он чужой или состояние
+## не изменилось (повторный клик с тем же значением).
+## Команды — только своей стороне (как set_selected_soldier_enabled).
+func set_selected_weapon_enabled(weapon_id: String, value: bool) -> bool:
+	if not _is_player_squad(_selected):
+		return false
+	if not _selected.set_weapon_enabled(weapon_id, value):
+		return false
+	refresh_selected_ui()
+	return true
+
+
 ## R1: переключить режим огня выбранного отряда по индексу HUD (0/1/2).
 ## Только своей стороне: врагу режим огня не переключается (false).
 func set_selected_fire_mode(index: int) -> bool:

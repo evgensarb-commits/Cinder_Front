@@ -1229,8 +1229,12 @@ func _build_modern_squad_panel() -> void:
 	_root.add_child(_squad_panel)
 
 	# v16: ОДНА плита на всю ширину — общий фон и один внешний контур.
+	# v22: плита РИСУЕТСЯ как раньше, но мышь НЕ перехватывает: она лежит в
+	# _squad_panel ПЕРВОЙ, и при STOP могла съедать клики по плиткам бойцов/
+	# оружия (их ловят RosterStrip/WeaponsStrip/кнопки). IGNORE — клик проходит
+	# насквозь к тем ячейкам, что лежат выше по порядку отрисовки.
 	_modern_plate = _make_panel("ModernPlate")
-	_modern_plate.mouse_filter = Control.MOUSE_FILTER_STOP
+	_modern_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var plate_style := StyleBoxFlat.new()
 	plate_style.bg_color = Color(0.0, 0.0, 0.0, 1.0)
 	plate_style.border_color = PAL_MAIN
@@ -1455,6 +1459,9 @@ func update_squad_data(data: Dictionary) -> void:
 		_rebuild_squad_content()
 		return
 	_update_fighter_tiles(soldiers)
+	# R1: состояние плиток оружия берём из ТЕХ ЖЕ данных (отряд — источник
+	# правды); иначе карточка/плитка затирала бы клик игрока.
+	_apply_weapon_enabled_from_data()
 	_update_commander_bars()
 	_update_commander_tooltip()
 
@@ -1575,6 +1582,9 @@ func _tick_ammo_refresh(delta: float) -> void:
 		return
 	_ammo_timer = 0.0
 	_refresh_mg_tile_from_squad()
+	# R1: enabled плиток оружия — из отряда (иначе клик «слетал» при обновлении
+	# панели: карточка/данные возвращали плитку во «включено»).
+	_sync_weapon_enabled_from_squad()
 	if not _ammo_dirty:
 		return
 	_ammo_dirty = false
@@ -1681,7 +1691,10 @@ func _build_weapons_row() -> void:
 			# короткое имя (полное остаётся в tooltip-данных оружия).
 			"name": String(entry["name"]).replace(" (placeholder)", ""),
 			"kind": String(entry["kind"]),
-			"enabled": bool(entry["enabled"]),
+			# ЕДИНЫЙ ИСТОЧНИК ПРАВДЫ — отряд: карточка оружия может лишь
+			# ВЫКЛЮЧИТЬ плитку (enabled=false в данных), включённость типа даёт
+			# состояние отряда ("enabled" записи get_ui_data).
+			"enabled": bool(entry["enabled"]) and bool(st.get("enabled", true)),
 			"ammo_max": WeaponDisplay.capacity(entry),
 			"ammo_total": 0,
 			"in_belt": 0,
@@ -2130,6 +2143,10 @@ func _refresh_mg_tile_from_squad() -> void:
 
 ## Клик по бойцу: RosterStrip уже переключил enabled — R1 передаёт состояние
 ## ВЫБРАННОМУ отряду (set_soldier_enabled), чтобы боец реально не стрелял.
+## Неудача (отряд не выбран/чужой/боец мёртв) — плитка возвращается к РЕАЛЬНОМУ
+## состоянию отряда: единый источник правды для поля enabled — отряд, иначе
+## плитка бойца оставалась бы в состоянии, которого у отряда нет (и «всплывала»
+## во «включено» на ближайшем обновлении панели).
 func _on_fighter_clicked(index: int) -> void:
 	if index < 0 or index >= _fighter_tiles.size():
 		return
@@ -2138,19 +2155,112 @@ func _on_fighter_clicked(index: int) -> void:
 	var state := "включён" if enabled else "отключён"
 	if _reinforcements == null \
 			or not _reinforcements.set_selected_soldier_enabled(index, enabled):
+		_restore_fighter_tile(index)
 		print("[UI-3] боец %d (%s): %s (отряд не выбран)" % [
 			index + 1, String(f.get("role", "?")), state])
 		return
 	print("[R1] боец %d (%s): %s" % [index + 1, String(f.get("role", "?")), state])
 
 
-## Клик по оружию: WeaponsStrip уже переключил enabled; печатаем событие-заглушку.
+## Вернуть плитку бойца к РЕАЛЬНОМУ состоянию отряда (данные панели). Нет данных
+## о бойце — плитка остаётся как есть.
+func _restore_fighter_tile(index: int) -> void:
+	var soldiers: Array = _soldiers()
+	if index < 0 or index >= soldiers.size() or index >= _fighter_tiles.size():
+		return
+	var real := bool((soldiers[index] as Dictionary).get("enabled", true))
+	var f: Dictionary = _fighter_tiles[index]
+	if real == bool(f.get("enabled", true)):
+		return
+	f["enabled"] = real
+	if _roster != null and is_instance_valid(_roster):
+		_roster.queue_redraw()
+
+
+## Клик по оружию: единственный источник правды — ОТРЯД (не плитка).
+## WeaponsStrip уже переключил карточечное поле enabled, но оно производное:
+## берём id плитки и просим контроллер переключить ТИП ОРУЖИЯ в отряде.
+## Неудача (отряд не выбран/чужой/состояние не изменилось) — плитка возвращается
+## к реальному состоянию отряда; успех — печать события.
 func _on_weapon_clicked(index: int) -> void:
 	if index < 0 or index >= _weapon_tiles.size():
 		return
 	var w: Dictionary = _weapon_tiles[index]
-	var state := "включён" if bool(w.get("enabled", true)) else "выключен"
-	print("[UI-3] оружие %s: %s" % [String(w.get("name", "?")), state])
+	var weapon_id := String(w.get("id", ""))
+	# Новое значение = НЕ текущее состояние ОТРЯДА (а не карточечное поле плитки).
+	var next := not _squad_weapon_enabled(weapon_id)
+	var applied := false
+	if _reinforcements != null and weapon_id != "":
+		applied = _reinforcements.set_selected_weapon_enabled(weapon_id, next)
+	# Плитка всегда возвращается к РЕАЛЬНОМУ состоянию отряда (при неудаче — и
+	# карточка оружия учтена): визуал не может разойтись с отрядом.
+	_sync_weapon_enabled_from_squad()
+	if not applied:
+		print("[UI-3] оружие %s: отряд не выбран или состояние не изменилось" % [
+			String(w.get("name", "?"))])
+		return
+	print("[UI] оружие %s: %s" % [
+		String(w.get("name", "?")), "включено" if next else "выключено"])
+
+
+## Состояние ТИПА ОРУЖИЯ в отряде из данных панели (_squad_data["weapons"]):
+## true — тип включён. Нет записи/нет данных — считаем включённым.
+func _squad_weapon_enabled(weapon_id: String) -> bool:
+	for entry in _squad_data.get("weapons", []):
+		if entry is Dictionary and String(entry.get("id", "")) == weapon_id:
+			return bool(entry.get("enabled", true))
+	return true
+
+
+## Плитки оружия: перечитать enabled из get_ui_data() ВЫБРАННОГО отряда (единый
+## источник правды) и перерисовать строку при изменении. Вызывается тем же
+## троттлингом ~4 Гц, что и _refresh_mg_tile_from_squad, и после клика — иначе
+## плитка возвращалась бы во «включено» после обновления панели.
+func _sync_weapon_enabled_from_squad() -> void:
+	if _reinforcements == null or _squad_data.is_empty():
+		return
+	if _weapon_tiles.is_empty():
+		return
+	var squad := _reinforcements.get_selected_squad()
+	if squad == null or not is_instance_valid(squad):
+		return
+	_apply_weapon_enabled_states(squad.get_ui_data().get("weapons", []))
+
+
+## То же, но по УЖЕ полученным данным отряда (update_squad_data — горячий путь
+## каждого попадания: лишний get_ui_data() там не нужен).
+func _apply_weapon_enabled_from_data() -> void:
+	if _squad_data.is_empty() or _weapon_tiles.is_empty():
+		return
+	_apply_weapon_enabled_states(_squad_data.get("weapons", []))
+
+
+## Применить состояние типов оружия отряда к плиткам: enabled плитки =
+## карточка оружия (в данных) И состояние отряда. Нет записи состояния (отряд не
+## выбран) — плитка возвращается к карточному значению. Один redraw на пачку.
+func _apply_weapon_enabled_states(weapons_state) -> void:
+	if not (weapons_state is Array):
+		return
+	var state_by_id := {}
+	for w in weapons_state:
+		if w is Dictionary:
+			state_by_id[String(w.get("id", ""))] = w
+	var card_by_id := {}
+	for entry in WeaponDisplay.for_squad(_weapon_ids()):
+		card_by_id[String(entry["id"])] = bool(entry.get("enabled", true))
+	var changed := false
+	for w in _weapon_tiles:
+		var id := String(w.get("id", ""))
+		var st: Dictionary = state_by_id.get(id, {})
+		var real := bool(card_by_id.get(id, true))
+		if not st.is_empty():
+			real = real and bool(st.get("enabled", true))
+		if real == bool(w.get("enabled", true)):
+			continue
+		w["enabled"] = real
+		changed = true
+	if changed and _weapons_strip != null and is_instance_valid(_weapons_strip):
+		_weapons_strip.refresh()
 
 
 # ============================================================================

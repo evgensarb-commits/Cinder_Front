@@ -103,6 +103,8 @@ var grid: GridData
 var order_queue: Array[Dictionary] = []
 ## Порядок гибели/передачи ролей (из squad_def.loss_order).
 var loss_order: PackedStringArray = PackedStringArray()
+## Выключенные игроком ТИПЫ ОРУЖИЯ (id -> true); пусто — всё включено.
+var _disabled_weapons: Dictionary = {}
 
 ## Бойцы отделения. Поля: id, name, role, weapons, weapon (ПРОИЗВОДНОЕ —
 ## weapons[0], в данных его нет), hp, max_hp, alive, enabled, reloading.
@@ -948,6 +950,35 @@ func set_fire_policy(mode: FirePolicy.Mode) -> void:
 	print("[ОГОНЬ R1] '%s': режим → %s" % [squad_id, FirePolicy.label(mode)])
 
 
+## Вкл/выкл ТИП ОРУЖИЯ отряда по id ("sg71"/"mg71") — клик по плитке оружия.
+## Состояние: набор ВЫКЛЮЧЕННЫХ типов (словарь id -> true), начально пуст.
+## true — состояние изменилось (и испущен state_changed).
+func set_weapon_enabled(weapon_id: String, value: bool) -> bool:
+	var key := String(weapon_id)
+	if key == "":
+		return false
+	if value:
+		if not _disabled_weapons.has(key):
+			return false
+		_disabled_weapons.erase(key)
+	else:
+		if _disabled_weapons.has(key):
+			return false
+		_disabled_weapons[key] = true
+	state_changed.emit()
+	return true
+
+
+## Включён ли ТИП ОРУЖИЯ отряда (false — тип выключен игроком).
+func is_weapon_enabled(weapon_id: String) -> bool:
+	return not _disabled_weapons.has(String(weapon_id))
+
+
+## ТЕСТ: список выключенных id оружия.
+func get_disabled_weapons() -> Array:
+	return _disabled_weapons.keys()
+
+
 ## Вкл/выкл бойца (HUD кликает по плиткам ростера).
 func set_soldier_enabled(index: int, value: bool) -> void:
 	if index < 0 or index >= _soldiers.size():
@@ -1160,6 +1191,10 @@ func get_ui_data() -> Dictionary:
 	var weapons_state: Array = []
 	for weapon in WeaponDisplay.for_squad(weapon_ids):
 		var state: Dictionary = {"id": String(weapon["id"])}
+		# R1: НАСТОЯЩЕЕ состояние типа оружия в отряде (клик по плитке HUD).
+		# Единый источник правды для поля "enabled" плитки: карточка оружия даёт
+		# только «оружие отключено в данных», игрок выключает тип на отряде.
+		state["enabled"] = is_weapon_enabled(String(weapon["id"]))
 		if String(weapon["kind"]) == WeaponDisplay.MG_KIND:
 			var belt := int(weapon["belt_capacity"])
 			var mode := String(weapon["default_fire_mode"])

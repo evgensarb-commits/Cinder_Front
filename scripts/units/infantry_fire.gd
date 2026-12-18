@@ -572,7 +572,12 @@ func _refresh_visibility(squad) -> void:
 # ==========================================================================
 
 ## Стрелок: жив, включён, weapon == sg71 (подобравший спецоружие уже не стрелок).
+## ГЕЙТ ТИПА ОРУЖИЯ: если игрок выключил тип "sg71" у отряда, стрелков нет —
+## существующая ветка сброса личного цикла в _tick_shooters отработает сама
+## (пристрелка _shooter_bursts при этом НЕ сбрасывается).
 func _is_shooter(squad, index: int) -> bool:
+	if not squad.is_weapon_enabled(squad.ORDINARY_WEAPON):
+		return false
 	var soldiers: Array[Dictionary] = squad.soldiers_data()
 	if index < 0 or index >= soldiers.size():
 		return false
@@ -729,7 +734,12 @@ func _fire_round(squad, shooter_index: int, hit: bool) -> void:
 ## пуста — тишина до конца боя. Гейты FirePolicy/приказа атаки — общие (tick_fire).
 
 ## Носитель пулемёта: жив, включён, weapon == mg71.
+## ГЕЙТ ТИПА ОРУЖИЯ: если игрок выключил тип "mg71" у отряда, носителя нет —
+## _tick_mg уходит в существующую ветку «носителя нет» (очередь стоит, патроны
+## не тратятся), пристрелка _shooter_bursts при этом НЕ сбрасывается.
 func _is_mg_carrier(squad, index: int) -> bool:
+	if not squad.is_weapon_enabled(MG_WEAPON_ID):
+		return false
 	var soldiers: Array[Dictionary] = squad.soldiers_data()
 	if index < 0 or index >= soldiers.size():
 		return false
