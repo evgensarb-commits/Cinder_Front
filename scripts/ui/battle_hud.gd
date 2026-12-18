@@ -178,6 +178,9 @@ var _roster_h := 90.0
 var _squad_data: Dictionary = {}
 var _pause_overlay: Control = null
 var _journal_overlay: Control = null
+## VN-1: оверлей диалога (слой 20, выше HUD 10). Создаётся один раз в _build()
+## и переиспользуется; открытие — клавиша J.
+var _dialogue: DialogueOverlay = null
 ## UI-4: верх-право (кнопка вызова подкреплений) и контроллер вызова.
 var _top_right: Panel = null
 var _reinforce_btn: Button = null
@@ -271,6 +274,22 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# VN-1: диалог открыт — бой ввод не получает (все события, кроме ui_cancel,
+	# помечаются handled). Esc НЕ помечаем и пропускаем вниз: пауза/меню
+	# остаются вне системы диалога (ТЗ §2/§3).
+	if _dialogue != null and _dialogue.is_open():
+		if not event.is_action("ui_cancel"):
+			get_viewport().set_input_as_handled()
+			return
+	# VN-1: J открывает тестовый диалог (не echo). При постановке отряда J
+	# игнорируется — режим вызова не трогаем (см. _reinforcements ниже).
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo and key.keycode == KEY_J \
+				and not (_reinforcements != null and _reinforcements.is_placing()):
+			get_viewport().set_input_as_handled()
+			_open_dialogue()
+			return
 	# UI-4: режим вызова/выделение тестового отряда (пауза, круг, спавн, клик).
 	if _reinforcements != null and _reinforcements.handle_input(event):
 		get_viewport().set_input_as_handled()
@@ -298,6 +317,8 @@ func _build() -> void:
 	_build_top_left()
 	_build_top_right()
 	_build_squad_panel()
+	# VN-1: оверлей диалога — дочерний к HUD (CanvasLayer 20, выше HUD 10).
+	_build_dialogue_overlay()
 	# README §5.2: панель отряда видна ТОЛЬКО при выбранном отряде.
 	# UI-3: реального выбора отряда нет; мок-отряд для визуальной оценки —
 	# только под dev-флагом CINDER_FAKE_SQUAD / --fake-squad (дефолт OFF).
@@ -2261,6 +2282,27 @@ func _apply_weapon_enabled_states(weapons_state) -> void:
 		changed = true
 	if changed and _weapons_strip != null and is_instance_valid(_weapons_strip):
 		_weapons_strip.refresh()
+
+
+# ============================================================================
+# VN-1: ДИАЛОГ (визуальная новелла)
+# ============================================================================
+
+## Оверлей диалога создаётся ОДИН раз (как пауза/журнал) и переиспользуется.
+## CanvasLayer 20 — выше HUD (10), process_mode ALWAYS — работает при паузе.
+func _build_dialogue_overlay() -> void:
+	if _dialogue != null and is_instance_valid(_dialogue):
+		return
+	_dialogue = DialogueOverlay.new()
+	_dialogue.name = "DialogueOverlay"
+	add_child(_dialogue)
+
+
+## VN-1: тестовый диалог Ники по клавише J (content — data/dialogues/nika_test.json).
+func _open_dialogue() -> void:
+	if _dialogue == null:
+		return
+	_dialogue.open("res://data/dialogues/nika_test.json")
 
 
 # ============================================================================
