@@ -5,7 +5,7 @@
     "groups": "4 группы оружия: rifles / mg / rpg / ugl. Активны rifles и mg.",
     "rifle_math": "R1: винтовка стреляет ПЕР-ВЫСТРЕЛ. Цикл стрелка: burst_rounds патронов с интервалом 60/fire_rate_rpm → пауза burst_pause_min..burst_pause_max. Первая очередь — со стартовой задержкой 0..(burst_pause_max − burst_pause_min). Шанс — ОДИН раз на очередь: base + ranging + band + move (ПУНКТЫ процента), затем burst_rounds независимых бросков. Пристрелка — ЛИЧНАЯ у стрелка. Урон попадания = damage_per_round × CombatMath.ap_multiplier(ap, armor цели).",
     "ammo": "Пул БК винтовок — НЕ здесь: он на ОТРЯД, поле sg71_ammo_pool в карточке отряда. У другого отряда будут другие числа.",
-    "mg_math": "Пулемёт НЕ переписан в R1: свои поля (лента, режимы) остаются, расчёт — отдельная задача.",
+    "mg_math": "Пулемёт — ПЕР-ВЫСТРЕЛ, как винтовка. Цикл носителя: пауза burst_pause_min..burst_pause_max РЕЖИМА → очередь min(rounds_per_packet, лента) патронов с интервалом 60/fire_rate_rpm → снова пауза. Первая очередь после наведения (aim_time) — сразу, без случайной паузы. Шанс — ОДИН раз на очередь: base_accuracy ОТРЯДА + пристрелка носителя + band + accuracy_modifier РЕЖИМА + move_penalty (ПУНКТЫ процента), кламп 0..100, затем независимые броски. Пристрелка ОБЩАЯ на бойца (тот же счётчик, что у стрелков), шаг ranging_step, кап ranging_cap: 0 → 10 → 20 к третьей очереди. Урон попадания = damage_per_round × CombatMath.ap_multiplier(ap, armor цели). Смена режима применяется на старте СЛЕДУЮЩЕЙ очереди; движение очередь не прерывает.",
     "accuracy_units": "band_bonus, move_penalty — ПУНКТЫ процента. База шанса попадания — base_accuracy карточки ОТРЯДА (squad_nsr_rifle.json / test_dummy.json), одна на отделение.",
     "cover": "Укрытие/подавление в R1 НЕ вводятся."
   },
@@ -25,7 +25,7 @@
       "burst_pause_min": 1.0,
       "burst_pause_max": 2.5,
       "aim_time": 1.0,
-      "damage_per_round": 10.0,
+      "damage_per_round": 5.0,
       "ranging_step": 2.5,
       "ranging_cap": 20.0,
       "ap": 10,
@@ -53,12 +53,15 @@
       "tags": [
         "mg"
       ],
-      "damage_per_packet": 0.25,
+      "damage_per_round": 5.0,
+      "fire_rate_rpm": 800,
       "ap": 10,
       "aim_time": 1.5,
       "belt_capacity": 250,
-      "reload_time": 8.0,
+      "reload_time": 10.0,
       "spare_belts": 2,
+      "ranging_step": 10.0,
+      "ranging_cap": 20.0,
       "dist_bands": [
         350.0,
         550.0,
@@ -70,25 +73,27 @@
         -10.0
       ],
       "fixed_magnification_min": 50.0,
-      "can_fire_on_move": false,
+      "can_fire_on_move": true,
       "move_penalty": -20.0,
       "default_fire_mode": "long",
       "fire_modes": {
         "long": {
-          "interval": 0.5,
-          "rounds_per_packet": 10,
+          "rounds_per_packet": 63,
           "accuracy_modifier": -20.0,
+          "burst_pause_min": 1.0,
+          "burst_pause_max": 2.5,
           "suppression_per_packet": 5.0
         },
         "short": {
-          "interval": 0.5,
-          "rounds_per_packet": 5,
+          "rounds_per_packet": 42,
           "accuracy_modifier": 10.0,
+          "burst_pause_min": 1.0,
+          "burst_pause_max": 2.5,
           "suppression_per_packet": 2.5
         }
       },
       "cover_ignore": 0.0,
-      "_belt_math": "Лента 250 делится нацело: long 10 → 25 пакетов, short 5 → 50 пакетов. Остатка нет."
+      "_belt_math": "Лента 250 в ПЕР-ВЫСТРЕЛ: long — очереди 63+63+63+61 (4 очереди; 63×3=189, остаток 250−189=61 достреливается последней очередью, ничего не стирается); short — 42×5+40 (6 очередей; 42×5=210, остаток 40)."
     },
     {
       "id": "rpg_placeholder",

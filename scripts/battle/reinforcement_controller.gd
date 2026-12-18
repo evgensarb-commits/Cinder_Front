@@ -415,6 +415,25 @@ func get_selected_fire_mode() -> int:
 	return _selected.fire_mode_hud_index()
 
 
+## ПУЛЕМЁТ: переключить режим пулемёта выбранного отряда ("long"/"short").
+## Только своей стороне: врагу режим не переключается (false). false — отряд не
+## выбран, он чужой или у него нет такого режима (нет карточки mg71).
+func set_selected_mg_mode(mode: String) -> bool:
+	if not _is_player_squad(_selected):
+		return false
+	if not _selected.set_mg_fire_mode(mode):
+		return false
+	refresh_selected_ui()
+	return true
+
+
+## ПУЛЕМЁТ: текущий режим выбранного отряда ("long"/"short"); "" — нет пулемёта.
+func get_selected_mg_mode() -> String:
+	if _selected == null or not is_instance_valid(_selected):
+		return ""
+	return _selected.get_mg_fire_mode()
+
+
 func get_squads() -> Array:
 	return _squads
 

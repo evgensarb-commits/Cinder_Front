@@ -56,8 +56,21 @@ const LINE_STEP := 0.7
 const T3_CENTER_A := Vector3(600.0, 0.0, 900.0)
 const T3_DISTANCE := 100.0
 
+## Секция M (пулемёт): длительность прогонов, с.
+const MG_RUN_SECONDS := 30.0
+## M2: предел прогона до опустошения полной ленты (250 патронов при 800 в/мин
+## с паузами между очередями).
+const MG_BELT_MAX_STEPS := 30000
+## M3: прогон с перезарядкой (очередь 30 + перезарядка + дострел ленты 250).
+const MG_RELOAD_RUN_SECONDS := 120.0
+## M5: дистанция приказа движения (в стороне от цели), м.
+const MG_MOVE_DISTANCE := 300.0
+
 var _fails: Array = []
 var _notes: Array = []
+## ТЕСТ: моменты уничтожения отрядов A/B в последнем прогоне (для отчёта).
+var _wipe_a := -1.0
+var _wipe_b := -1.0
 
 
 func _initialize() -> void:
@@ -80,6 +93,11 @@ func _initialize() -> void:
 	_check_t4(nsr_def, test_def)
 	_check_t5(nsr_def, test_def)
 	_check_t6(nsr_def, test_def)
+	_check_m1(nsr_def, test_def)
+	_check_m2(nsr_def, test_def)
+	_check_m3(nsr_def, test_def)
+	_check_m4(nsr_def, test_def)
+	_check_m5(nsr_def, test_def)
 	_finish()
 
 
@@ -109,6 +127,42 @@ func _damage_per_hit(rifle: Dictionary, target_def: Dictionary) -> float:
 ## aim_time обычной винтовки из данных, с (нижняя граница тайминга).
 func _aim_time_of(rifle: Dictionary) -> float:
 	return maxf(float(rifle.get("aim_time", 0.0)), 0.0)
+
+
+## Карточка пулемёта mg71 отряда (числа — только из weapons.json).
+func _mg_of(definition: Dictionary, path: String) -> Dictionary:
+	var weapons := DataLoader.load_weapons(path)
+	return weapons.get("mg71", {})
+
+
+## Урон одного попадания пулемёта ИЗ ДАННЫХ: damage_per_round × ap_multiplier.
+func _mg_damage_per_hit(mg: Dictionary, target_def: Dictionary) -> float:
+	var ap := float(mg.get("ap", 0.0))
+	var armor := float(target_def.get("armor", 0.0))
+	return float(mg.get("damage_per_round", 0.0)) * CombatMath.ap_multiplier(ap, armor)
+
+
+## Полный БК пулемёта отряда из карточки: лента + запасные ленты.
+func _mg_capacity(definition: Dictionary, path: String) -> int:
+	var mg := _mg_of(definition, path)
+	return int(mg.get("belt_capacity", 0)) * (1 + int(mg.get("spare_belts", 0)))
+
+
+## Ожидаемые размеры очередей полной ленты ИЗ КАРТОЧКИ РЕЖИМА (без чисел в коде):
+## rounds_per_packet, пока лента не кончится; последняя очередь — остаток.
+func _expected_burst_sizes(mg: Dictionary, mode: String) -> Array:
+	var modes: Variant = mg.get("fire_modes", {})
+	var card: Dictionary = {}
+	if typeof(modes) == TYPE_DICTIONARY and (modes as Dictionary).get(mode) is Dictionary:
+		card = (modes as Dictionary)[mode]
+	var packet := int(card.get("rounds_per_packet", 0))
+	var belt := int(mg.get("belt_capacity", 0))
+	var sizes: Array = []
+	while belt > 0 and packet > 0:
+		var size := mini(packet, belt)
+		sizes.append(size)
+		belt -= size
+	return sizes
 
 
 # ==========================================================================
@@ -146,12 +200,12 @@ func _check_a(nsr_def: Dictionary, test_def: Dictionary) -> void:
 
 	# (2) убыль HP == ФАКТИЧЕСКИ снятый HP == hits × урон − «избыток» последнего
 	# патрона. Урон — ИЗ ДАННЫХ (damage_per_round × ap_multiplier(ap, armor)).
-	# Номинальный damage_dealt не меньше фактического: у последнего патрона по
-	# бойцу остаток HP может быть меньше урона.
-	var dealt_a := float(a.get_fire_summary()["damage_dealt"])
-	var dealt_b := float(b.get_fire_summary()["damage_dealt"])
-	var applied_a := float(a.get_fire_summary()["damage_applied"])
-	var applied_b := float(b.get_fire_summary()["damage_applied"])
+	# ВИНТОВОЧНЫЕ поля сводки остаются только винтовочными, поэтому полный урон
+	# отряда = винтовочный + пулемётный (mg_damage_*); проверка идёт по сумме.
+	var dealt_a := _total_dealt(a)
+	var dealt_b := _total_dealt(b)
+	var applied_a := _total_applied(a)
+	var applied_b := _total_applied(b)
 	var hit_damage_a := _damage_per_hit(rifle_a, test_def)
 	var hit_damage_b := _damage_per_hit(rifle_b, nsr_def)
 	var lost_a := _hp_lost(a, nsr_def)
@@ -164,19 +218,57 @@ func _check_a(nsr_def: Dictionary, test_def: Dictionary) -> void:
 		"A2: '%s' убыль HP %f != урон врага %f − избыток" % [a.name, lost_a, dealt_b])
 	_approx(lost_b, dealt_a - _overkill(a),
 		"A2: '%s' убыль HP %f != урон врага %f − избыток" % [b.name, lost_b, dealt_a])
-	# Номинальный урон кратен попаданиям × урон за патрон (формула ИЗ ДАННЫХ).
-	_approx(dealt_a, float(a.get_fire_summary()["hits"]) * hit_damage_a,
+	# Номинальный ВИНТОВОЧНЫЙ урон кратен попаданиям × урон за патрон (формула ИЗ ДАННЫХ).
+	_approx(float(a.get_fire_summary()["damage_dealt"]),
+		float(a.get_fire_summary()["hits"]) * hit_damage_a,
 		"A2: '%s' damage_dealt=%f != hits=%d × %f" % [
-			a.name, dealt_a, int(a.get_fire_summary()["hits"]), hit_damage_a])
-	_approx(dealt_b, float(b.get_fire_summary()["hits"]) * hit_damage_b,
+			a.name, float(a.get_fire_summary()["damage_dealt"]),
+			int(a.get_fire_summary()["hits"]), hit_damage_a])
+	_approx(float(b.get_fire_summary()["damage_dealt"]),
+		float(b.get_fire_summary()["hits"]) * hit_damage_b,
 		"A2: '%s' damage_dealt=%f != hits=%d × %f" % [
-			b.name, dealt_b, int(b.get_fire_summary()["hits"]), hit_damage_b])
+			b.name, float(b.get_fire_summary()["damage_dealt"]),
+			int(b.get_fire_summary()["hits"]), hit_damage_b])
+	# ПУЛЕМЁТ: номинальный mg-урон кратен mg-попаданиям × урон за патрон MG.
+	_approx(float(a.get_fire_summary()["mg_damage_dealt"]),
+		float(a.get_fire_summary()["mg_hits"]) * _mg_damage_per_hit(
+			_mg_of(nsr_def, NSR_WEAPONS), test_def),
+		"A2: '%s' mg_damage_dealt=%f != mg_hits=%d × урон MG" % [
+			a.name, float(a.get_fire_summary()["mg_damage_dealt"]),
+			int(a.get_fire_summary()["mg_hits"])])
+	_approx(float(b.get_fire_summary()["mg_damage_dealt"]),
+		float(b.get_fire_summary()["mg_hits"]) * _mg_damage_per_hit(
+			_mg_of(test_def, TEST_WEAPONS), nsr_def),
+		"A2: '%s' mg_damage_dealt=%f != mg_hits=%d × урон MG" % [
+			b.name, float(b.get_fire_summary()["mg_damage_dealt"]),
+			int(b.get_fire_summary()["mg_hits"])])
+	# Лента/запас MG: расход ленты == mg_rounds (лента восполняется перезарядкой).
+	var mg_a: Dictionary = a.get_fire_summary()
+	var mg_b: Dictionary = b.get_fire_summary()
+	var mg_total_a := int(mg_a["mg_rounds"])
+	var mg_total_b := int(mg_b["mg_rounds"])
+	var belt_a := _mg_capacity(nsr_def, NSR_WEAPONS)
+	var belt_b := _mg_capacity(test_def, TEST_WEAPONS)
+	for entry in [[a, mg_total_a, belt_a], [b, mg_total_b, belt_b]]:
+		var squad: InfantrySquad = entry[0]
+		var fired: int = entry[1]
+		var capacity: int = entry[2]
+		if fired > capacity:
+			_fail("A2: '%s' патронов MG=%d больше всего БК пулемёта=%d" % [
+				squad.name, fired, capacity])
 	_notes.append("A: A rounds=%d/%d hits=%d/%d ammo=%d/%d dealt=%.1f/%.1f applied=%.1f/%.1f lost=%.1f/%.1f" % [
 		int(a.get_fire_summary()["rounds"]), int(b.get_fire_summary()["rounds"]),
 		int(a.get_fire_summary()["hits"]), int(b.get_fire_summary()["hits"]),
 		int(a.get_fire_summary()["ammo"]), int(b.get_fire_summary()["ammo"]),
 		dealt_a, dealt_b, applied_a, applied_b, lost_a, lost_b])
-
+	_notes.append("A(MG): A rounds=%d hits=%d bursts=%d reloads=%d belt=%d/%d | B rounds=%d hits=%d bursts=%d reloads=%d belt=%d/%d" % [
+		int(mg_a["mg_rounds"]), int(mg_a["mg_hits"]), int(mg_a["mg_bursts"]),
+		int(mg_a["mg_reloads"]), int(mg_a["mg_belt"]), int(mg_a["mg_spare"]),
+		int(mg_b["mg_rounds"]), int(mg_b["mg_hits"]), int(mg_b["mg_bursts"]),
+		int(mg_b["mg_reloads"]), int(mg_b["mg_belt"]), int(mg_b["mg_spare"])])
+	_notes.append("A(время): отряд A уничтожен в t=%s c, отряд B — в t=%s c (окно %.0f c)" % [
+		("%.1f" % _wipe_a) if _wipe_a >= 0.0 else "не уничтожен",
+		("%.1f" % _wipe_b) if _wipe_b >= 0.0 else "не уничтожен", DURATION])
 	# (3) ДВОЙНОЙ ПРОГОН → полностью идентичные сводки (детерминизм).
 	var pair2 := _run_battle(nsr_def, test_def, GridData.new())
 	var a2: InfantrySquad = pair2[0]
@@ -195,11 +287,22 @@ func _check_a(nsr_def: Dictionary, test_def: Dictionary) -> void:
 
 
 ## «Избыток» урона: сколько НОМИНАЛЬНОГО урона ушло «в ноль» — последний патрон
-## по бойцу снимает только остаток его HP. Считается из сводки:
-##   избыток = номинальный damage_dealt − фактически снятый damage_applied.
+## по бойцу снимает только остаток его HP. Считается из сводки по СУММЕ
+## (винтовка + пулемёт): избыток = номинальный урон − фактически снятый HP.
 func _overkill(squad: InfantrySquad) -> float:
+	return _total_dealt(squad) - _total_applied(squad)
+
+
+## Номинальный урон отряда целиком: винтовочный + пулемётный (счётчики разные).
+func _total_dealt(squad: InfantrySquad) -> float:
 	var summary: Dictionary = squad.get_fire_summary()
-	return float(summary["damage_dealt"]) - float(summary["damage_applied"])
+	return float(summary["damage_dealt"]) + float(summary["mg_damage_dealt"])
+
+
+## Фактически снятый HP отряда целиком: винтовочный + пулемётный.
+func _total_applied(squad: InfantrySquad) -> float:
+	var summary: Dictionary = squad.get_fire_summary()
+	return float(summary["damage_applied"]) + float(summary["mg_damage_applied"])
 
 
 # ==========================================================================
@@ -526,6 +629,315 @@ func _check_t6(nsr_def: Dictionary, test_def: Dictionary) -> void:
 
 
 # ==========================================================================
+# M. ПУЛЕМЁТ MG-71 — ПЕР-ВЫСТРЕЛ (лента, режимы, пристрелка, перезарядка)
+# ==========================================================================
+##
+## M1. Только пулемётчик у A, режим long, 30 c: винтовочных выстрелов 0,
+##     mg_bursts > 0, пристрелка носителя растёт по шагу и доходит до капа
+##     к третьей очереди (кап за ceil(кап/шаг) завершённых очередей).
+## M2. Полная лента, A стоит, цель видна: размеры очередей == расчёту ИЗ
+##     КАРТОЧКИ РЕЖИМА (long: 63/63/63/61; short: 42×5+40) — сумма 250.
+## M3. debug_set_mg_belt(30, 1): одна очередь 30 патронов → перезарядка
+##     reload_time → лента 250, запас 0 → дальше тишина (патроны не тратятся).
+## M4. Стена (blockSight) между отрядами: mg_rounds == 0, лента цела.
+## M5. Отряд в движении: пулемёт стреляет (очередь движением не прерывается).
+
+func _check_m1(nsr_def: Dictionary, test_def: Dictionary) -> void:
+	var mg := _mg_of(nsr_def, NSR_WEAPONS)
+	var step := maxf(float(mg.get("ranging_step", 0.0)), 0.0)
+	var cap := maxf(float(mg.get("ranging_cap", 0.0)), 0.0)
+	# Пристрелка доходит до капа за need завершённых очередей (числа — из карточки).
+	var need := 0 if step <= 0.0 else int(ceil(cap / step))
+	var grid := GridData.new()
+	var a := _make_mg_only_squad("TestSquadA", nsr_def, CENTER_A, grid)
+	var b := _make_squad("TestSquadB", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid)
+	if a == null or b == null:
+		_fail("M1: отряды не созданы")
+		return
+	_line_up(a, LINE_STEP)
+	_line_up(b, LINE_STEP)
+	a.set_mg_fire_mode("long")
+	# B — мишень: бойцы включены (enabled=true), но огонь у B удерживается, чтобы
+	# за 30 c у A успели ЗАВЕРШИТЬСЯ три очереди и пристрелка дошла до капа.
+	b.set_fire_policy(FirePolicy.Mode.HOLD_FIRE)
+
+	# Пристрелка ДО первой очереди — 0; далее снимок после каждой завершённой.
+	var samples: Array = [a.get_mg_ranging()]
+	var seen := 0
+	var t := 0.0
+	while t < MG_RUN_SECONDS - 0.0001:
+		a.tick_fire(STEP, [b])
+		b.tick_fire(STEP, [a])
+		t += STEP
+		var bursts := int(a.get_fire_summary()["mg_bursts"])
+		while seen < bursts:
+			seen += 1
+			samples.append(a.get_mg_ranging())
+		if need > 0 and seen >= need:
+			break
+
+	var summary: Dictionary = a.get_fire_summary()
+	if int(summary["rounds"]) != 0:
+		_fail("M1: у A винтовочных выстрелов=%d при одном включённом пулемётчике (ожидалось 0)" % [
+			int(summary["rounds"])])
+	if int(summary["mg_bursts"]) <= 0:
+		_fail("M1: пулемёт не сделал ни одной очереди за %.0f c" % MG_RUN_SECONDS)
+	# Пристрелка: шаг за завершённую очередь, кап — за ceil(кап/шаг) очередей.
+	if need > 0:
+		if not is_zero_approx(float(samples[0])):
+			_fail("M1: пристрелка до первой очереди %.1f != 0" % float(samples[0]))
+		if seen >= need:
+			var at_cap := float(samples[need])
+			if not is_equal_approx(at_cap, cap):
+				_fail("M1: пристрелка после %d очередей %.1f != кап %.1f" % [
+					need, at_cap, cap])
+			if seen >= 1:
+				var first := float(samples[1])
+				if not is_equal_approx(first, minf(step, cap)):
+					_fail("M1: пристрелка после первой очереди %.1f != min(шаг %.1f, кап %.1f)" % [
+						first, step, cap])
+		else:
+			_fail("M1: завершённых очередей %d < %d — пристрелка не дошла до капа" % [
+				seen, need])
+	_notes.append("M1: mg_bursts=%d rounds=0 пристрелка по очередям=%s (шаг %.1f кап %.1f, время %.1f c)" % [
+		int(summary["mg_bursts"]), str(samples), step, cap, t])
+
+
+## M2: прогон ПОЛНОЙ ленты в заданном режиме до опустошения/перезарядки.
+## A — только пулемётчик, B — полный состав, но в режиме HOLD (не стреляет:
+## проверяется расход ленты A, а не бой). Возвращает отряд A.
+func _run_mg_belt(
+		nsr_def: Dictionary, test_def: Dictionary, grid: GridData,
+		mode: String, steps: int
+	) -> InfantrySquad:
+	var a := _make_mg_only_squad("TestSquadA", nsr_def, CENTER_A, grid)
+	var b := _make_squad("TestSquadB", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid)
+	if a == null or b == null:
+		return null
+	_line_up(a, LINE_STEP)
+	_line_up(b, LINE_STEP)
+	a.set_mg_fire_mode(mode)
+	b.set_fire_policy(FirePolicy.Mode.HOLD_FIRE)
+	var expected: Array = _expected_burst_sizes(_mg_of(nsr_def, NSR_WEAPONS), mode)
+	for _step in range(steps):
+		a.tick_fire(STEP, [b])
+		b.tick_fire(STEP, [a])
+		if int(a.get_fire_summary()["mg_bursts"]) >= expected.size():
+			break
+	return a
+
+
+func _check_m2(nsr_def: Dictionary, test_def: Dictionary) -> void:
+	var mg := _mg_of(nsr_def, NSR_WEAPONS)
+	for mode in ["long", "short"]:
+		var expected: Array = _expected_burst_sizes(mg, mode)
+		var a := _run_mg_belt(nsr_def, test_def, GridData.new(), mode, MG_BELT_MAX_STEPS)
+		if a == null:
+			_fail("M2(%s): отряды не созданы" % mode)
+			continue
+		var summary: Dictionary = a.get_fire_summary()
+		var sizes: Array = a.get_mg_burst_sizes()
+		var total := 0
+		for size in sizes:
+			total += int(size)
+		if str(sizes) != str(expected):
+			_fail("M2(%s): размеры очередей %s != ожидаемых из карточки %s" % [
+				mode, str(sizes), str(expected)])
+		var belt := int(mg.get("belt_capacity", 0))
+		if total != belt:
+			_fail("M2(%s): сумма очередей %d != лента %d (остаток стирается?)" % [
+				mode, total, belt])
+		if int(summary["mg_rounds"]) != belt:
+			_fail("M2(%s): израсходовано патронов %d != лента %d" % [
+				mode, int(summary["mg_rounds"]), belt])
+		if int(summary["mg_belt"]) != 0:
+			_fail("M2(%s): лента после опустошения %d != 0" % [
+				mode, int(summary["mg_belt"])])
+		if int(summary["mg_reloads"]) != 0:
+			_fail("M2(%s): перезарядок %d до опустошения ленты (ожидалось 0)" % [
+				mode, int(summary["mg_reloads"])])
+		_notes.append("M2(%s): очереди %s (сумма %d = лента %d), патронов %d, режим=%s" % [
+			mode, str(sizes), total, belt, int(summary["mg_rounds"]),
+			String(summary["mg_mode"])])
+
+
+func _check_m3(nsr_def: Dictionary, test_def: Dictionary) -> void:
+	var mg := _mg_of(nsr_def, NSR_WEAPONS)
+	var reload_time := maxf(float(mg.get("reload_time", 0.0)), 0.0)
+	var belt := int(mg.get("belt_capacity", 0))
+	var packet := int(_expected_burst_sizes(mg, "long")[0]) if not _expected_burst_sizes(
+		mg, "long").is_empty() else 0
+	var grid := GridData.new()
+	var a := _make_mg_only_squad("TestSquadA", nsr_def, CENTER_A, grid)
+	var b := _make_squad("TestSquadB", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid)
+	if a == null or b == null:
+		_fail("M3: отряды не созданы")
+		return
+	_line_up(a, LINE_STEP)
+	_line_up(b, LINE_STEP)
+	a.set_mg_fire_mode("long")
+	b.set_fire_policy(FirePolicy.Mode.HOLD_FIRE)
+	# Тестовый хук: лента 30, запас 1.
+	a.debug_set_mg_belt(30, 1)
+
+	var sizes_after_first := 0
+	var reload_seen := false
+	var reload_ticks := 0
+	var belt_after_reload := -1
+	var spare_after_reload := -1
+	var rounds_after_reload := -1
+	var rounds_at_mid := -1
+	var t := 0.0
+	while t < MG_RELOAD_RUN_SECONDS - 0.0001:
+		a.tick_fire(STEP, [b])
+		b.tick_fire(STEP, [a])
+		t += STEP
+		var state: Dictionary = a.get_mg_state()
+		if int(a.get_fire_summary()["mg_bursts"]) == 1 and sizes_after_first == 0:
+			sizes_after_first = int(a.get_fire_summary()["mg_rounds"])
+		if bool(state["reloading"]):
+			reload_seen = true
+			reload_ticks += 1
+		elif reload_seen and belt_after_reload < 0:
+			belt_after_reload = int(state["belt"])
+			spare_after_reload = int(state["spare"])
+			rounds_after_reload = int(a.get_fire_summary()["mg_rounds"])
+		if is_equal_approx(t, MG_RELOAD_RUN_SECONDS * 0.5):
+			rounds_at_mid = int(a.get_fire_summary()["mg_rounds"])
+
+	var summary: Dictionary = a.get_fire_summary()
+	var sizes: Array = a.get_mg_burst_sizes()
+	var expected_first := mini(packet, 30)
+	if sizes.is_empty() or int(sizes[0]) != expected_first:
+		_fail("M3: первая очередь %s != %d патронов (min(очередь режима %d, лента 30))" % [
+			str(sizes), expected_first, packet])
+	if sizes_after_first != expected_first:
+		_fail("M3: после первой очереди израсходовано %d != %d патронов" % [
+			sizes_after_first, expected_first])
+	if not reload_seen:
+		_fail("M3: перезарядка не началась после опустошения ленты 30")
+	else:
+		var elapsed := float(reload_ticks) * STEP
+		if elapsed < reload_time - STEP - 0.0001:
+			_fail("M3: перезарядка длилась %.1f c < reload_time %.1f c" % [
+				elapsed, reload_time])
+	if belt_after_reload < belt - 1:
+		_fail("M3: лента после перезарядки %d < %d (лента не восполнена; допускается один патрон уже начатой очереди)" % [
+			belt_after_reload, belt])
+	if spare_after_reload != 0:
+		_fail("M3: запас после перезарядки %d != 0" % spare_after_reload)
+	if int(summary["mg_reloads"]) != 1:
+		_fail("M3: перезарядок %d != 1" % int(summary["mg_reloads"]))
+	# Тишина после опустошения: запас 0, лента 0, патроны больше не тратятся.
+	if int(summary["mg_belt"]) != 0 or int(summary["mg_spare"]) != 0:
+		_fail("M3: в конце лента/запас %d/%d != 0/0" % [
+			int(summary["mg_belt"]), int(summary["mg_spare"])])
+	if rounds_at_mid >= 0 and int(summary["mg_rounds"]) != rounds_at_mid:
+		_fail("M3: после опустошения ленты и запаса патроны продолжили тратиться (%d → %d)" % [
+			rounds_at_mid, int(summary["mg_rounds"])])
+	if int(summary["mg_rounds"]) != expected_first + belt:
+		_fail("M3: всего патронов %d != %d (первая очередь + лента %d)" % [
+			int(summary["mg_rounds"]), expected_first + belt, belt])
+	_notes.append("M3: очереди %s, перезарядок=%d (%.1f c), лента/запас %d/%d, всего патронов %d, в середине %d" % [
+		str(sizes), int(summary["mg_reloads"]), float(reload_ticks) * STEP,
+		int(summary["mg_belt"]), int(summary["mg_spare"]),
+		int(summary["mg_rounds"]), rounds_at_mid])
+
+
+func _check_m4(nsr_def: Dictionary, test_def: Dictionary) -> void:
+	var mg := _mg_of(nsr_def, NSR_WEAPONS)
+	var belt := int(mg.get("belt_capacity", 0))
+	var grid := GridData.new()
+	_wall_between(grid, int(CENTER_A.x + DISTANCE * 0.5))
+	var a := _make_mg_only_squad("TestSquadA", nsr_def, CENTER_A, grid)
+	var b := _make_squad("TestSquadB", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid)
+	if a == null or b == null:
+		_fail("M4: отряды не созданы")
+		return
+	_line_up(a, LINE_STEP)
+	_line_up(b, LINE_STEP)
+	a.set_mg_fire_mode("long")
+	for _step in range(int(MG_RUN_SECONDS / STEP)):
+		a.tick_fire(STEP, [b])
+		b.tick_fire(STEP, [a])
+	var summary: Dictionary = a.get_fire_summary()
+	if int(summary["mg_rounds"]) != 0:
+		_fail("M4: пулемёт стрелял через стену (%d патронов)" % int(summary["mg_rounds"]))
+	if int(summary["mg_belt"]) != belt:
+		_fail("M4: лента через стену %d != %d (патроны не должны тратиться)" % [
+			int(summary["mg_belt"]), belt])
+	if int(summary["mg_bursts"]) != 0:
+		_fail("M4: очередей через стену %d != 0" % int(summary["mg_bursts"]))
+	_notes.append("M4: при стене mg_rounds=%d mg_bursts=%d лента=%d/%d" % [
+		int(summary["mg_rounds"]), int(summary["mg_bursts"]),
+		int(summary["mg_belt"]), belt])
+
+
+func _check_m5(nsr_def: Dictionary, test_def: Dictionary) -> void:
+	var grid := GridData.new()
+	var a := _make_mg_only_squad("TestSquadA", nsr_def, CENTER_A, grid)
+	var b := _make_squad("TestSquadB", test_def,
+		CENTER_A + Vector3(DISTANCE, 0.0, 0.0), grid)
+	if a == null or b == null:
+		_fail("M5: отряды не созданы")
+		return
+	_line_up(a, LINE_STEP)
+	_line_up(b, LINE_STEP)
+	a.set_mg_fire_mode("long")
+	b.set_fire_policy(FirePolicy.Mode.HOLD_FIRE)
+	# Приказ движения в стороне от цели: отряд идёт весь прогон.
+	if not a.order_move_to(CENTER_A + Vector3(0.0, 0.0, MG_MOVE_DISTANCE)):
+		_fail("M5: приказ движения не принят")
+		return
+	var moving_ticks := 0
+	for _step in range(int(MG_RUN_SECONDS / STEP)):
+		a.tick_fire(STEP, [b])
+		b.tick_fire(STEP, [a])
+		if a.is_moving():
+			moving_ticks += 1
+	var summary: Dictionary = a.get_fire_summary()
+	if moving_ticks <= 0:
+		_fail("M5: отряд не двигался (проверка движения не состоялась)")
+	if int(summary["mg_rounds"]) <= 0:
+		_fail("M5: пулемёт не стрелял в движении (rounds=%d)" % int(summary["mg_rounds"]))
+	if int(summary["mg_bursts"]) <= 0:
+		_fail("M5: в движении не завершилось ни одной очереди")
+	_notes.append("M5: в движении %.1f c: mg_rounds=%d mg_bursts=%d очереди=%s" % [
+		float(moving_ticks) * STEP, int(summary["mg_rounds"]),
+		int(summary["mg_bursts"]), str(a.get_mg_burst_sizes())])
+
+
+## Отряд, у которого включён ТОЛЬКО пулемётчик (остальные enabled=false) — M1/M2.
+func _make_mg_only_squad(
+		node_name: String, definition: Dictionary,
+		center: Vector3, grid: GridData
+	) -> InfantrySquad:
+	var squad := _make_squad(node_name, definition, center, grid)
+	if squad == null:
+		return null
+	var carrier := _mg_carrier_index(squad)
+	for index in range(squad.get_soldier_count()):
+		squad.set_soldier_enabled(index, index == carrier)
+	return squad
+
+
+## Индекс живого бойца с основным оружием mg71; -1 — нет такого.
+func _mg_carrier_index(squad: InfantrySquad) -> int:
+	var states: Array = squad.get_soldier_states()
+	for index in range(states.size()):
+		var state: Dictionary = states[index]
+		if not bool(state.get("alive", false)):
+			continue
+		if String(state.get("weapon", "")) == "mg71":
+			return index
+	return -1
+
+
+# ==========================================================================
 # СИМУЛЯЦИЯ
 # ==========================================================================
 
@@ -554,12 +966,23 @@ func _run_battle(
 	var enemies_a: Array = [b]
 	var enemies_b: Array = [a]
 	var t := 0.0
+	var wipe_a := -1.0
+	var wipe_b := -1.0
 	while t < DURATION - 0.0001:
 		if a.has_alive_soldiers():
 			a.tick_fire(STEP, enemies_a)
 		if b.has_alive_soldiers():
 			b.tick_fire(STEP, enemies_b)
 		t += STEP
+		if wipe_a < 0.0 and not a.has_alive_soldiers():
+			wipe_a = t
+		if wipe_b < 0.0 and not b.has_alive_soldiers():
+			wipe_b = t
+		if wipe_a >= 0.0 and wipe_b >= 0.0:
+			break
+	# ТЕСТ: моменты уничтожения отрядов (для отчёта) — в статических полях ниже.
+	_wipe_a = wipe_a
+	_wipe_b = wipe_b
 	return [a, b]
 
 

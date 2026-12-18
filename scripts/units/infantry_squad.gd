@@ -966,6 +966,39 @@ func get_ammo_pool() -> int:
 	return fire.get_ammo_pool()
 
 
+## ПУЛЕМЁТ: текущий режим отряда ("long"/"short"); "" — карточки mg71 нет.
+func get_mg_fire_mode() -> String:
+	return fire.get_mg_fire_mode()
+
+
+## ПУЛЕМЁТ: переключить режим. false — у отряда нет карточки mg71 или такого режима.
+func set_mg_fire_mode(mode: String) -> bool:
+	var changed: bool = fire.set_mg_fire_mode(mode)
+	if changed:
+		print("[ОГОНЬ MG] '%s': режим → %s" % [squad_id, fire.get_mg_fire_mode()])
+	return changed
+
+
+## ПУЛЕМЁТ: состояние ленты/запаса/перезарядки для HUD.
+func get_mg_state() -> Dictionary:
+	return fire.get_mg_state()
+
+
+## ПУЛЕМЁТ (ТЕСТ): пристрелка носителя в пунктах.
+func get_mg_ranging() -> float:
+	return fire.get_mg_ranging()
+
+
+## ПУЛЕМЁТ (ТЕСТ): размеры завершённых очередей.
+func get_mg_burst_sizes() -> Array:
+	return fire.get_mg_burst_sizes()
+
+
+## ПУЛЕМЁТ (ТЕСТ): поставить ленту/запас, снять флаг перезарядки.
+func debug_set_mg_belt(belt: int, spare: int) -> void:
+	fire.debug_set_mg_belt(belt, spare)
+
+
 ## Сводка огня — для теста и лога боя.
 func get_fire_summary() -> Dictionary:
 	return fire.get_fire_summary()
@@ -1129,10 +1162,21 @@ func get_ui_data() -> Dictionary:
 		var state: Dictionary = {"id": String(weapon["id"])}
 		if String(weapon["kind"]) == WeaponDisplay.MG_KIND:
 			var belt := int(weapon["belt_capacity"])
-			state["in_belt"] = belt
-			state["spare"] = belt * int(weapon["spare_belts"])
 			var mode := String(weapon["default_fire_mode"])
-			state["mode"] = mode if mode != "" else "long"
+			# R1: РЕАЛЬНОЕ состояние пулемёта отряда (лента, запас, режим,
+			# перезарядка) — из машины огня, а не из карточки оружия.
+			if fire.has_mg():
+				var mg: Dictionary = fire.get_mg_state()
+				state["in_belt"] = int(mg.get("belt", belt))
+				state["spare"] = int(mg.get("spare", belt * int(weapon["spare_belts"])))
+				var live_mode := String(mg.get("mode", mode))
+				state["mode"] = live_mode if live_mode != "" else "long"
+				state["reloading"] = bool(mg.get("reloading", false))
+				state["reload_progress"] = float(mg.get("reload_progress", 0.0))
+			else:
+				state["in_belt"] = belt
+				state["spare"] = belt * int(weapon["spare_belts"])
+				state["mode"] = mode if mode != "" else "long"
 		else:
 			# R1: винтовочный БК — РЕАЛЬНЫЙ остаток общего пула отряда.
 			state["ammo"] = fire.get_ammo_pool()

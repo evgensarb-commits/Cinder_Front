@@ -70,6 +70,13 @@ const PHASE_PAUSE := 3  ## пауза между очередями
 ## Каденс скана целей/видимых бойцов, с.
 const TARGET_SCAN_INTERVAL := 1.0
 
+## ПУЛЕМЁТ MG: id оружия носителя (идентификатор, НЕ число баланса). Все числа
+## пулемёта — только в карточке mg71 (data/*/weapons.json).
+const MG_WEAPON_ID := "mg71"
+## Фазы цикла пулемёта: пауза между очередями / идёт очередь.
+const MG_PHASE_PAUSE := 0
+const MG_PHASE_FIRING := 1
+
 ## Режим огня отряда (FirePolicy.Mode), дефолт — «огонь без приказа».
 var _fire_policy: int = FirePolicy.Mode.FIRE_AT_WILL
 ## Карточка винтовки sg71 (числа — из data/weapons.json).
@@ -102,6 +109,44 @@ var _visible_by_shooter: Dictionary = {}
 ## Время боя отряда (для самопроверки тайминга) и моменты ПЕРВЫХ очередей.
 var _combat_time := 0.0
 var _shooter_first_burst := PackedFloat32Array()
+
+# --- ПУЛЕМЁТ MG (пер-выстрел, как винтовка) ---
+## Карточка mg71 (числа — из data/*/weapons.json).
+var _mg_card: Dictionary = {}
+## Лента и запас (патроны). Лента стартует полной, запас — belt_capacity × spare_belts.
+var _mg_belt := 0
+var _mg_spare := 0
+## Текущий режим очереди ("long"/"short"); смена применяется со СЛЕДУЮЩЕЙ очереди.
+var _mg_mode := ""
+## Перезарядка: флаг и остаток таймера reload_time.
+var _mg_reloading := false
+var _mg_reload_timer := 0.0
+## СВОЁ наведение носителя (aim_time карточки MG), независимо от винтовочного.
+var _mg_aim_timer := 0.0
+var _mg_aim_done := false
+## Цикл: фаза (пауза/очередь) и таймер текущей фазы.
+var _mg_phase := MG_PHASE_PAUSE
+var _mg_timer := 0.0
+## Патронов осталось в ТЕКУЩЕЙ очереди.
+var _mg_rounds_left := 0
+## Индекс носителя (боец с weapon == mg71), -1 — носителя нет. Ищется каждый тик.
+var _mg_index := -1
+## Предброски попаданий текущей очереди (считаются ОДИН раз на очередь).
+var _mg_rolls := PackedByteArray()
+var _mg_roll_index := 0
+## Начата ли первая очередь (первая после наведения — сразу, без паузы).
+var _mg_started := false
+
+# --- Сводка/журнал MG (ОТДЕЛЬНО от винтовочных) ---
+var _mg_rounds := 0
+var _mg_hits := 0
+var _mg_reloads := 0
+## ЗАВЕРШЁННЫЕ очереди (растёт по факту окончания очереди).
+var _mg_bursts := 0
+var _mg_damage_dealt := 0.0
+var _mg_damage_applied := 0.0
+## ТЕСТ: размеры завершённых очередей (сколько патронов реально вышло).
+var _mg_burst_sizes: Array[int] = []
 
 # --- Сводка/журнал для теста ---
 var _rounds_fired := 0
@@ -169,6 +214,22 @@ func setup(squad) -> void:
 	# 1А: счётчик завершённых очередей КАЖДОГО стрелка (личная пристрелка).
 	_shooter_bursts.resize(count)
 	_shooter_bursts.fill(0)
+	# ПУЛЕМЁТ: карточка mg71 и стартовое состояние ленты/режима (числа — из карточки).
+	_mg_card = weapons.get(MG_WEAPON_ID, {})
+	_mg_belt = maxi(int(_mg_card.get("belt_capacity", 0)), 0)
+	_mg_spare = _mg_belt * maxi(int(_mg_card.get("spare_belts", 0)), 0)
+	_mg_mode = String(_mg_card.get("default_fire_mode", ""))
+	_mg_reloading = false
+	_mg_reload_timer = 0.0
+	_mg_aim_timer = 0.0
+	_mg_aim_done = false
+	_mg_phase = MG_PHASE_PAUSE
+	_mg_timer = 0.0
+	_mg_rounds_left = 0
+	_mg_index = -1
+	_mg_rolls = PackedByteArray()
+	_mg_roll_index = 0
+	_mg_started = false
 	_fire_initialized = true
 
 
@@ -209,6 +270,12 @@ func tick_fire(squad, delta: float, enemies: Array) -> void:
 		if _aim_timer >= _aim_time:
 			_aim_done = true
 
+	# --- ПУЛЕМЁТ: СВОЁ наведение носителя (aim_time карточки MG) ---
+	if _target_squad != null and not _mg_aim_done:
+		_mg_aim_timer += delta
+		if _mg_aim_timer >= _mg_aim_time():
+			_mg_aim_done = true
+
 	# HOLD — полный блок стрельбы (циклы стоят на месте, патроны целы).
 	if _fire_policy == FirePolicy.Mode.HOLD_FIRE:
 		return
@@ -217,6 +284,7 @@ func tick_fire(squad, delta: float, enemies: Array) -> void:
 	if not _auto_fire_allowed():
 		return
 	_tick_shooters(squad, delta)
+	_tick_mg(squad, delta)
 
 
 ## Разрешён ли автоогонь в текущем режиме. RETURN_FIRE — только после первого
@@ -431,13 +499,21 @@ func _line_clear(squad, from_world: Vector3, to_world: Vector3) -> bool:
 
 
 ## Смена цели-отряда: наведение заново, ЛИЧНАЯ пристрелка всех стрелков в ноль
-## (ПУНКТ 6: сброс при смене цели-отряда, включая потерю цели).
+## (ПУНКТ 6: сброс при смене цели-отряда, включая потерю цели). ПУЛЕМЁТ: своё
+## наведение (aim_time карточки MG) сбрасывается здесь же; пристрелка носителя —
+## тот же счётчик _shooter_bursts, поэтому обнуляется вместе со стрелками.
 func _set_order_target(squad, next) -> void:
 	if next == _target_squad:
 		return
 	_target_squad = next
 	_aim_timer = 0.0
 	_aim_done = false
+	_mg_aim_timer = 0.0
+	_mg_aim_done = false
+	_mg_started = false
+	_mg_phase = MG_PHASE_PAUSE
+	_mg_timer = 0.0
+	_mg_rounds_left = 0
 	_visible_by_shooter.clear()
 	for index in range(_shooter_target.size()):
 		_shooter_target[index] = -1
@@ -470,7 +546,8 @@ func _refresh_visibility(squad) -> void:
 		# видимости остаются как есть.
 		if Time.get_ticks_usec() - started > VISIBILITY_REFRESH_BUDGET_USEC:
 			break
-		if not _is_shooter(squad, index):
+		# Носитель MG получает список видимых и держит цель ТАК ЖЕ, как стрелок.
+		if not _is_shooter(squad, index) and not _is_mg_carrier(squad, index):
 			_shooter_target[index] = -1
 			continue
 		var visible := PackedInt32Array()
@@ -512,9 +589,12 @@ func _tick_shooters(squad, delta: float) -> void:
 	for index in range(squad.get_soldier_count()):
 		if not _is_shooter(squad, index):
 			# Сменил оружие / погиб / отключён — личный цикл сбрасывается.
+			# ПУЛЕМЁТ: цель носителя MG НЕ трогаем — её ведёт его собственный цикл
+			# (та же таблица _shooter_target, но сбрасывать её здесь нельзя).
 			_shooter_phase[index] = PHASE_NOT_ARMED
 			_shooter_rounds[index] = 0
-			_shooter_target[index] = -1
+			if not _is_mg_carrier(squad, index):
+				_shooter_target[index] = -1
 			continue
 
 		var phase := int(_shooter_phase[index])
@@ -626,6 +706,314 @@ func _fire_round(squad, shooter_index: int, hit: bool) -> void:
 	var result: Dictionary = _target_squad.apply_damage(damage)
 	# Фактически снятый HP (последний патрон по бойцу может «перебрать» ноль).
 	_damage_applied += float(result.get("applied", 0.0))
+
+
+# ==========================================================================
+# ПУЛЕМЁТ MG — пер-выстрел, по образцу личного цикла стрелков
+# ==========================================================================
+##
+## Носитель — живой включённый боец с weapon == mg71 (ПЕРВЫЙ такой в списке
+## бойцов), ищется КАЖДЫЙ тик: после подбора оружия погибшего пулемётчика
+## стреляет уже подобравший (у него weapon становится mg71).
+##
+## Своё наведение: aim_time карточки MG, сброс при смене цели-отряда/потере цели.
+## Цель бойца — как у стрелков: _shooter_target[носитель] (случайный видимый).
+##
+## Цикл: пауза (случайная из burst_pause_min..burst_pause_max РЕЖИМА) → очередь
+## min(rounds_per_packet, лента) патронов с интервалом 60/fire_rate_rpm → пауза.
+## Первая очередь после наведения — сразу, без случайной задержки. Смена режима
+## применяется на старте СЛЕДУЮЩЕЙ очереди (режим читается при старте очереди).
+## Движение отряда очередь НЕ прерывает.
+##
+## Лента: 0 → перезарядка reload_time → spare −1, лента полная. Запас 0 и лента
+## пуста — тишина до конца боя. Гейты FirePolicy/приказа атаки — общие (tick_fire).
+
+## Носитель пулемёта: жив, включён, weapon == mg71.
+func _is_mg_carrier(squad, index: int) -> bool:
+	var soldiers: Array[Dictionary] = squad.soldiers_data()
+	if index < 0 or index >= soldiers.size():
+		return false
+	if not squad.soldier_alive(index):
+		return false
+	if not bool(soldiers[index].get("enabled", true)):
+		return false
+	return str(soldiers[index].get("weapon", "")) == MG_WEAPON_ID
+
+
+## Индекс ПЕРВОГО живого включённого носителя mg71; -1 — носителя нет.
+func _find_mg_carrier(squad) -> int:
+	for index in range(squad.get_soldier_count()):
+		if _is_mg_carrier(squad, index):
+			return index
+	return -1
+
+
+## Есть ли у отряда карточка mg71 (иначе пулемётной механики у отряда нет).
+func has_mg() -> bool:
+	return not _mg_card.is_empty()
+
+
+## Тик пулемёта: поиск носителя, перезарядка, наведение, цикл пауза/очередь.
+func _tick_mg(squad, delta: float) -> void:
+	if not has_mg():
+		return
+	_mg_index = _find_mg_carrier(squad)
+	if _mg_index < 0:
+		# Носителя нет: начатая очередь не «сгорает», цикл стоит на паузе.
+		_mg_rounds_left = 0
+		_mg_phase = MG_PHASE_PAUSE
+		_mg_timer = 0.0
+		return
+
+	# --- Перезарядка: таймер идёт, лента восстанавливается из запаса ---
+	if _mg_reloading:
+		_mg_reload_timer -= delta
+		if _mg_reload_timer > 0.0:
+			return
+		_mg_reloading = false
+		_mg_reload_timer = 0.0
+		if _mg_spare > 0:
+			_mg_spare -= 1
+			_mg_belt = maxi(int(_mg_card.get("belt_capacity", 0)), 0)
+			_mg_reloads += 1
+		# Запаса нет — лента остаётся пустой, дальше тишина.
+		if _mg_belt <= 0:
+			_mg_rounds_left = 0
+			_mg_phase = MG_PHASE_PAUSE
+			_mg_timer = 0.0
+			return
+	# Лента пуста и запаса нет — тишина до конца боя (даже без перезарядки).
+	if _mg_belt <= 0 and _mg_spare <= 0:
+		_mg_rounds_left = 0
+		return
+
+	# --- Наведение носителя: своё, независимо от винтовочного ---
+	if not _mg_aim_done:
+		return
+
+	# --- Цель бойца (как у стрелков): жив и виден ---
+	if not _shooter_has_target(squad, _mg_index):
+		# Цели нет: очередь прерывается, патроны НЕ тратятся.
+		_mg_rounds_left = 0
+		_mg_phase = MG_PHASE_PAUSE
+		_mg_timer = 0.0
+		return
+
+	# --- Первая очередь после наведения — сразу, без случайной паузы ---
+	if not _mg_started:
+		_mg_started = true
+		_start_mg_burst(squad)
+		_mg_timer = 0.0
+
+	if _mg_phase == MG_PHASE_PAUSE:
+		_mg_timer -= delta
+		if _mg_timer > 0.0:
+			return
+		_start_mg_burst(squad)
+		_mg_timer = 0.0
+
+	# --- ФАЗА ОГНЯ: очередь с интервалом 60/fire_rate_rpm ---
+	if _mg_belt <= 0:
+		# Лента кончилась посреди очереди — уходим в перезарядку.
+		_finish_mg_burst()
+		_begin_mg_reload()
+		return
+	_mg_timer -= delta
+	if _mg_timer > 0.0:
+		return
+	_mg_timer += _mg_burst_interval()
+	_fire_mg_round(squad, _mg_round_hits())
+	_mg_rounds_left -= 1
+	if _mg_rounds_left <= 0 or _mg_belt <= 0:
+		_finish_mg_burst()
+		if _mg_belt <= 0:
+			_begin_mg_reload()
+		else:
+			_mg_phase = MG_PHASE_PAUSE
+			_mg_timer = _roll_mg_pause(squad)
+
+
+## Старт очереди: РЕЖИМ читается ЗДЕСЬ (смена режима действует со следующей
+## очереди), размер = min(rounds_per_packet режима, лента), броски — ОДИН раз.
+## Лента пуста — очередь не начинается: сразу перезарядка (или тишина).
+func _start_mg_burst(squad) -> void:
+	if _mg_belt <= 0:
+		_begin_mg_reload()
+		return
+	_mg_phase = MG_PHASE_FIRING
+	var rounds := mini(_mg_mode_rounds(_mg_mode), _mg_belt)
+	_mg_rounds_left = maxi(rounds, 0)
+	_mg_roll_index = 0
+	_mg_rolls = _roll_mg_burst(squad, _mg_burst_chance(squad))
+
+
+## Завершение очереди: растёт счётчик очередей (пристрелка носителя — ОБЩАЯ с
+## винтовочной: тот же _shooter_bursts) и записывается РЕАЛЬНЫЙ размер очереди
+## (число вышедших патронов — для самопроверки M2). Повторный вызов в той же
+## очереди (без старта новой) очередь НЕ досчитывает; прерванная потеря цели
+## очередь (как у стрелков) не считается завершённой.
+func _finish_mg_burst() -> void:
+	if _mg_phase != MG_PHASE_FIRING:
+		return
+	var fired := maxi(_mg_roll_index, 0)
+	_mg_rounds_left = 0
+	if fired <= 0:
+		return
+	_mg_bursts += 1
+	_mg_burst_sizes.append(fired)
+	if _mg_index >= 0 and _mg_index < _shooter_bursts.size():
+		_shooter_bursts[_mg_index] += 1
+
+
+## Начало перезарядки (лента пуста).
+func _begin_mg_reload() -> void:
+	if _mg_reloading:
+		return
+	if _mg_spare <= 0:
+		return
+	_mg_reloading = true
+	_mg_reload_timer = _mg_reload_time()
+	_mg_phase = MG_PHASE_PAUSE
+	_mg_timer = 0.0
+
+
+## Один патрон пулемёта: расход ленты, сигнал визуалу, урон (счётчики MG свои).
+func _fire_mg_round(squad, hit: bool) -> void:
+	if _mg_belt <= 0:
+		return
+	if _target_squad == null or not is_instance_valid(_target_squad):
+		return
+	if not _target_squad.has_alive_soldiers():
+		return
+	var victim := _shooter_target[_mg_index]
+	if victim < 0 or not _target_squad.soldier_alive(victim):
+		return
+
+	_mg_belt -= 1
+	_mg_rounds += 1
+	var from_point: Vector3 = squad.soldier_position(_mg_index)
+	squad.round_fired.emit(from_point, _target_squad.soldier_position(victim), hit)
+	if not hit:
+		return
+	_mg_hits += 1
+	var damage := _mg_damage_per_round() * CombatMath.ap_multiplier(
+		_mg_ap(), float(_target_squad.squad_def.get("armor", 0.0)))
+	if damage <= 0.0:
+		return
+	_mg_damage_dealt += damage
+	var result: Dictionary = _target_squad.apply_damage(damage)
+	_mg_damage_applied += float(result.get("applied", 0.0))
+
+
+## Шанс попадания НА ОЧЕРЕДЬ (пункты): base_accuracy отряда + пристрелка носителя
+## + band по карточке MG + accuracy_modifier РЕЖИМА + move_penalty, кламп 0..100.
+func _mg_burst_chance(squad) -> float:
+	if _target_squad == null or not is_instance_valid(_target_squad):
+		return 0.0
+	var victim := _shooter_target[_mg_index]
+	if victim < 0:
+		return 0.0
+	var distance: float = squad.flat_distance(
+		squad.soldier_position(_mg_index), _target_squad.soldier_position(victim))
+	return clampf(_mg_accuracy_percent(squad, distance), 0.0, 100.0) / 100.0
+
+
+func _mg_accuracy_percent(squad, distance: float) -> float:
+	var percent := _shooter_accuracy(squad) + _mg_ranging()
+	percent += CombatMath.distance_bonus(
+		distance,
+		_mg_card.get("dist_bands", []),
+		_mg_card.get("band_bonus", []),
+		float(_mg_card.get("fixed_magnification_min", 0.0))
+	)
+	percent += _mg_mode_modifier(_mg_mode)
+	if squad.is_moving():
+		percent += float(_mg_card.get("move_penalty", 0.0))
+	return percent
+
+
+## Все броски очереди разом (детерминизм: RNG отряда). Размер — текущая очередь.
+func _roll_mg_burst(squad, chance: float) -> PackedByteArray:
+	var rolls := PackedByteArray()
+	var count := maxi(_mg_rounds_left, 0)
+	rolls.resize(count)
+	var rng: RandomNumberGenerator = squad.rng()
+	for index in range(count):
+		rolls[index] = 1 if rng.randf() < chance else 0
+	return rolls
+
+
+## Следующий бросок очереди; броски кончились — промах (страховка).
+func _mg_round_hits() -> bool:
+	if _mg_roll_index < 0 or _mg_roll_index >= _mg_rolls.size():
+		return false
+	var hit := _mg_rolls[_mg_roll_index] == 1
+	_mg_roll_index += 1
+	return hit
+
+
+# --- ЧИСЛА ПУЛЕМЁТА — только из карточки mg71 (никаких чисел баланса в коде) ---
+
+func _mg_aim_time() -> float:
+	return maxf(float(_mg_card.get("aim_time", 0.0)), 0.0)
+
+
+func _mg_reload_time() -> float:
+	return maxf(float(_mg_card.get("reload_time", 0.0)), 0.0)
+
+
+func _mg_damage_per_round() -> float:
+	return maxf(float(_mg_card.get("damage_per_round", 0.0)), 0.0)
+
+
+func _mg_ap() -> float:
+	return float(_mg_card.get("ap", 0.0))
+
+
+## Карточка ТЕКУЩЕГО режима ("long"/"short"); пустой словарь — режима нет.
+func _mg_mode_card(mode: String) -> Dictionary:
+	var modes: Variant = _mg_card.get("fire_modes", {})
+	if typeof(modes) != TYPE_DICTIONARY:
+		return {}
+	var table: Dictionary = modes
+	if not table.has(mode):
+		return {}
+	var card: Variant = table[mode]
+	return card if typeof(card) == TYPE_DICTIONARY else {}
+
+
+func _mg_mode_rounds(mode: String) -> int:
+	return maxi(int(_mg_mode_card(mode).get("rounds_per_packet", 0)), 0)
+
+
+func _mg_mode_modifier(mode: String) -> float:
+	return float(_mg_mode_card(mode).get("accuracy_modifier", 0.0))
+
+
+## Пауза между очередями — ИЗ КАРТОЧКИ РЕЖИМА (у каждого режима своя).
+func _roll_mg_pause(squad) -> float:
+	var card := _mg_mode_card(_mg_mode)
+	if card.is_empty():
+		return 0.0
+	var low := float(card.get("burst_pause_min", 0.0))
+	var high := maxf(float(card.get("burst_pause_max", low)), low)
+	return squad.rng().randf_range(low, high)
+
+
+func _mg_burst_interval() -> float:
+	var rpm := maxf(float(_mg_card.get("fire_rate_rpm", 0.0)), 0.001)
+	return 60.0 / rpm
+
+
+## ПРИСТРЕЛКА носителя пулемёта в ПУНКТАХ: счётчик завершённых очередей — ОБЩИЙ
+## на бойца (_shooter_bursts, как у стрелков), а шаг и кап — ИЗ КАРТОЧКИ MG
+## (ranging_step/ranging_cap): min(очередей × шаг, кап).
+func _mg_ranging() -> float:
+	if _mg_index < 0 or _mg_index >= _shooter_bursts.size():
+		return 0.0
+	var step := maxf(float(_mg_card.get("ranging_step", 0.0)), 0.0)
+	var cap := maxf(float(_mg_card.get("ranging_cap", 0.0)), 0.0)
+	return minf(float(_shooter_bursts[_mg_index]) * step, cap)
 
 
 # ==========================================================================
@@ -791,7 +1179,71 @@ func get_ammo_pool() -> int:
 	return _ammo_pool
 
 
-## Сводка огня — для теста и лога боя.
+# --- ПУЛЕМЁТ: публичный API (HUD / контроллер / тест) ---
+
+## Текущий режим пулемёта отряда ("long"/"short"); "" — карточки mg71 нет.
+func get_mg_fire_mode() -> String:
+	return _mg_mode
+
+
+## Переключить режим пулемёта. false — у отряда нет карточки mg71 или такого
+## режима. Режим применяется на старте СЛЕДУЮЩЕЙ очереди (читается там).
+func set_mg_fire_mode(mode: String) -> bool:
+	if not has_mg():
+		return false
+	if _mg_mode_card(mode).is_empty():
+		return false
+	if _mg_mode == mode:
+		return true
+	_mg_mode = mode
+	return true
+
+
+## Состояние пулемёта для UI: лента, запас, режим, перезарядка и её прогресс 0..1.
+func get_mg_state() -> Dictionary:
+	var progress := 0.0
+	if _mg_reloading:
+		var total := _mg_reload_time()
+		if total > 0.0:
+			progress = clampf(1.0 - _mg_reload_timer / total, 0.0, 1.0)
+		else:
+			progress = 1.0
+	return {
+		"belt": _mg_belt,
+		"spare": _mg_spare,
+		"mode": _mg_mode,
+		"reloading": _mg_reloading,
+		"reload_progress": progress,
+	}
+
+
+## ТЕСТ: поставить ленту/запас и снять флаг перезарядки.
+func debug_set_mg_belt(belt: int, spare: int) -> void:
+	_mg_belt = maxi(belt, 0)
+	_mg_spare = maxi(spare, 0)
+	_mg_reloading = false
+	_mg_reload_timer = 0.0
+	_mg_phase = MG_PHASE_PAUSE
+	_mg_timer = 0.0
+	_mg_rounds_left = 0
+
+
+## ТЕСТ: размеры ЗАВЕРШЁННЫХ очередей пулемёта (сколько патронов вышло в каждой).
+func get_mg_burst_sizes() -> Array:
+	var result: Array = []
+	for size in _mg_burst_sizes:
+		result.append(int(size))
+	return result
+
+
+## ТЕСТ: ПРИСТРЕЛКА носителя пулемёта в пунктах (шаг/кап — из карточки MG):
+## min(завершённых очередей носителя × ranging_step, ranging_cap).
+func get_mg_ranging() -> float:
+	return _mg_ranging()
+
+
+## Сводка огня — для теста и лога боя. Винтовочные поля (rounds/hits/ammo/
+## damage_*) — ТОЛЬКО винтовочные; пулемёт считается в отдельных ключах mg_*.
 func get_fire_summary() -> Dictionary:
 	return {
 		"rounds": _rounds_fired,
@@ -800,6 +1252,18 @@ func get_fire_summary() -> Dictionary:
 		"deaths": _deaths,
 		"damage_dealt": _damage_dealt,
 		"damage_applied": _damage_applied,
+		"mg_rounds": _mg_rounds,
+		"mg_hits": _mg_hits,
+		"mg_reloads": _mg_reloads,
+		"mg_bursts": _mg_bursts,
+		"mg_belt": _mg_belt,
+		"mg_spare": _mg_spare,
+		"mg_mode": _mg_mode,
+		"mg_damage_dealt": _mg_damage_dealt,
+		"mg_damage_applied": _mg_damage_applied,
+		# ТЕСТ/лог: индекс носителя (-1 — нет) и его пристрелка в пунктах.
+		"mg_gunner": _mg_index,
+		"mg_ranging": _mg_ranging(),
 	}
 
 

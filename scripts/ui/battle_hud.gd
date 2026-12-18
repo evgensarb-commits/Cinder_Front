@@ -1566,14 +1566,17 @@ func unwatch_squad(squad: InfantrySquad) -> void:
 
 
 ## Троттлинг: не чаще ~4 Гц обновляем ТОЛЬКО текст БК (без пересборки панели).
+## ПУЛЕМЁТ: та же частота, но независимо от ammo_changed — лента/перезарядка
+## меняются каждый тик, поэтому плитку MG перечитываем из get_ui_data() отряда.
 func _tick_ammo_refresh(delta: float) -> void:
 	_prune_ammo_watch()
-	if not _ammo_dirty:
-		return
 	_ammo_timer += delta
 	if _ammo_timer < 0.25:
 		return
 	_ammo_timer = 0.0
+	_refresh_mg_tile_from_squad()
+	if not _ammo_dirty:
+		return
 	_ammo_dirty = false
 	if _reinforcements == null or _squad_data.is_empty():
 		return
@@ -2048,31 +2051,81 @@ func _on_dig_in() -> void:
 	print("[UI-3] ОКОПАТЬСЯ: отряд окапывается (WIP)")
 
 
-## Переключает режим MG: иконка/тултип кнопки (IconButton) и индикатор режима
-## на боксе оружия. Логика режима не переписывается — только визуал.
+## Переключает РЕЖИМ пулемёта у ВЫБРАННОГО отряда (через контроллер) и обновляет
+## визуал кнопки/плитки. HUD не правит _weapon_tiles в обход отряда: режим живёт
+## в машине огня, а плитка MG обновляется из get_ui_data() отряда.
 func _on_mg_mode(button: IconButton = null) -> void:
-	var mode := ""
-	if button != null:
-		button.toggled = not button.toggled
-		mode = "long" if button.toggled else "short"
-		button.icon_name = "mg_long" if button.toggled else "mg_short"
-	else:
-		# Modern-плитка: состояние берём из данных оружия и переключаем.
-		var mg: Dictionary = _mg_tile()
-		if mg.is_empty():
-			return
-		mode = "short" if String(mg.get("mode", "long")) == "long" else "long"
-	for w in _weapon_tiles:
-		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
-			w["mode"] = mode
-			if _weapons_strip != null:
-				_weapons_strip.refresh()
-	if _mg_mode_btn != null and _mg_mode_btn != button:
+	# Текущий режим берём из ДАННЫХ отряда (единственный источник правды).
+	var current := ""
+	if not _squad_data.is_empty():
+		var mg_data: Dictionary = _mg_tile()
+		current = String(mg_data.get("mode", "long"))
+		if current == "":
+			current = "long"
+	var mode := "short" if current == "long" else "long"
+	var applied := false
+	if _reinforcements != null:
+		applied = _reinforcements.set_selected_mg_mode(mode)
+	if not applied:
+		print("[UI-3] режим пулемёта: отряд не выбран или пулемёта нет")
+		return
+	# Плитка MG — из реального состояния отряда (refresh_selected_ui уже позвал
+	# контроллер; здесь только визуал кнопок, если он разошёлся с данными).
+	_refresh_mg_tile_from_squad()
+	# Кнопка-иконка и переданная кнопка (если это она же) — один и тот же визуал.
+	if _mg_mode_btn != null:
 		_mg_mode_btn.toggled = mode == "long"
 		_mg_mode_btn.icon_name = "mg_long" if mode == "long" else "mg_short"
+	if button != null and button != _mg_mode_btn:
+		button.toggled = mode == "long"
+		button.icon_name = "mg_long" if mode == "long" else "mg_short"
 	if _modern_mg_btn != null and is_instance_valid(_modern_mg_btn):
 		_modern_mg_btn.text = _modern_mg_text(mode)
 	print("[UI-3] режим пулемёта: %s" % mode)
+
+
+## Плитка MG: перечитать РЕАЛЬНЫЕ ленту/запас/перезарядку/режим из данных
+## выбранного отряда (get_ui_data) и обновить строку оружия БЕЗ пересборки панели.
+func _refresh_mg_tile_from_squad() -> void:
+	if _reinforcements == null or _squad_data.is_empty():
+		return
+	# Нет плитки MG в панели — перечитывать нечего (не дёргаем get_ui_data зря).
+	if _mg_tile().is_empty():
+		return
+	var squad := _reinforcements.get_selected_squad()
+	if squad == null or not is_instance_valid(squad):
+		return
+	var state_by_id := {}
+	for w in squad.get_ui_data().get("weapons", []):
+		if w is Dictionary:
+			state_by_id[String(w.get("id", ""))] = w
+	var changed := false
+	for w in _weapon_tiles:
+		if String(w.get("kind", "")) != WeaponDisplay.MG_KIND:
+			continue
+		var st: Dictionary = state_by_id.get(String(w.get("id", "")), {})
+		if st.is_empty():
+			continue
+		var belt := int(st.get("in_belt", w.get("in_belt", 0)))
+		var spare := int(st.get("spare", w.get("spare", 0)))
+		var mode := String(st.get("mode", w.get("mode", "long")))
+		var reloading := bool(st.get("reloading", false))
+		var progress := float(st.get("reload_progress", 0.0))
+		if belt == int(w.get("in_belt", 0)) and spare == int(w.get("spare", 0)) \
+				and mode == String(w.get("mode", "")) \
+				and reloading == bool(w.get("reloading", false)) \
+				and is_equal_approx(progress, float(w.get("reload_progress", 0.0))):
+			continue
+		w["in_belt"] = belt
+		w["spare"] = spare
+		w["mode"] = mode
+		w["reloading"] = reloading
+		w["reload_progress"] = progress
+		w["ammo_total"] = belt + spare
+		w["ammo_max"] = maxi(spare, 1)
+		changed = true
+	if changed and _weapons_strip != null and is_instance_valid(_weapons_strip):
+		_weapons_strip.refresh()
 
 
 ## Клик по бойцу: RosterStrip уже переключил enabled — R1 передаёт состояние
