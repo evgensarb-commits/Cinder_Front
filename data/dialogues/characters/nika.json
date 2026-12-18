@@ -1,0 +1,16 @@
+{
+  "id": "nika",
+  "name": "Ника",
+  "emotions": {
+    "base": "res://assets/characters/nika/base.png",
+    "ordering": "res://assets/characters/nika/ordering.png",
+    "dissociation": "res://assets/characters/nika/dissociation.png",
+    "happy": "res://assets/characters/nika/happy.png",
+    "yandere": "res://assets/characters/nika/yandere.png",
+    "singing": "res://assets/characters/nika/singing.png",
+    "legcut_happy": "res://assets/characters/nika/legcut_happy.png",
+    "legcut_neutral": "res://assets/characters/nika/legcut_neutral.png",
+    "legcut_excited": "res://assets/characters/nika/legcut_excited.png"
+  },
+  "default_emotion": "base"
+}

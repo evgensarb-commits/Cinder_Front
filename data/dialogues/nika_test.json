@@ -1,0 +1,57 @@
+[
+  {
+    "speaker": "nika",
+    "emotion": "legcut_happy",
+    "text": "Командир, давай я для тебя спою!"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "append": true,
+    "text": "Я не знаю как у Вас,"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "append": true,
+    "text": "А у нас в Шварцвальдене"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "append": true,
+    "text": "Пять врачей в пизду глядели,"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "text": "А потом заплакали."
+  },
+  {
+    "emotion": "legcut_excited",
+    "text": "Тебе понравилось? Правда понравилось? А я еще знаю!"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "append": true,
+    "text": "Я приехала в колхоз"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "append": true,
+    "text": "Имени Г. Тюриха"
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "append": true,
+    "text": "Так и знала - отъебут..."
+  },
+  {
+    "emotion": "singing",
+    "type": "song",
+    "text": "Словно сердце чуяло..."
+  }
+]
