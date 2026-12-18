@@ -16,7 +16,7 @@
       "type": "rifle",
       "group": "rifles",
       "enabled": true,
-      "caliber": "placeholder",
+      "caliber": "6,5×55 мм",
       "tags": [
         "rifle"
       ],
@@ -49,7 +49,7 @@
       "type": "mg",
       "group": "mg",
       "enabled": true,
-      "caliber": "placeholder",
+      "caliber": "6,5×55 мм",
       "tags": [
         "mg"
       ],
