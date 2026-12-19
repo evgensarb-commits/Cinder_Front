@@ -21,6 +21,12 @@ extends Control
 ##     полупрозрачная заливка + рамка #66ff99 + уголки.
 ##   • ТЕЛА бойцов при выделении НЕ перекрашиваются: они всегда в цветах из
 ##     данных отряда (см. InfantryVisual.refresh_colors).
+##
+## МОРАЛЬ: состояние отряда (норма / прижат / отступает) видно ПО РАМКЕ на поле
+## (цвет уголков) и КОРОТКОЙ ПОДПИСЬЮ под тактическим знаком. Показывается для
+## выделенных отрядов и для того, на кого наведена мышь (в игре — hovered, в
+## панели состава — ui_hovered): остальные отряды подписи не получают. Подпись
+## берётся из данных отряда (get_morale_state().label) — здесь чисел нет.
 
 const C_FRAME := Color(0.4, 1.0, 0.6, 0.95)
 const C_FRAME_HOVER := Color(0.72, 1.0, 0.8, 1.0)
@@ -39,10 +45,22 @@ const C_ENEMY := Color(1.0, 0.333333, 0.2, 1.0)        # #ff5533
 const C_ENEMY_HOVER := Color(1.0, 0.51, 0.4, 1.0)
 const C_ENEMY_SOFT := Color(1.0, 0.333333, 0.2, 0.45)
 
+## МОРАЛЬ: цвета состояния отряда на поле (рамка-уголки и подпись под знаком).
+## НОРМА — цвет команды (как раньше), ПРИЖАТ — жёлто-тревожный, ОТСТУПАЕТ —
+## тёмно-красный. Состояние видно и в панели, и на поле — одна подпись.
+const C_STATE_PINNED := Color(1.0, 0.78, 0.2, 1.0)      # прижат
+const C_STATE_ROUTED := Color(1.0, 0.2, 0.15, 1.0)      # отступает
+
 var controller: Node = null
 var _font: Font = null
 var _selection_active := false
 var _selection_rect := Rect2()
+
+## МОРАЛЬ: состояния отряда — те же числа, что у InfantryMorale (STATE_*):
+## 0 норма, 1 прижат, 2 отступает. Здесь только имена для цвета рамки.
+const STATE_NORMAL := 0
+const STATE_PINNED := 1
+const STATE_ROUTED := 2
 
 
 func _ready() -> void:
@@ -97,11 +115,47 @@ func _draw() -> void:
 				col = C_ENEMY_HOVER
 			else:
 				col = C_FRAME_HOVER
+		# МОРАЛЬ: состояние отряда красит рамку поверх цвета команды (прижат —
+		# жёлтый, отступает — тёмно-красный), чтобы состояние читалось на поле.
+		var morale_state: Dictionary = _morale_state(squad)
+		var state := int(morale_state.get("state", 0))
+		if state == STATE_ROUTED:
+			col = C_STATE_ROUTED
+		elif state == STATE_PINNED:
+			col = C_STATE_PINNED
 		_draw_bracket_frame(frame, col, is_sel, is_enemy)
 		_draw_tactical_sign(frame, col, is_sel, squad)
+		# МОРАЛЬ: подпись состояния — ТОЛЬКО для выделенных и наведённых отрядов.
+		if is_sel or squad == hovered or controller.is_ui_hovered(squad):
+			_draw_state_label(frame, String(morale_state.get("label", "")), col)
 	# Рамка выделения рисуется поверх маркеров (под HUD).
 	if _selection_active:
 		_draw_selection_box(_selection_rect)
+
+
+## МОРАЛЬ: состояние отряда из его данных (get_morale_state): доля, очки,
+## максимум, состояние, подпись. Пустой словарь — данных нет (мок/заглушка).
+func _morale_state(squad) -> Dictionary:
+	if squad == null or not is_instance_valid(squad):
+		return {}
+	if not squad.has_method("get_morale_state"):
+		return {}
+	return squad.get_morale_state()
+
+
+## МОРАЛЬ: короткая подпись состояния ПОД тактическим знаком (ромбом). Рисуется
+## только для выделенных и наведённых отрядов (решает _draw).
+func _draw_state_label(frame: Rect2, text: String, col: Color) -> void:
+	if text == "":
+		return
+	var font_size := 8
+	var text_size: Vector2 = _font.get_string_size(
+		text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+	var pos := Vector2(frame.get_center().x - text_size.x * 0.5, frame.end.y + 11.0)
+	var shadow := Color(0.02, 0.09, 0.04, 0.85)
+	for offset in [Vector2(1.0, 0.0), Vector2(-1.0, 0.0), Vector2(0.0, 1.0), Vector2(0.0, -1.0)]:
+		draw_string(_font, pos + offset, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, shadow)
+	draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
 
 
 ## Квадратная рамка «углами» (System Shock 2): 4 L-образных уголка.

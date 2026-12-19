@@ -9,12 +9,22 @@ extends Control
 ## ImageTexture; texture_filter = NEAREST, CanvasItemMaterial blend_add (чёрный
 ## фон PNG исчезает). _draw иконок/текстовых кнопок НЕТ.
 ##
+## МОРАЛЬ: исключение — кнопка СПРИНТА (Kind.SPRINT): подходящей иконки в
+## assets/ui/icons/ нет, новая не рисуется, поэтому берётся существующая
+## (icon_stop) и ПОДПИСЫВАЕТСЯ текстом «СПРИНТ» — подпись рисует _draw поверх
+## иконки.
+##
 ## Состояния: hover — modulate 1.25 + тултип; нажатие — вспышка modulate 1.6
 ## на 80 мс; неактивна — alpha 0.35. Перерисовки по кадрам нет (кроме вспышки).
+##
+## МОРАЛЬ: кнопка СПРИНТА (Kind.SPRINT) — текстовая: подходящей иконки в
+## assets/ui/icons/ нет, поэтому новая не рисуется — берётся существующая
+## icon_stop и подписывается текстом «СПРИНТ» (текст рисуется поверх иконки в
+## _draw). Тултип показывает остаток спринта или паузы.
 
 signal pressed
 
-enum Kind { FIRE, STOP, MG, DIG }
+enum Kind { FIRE, STOP, MG, DIG, SPRINT }
 
 const ICON_DIR := "res://assets/ui/icons/"
 const ICON_RES := 64
@@ -55,9 +65,24 @@ var icon_name := "":
 		icon_name = value
 		if _icon_rect != null:
 			_set_texture(_texture_for(value))
+## МОРАЛЬ: текстовая подпись поверх иконки (кнопка СПРИНТА). Пусто — не рисуем.
+## Подпись — дочерний Label (рисуется ПОВЕРХ иконки), а не _draw.
+var caption := "":
+	set(value):
+		caption = value
+		if _caption_label != null:
+			_caption_label.text = value
+			_caption_label.visible = value != ""
+## МОРАЛЬ: остаток спринта/паузы для подсказки кнопки (с).
+var sprint_seconds := 0.0:
+	set(value):
+		sprint_seconds = value
+		_refresh_tooltip()
 
 var _frame: Panel = null
 var _icon_rect: TextureRect = null
+## МОРАЛЬ: подпись кнопки СПРИНТА (Label поверх иконки).
+var _caption_label: Label = null
 var _hover := false
 var _flash := 0.0
 
@@ -99,6 +124,21 @@ func _build_children() -> void:
 	if icon_name != "":
 		_set_texture(_texture_for(icon_name))
 
+	# МОРАЛЬ: подпись поверх иконки — Label добавляется ПОСЛЕ TextureRect, поэтому
+	# рисуется выше; иконка у кнопки спринта чужая (icon_stop), текст её поясняет.
+	_caption_label = Label.new()
+	_caption_label.name = "Caption"
+	_caption_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_caption_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_caption_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	_caption_label.add_theme_font_size_override("font_size", 9)
+	_caption_label.add_theme_color_override("font_color", Color(0.8, 1.0, 0.866667, 1.0))
+	_caption_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+	_caption_label.add_theme_constant_override("outline_size", 4)
+	_caption_label.text = caption
+	_caption_label.visible = caption != ""
+	add_child(_caption_label)
+
 
 func _set_texture(texture: Texture2D) -> void:
 	if _icon_rect == null:
@@ -107,9 +147,20 @@ func _set_texture(texture: Texture2D) -> void:
 	_icon_rect.visible = texture != null
 
 
+## МОРАЛЬ: подпись кнопки спринта выравнивается по размеру кнопки (размер задаёт
+## SocketGrid при раскладке). Зовётся из _layout_icon при каждом изменении
+## размера — отдельного Layout-прохода кнопке не нужно.
+func _apply_caption_layout() -> void:
+	if _caption_label == null:
+		return
+	_caption_label.position = Vector2.ZERO
+	_caption_label.size = size
+
+
 func _layout_icon() -> void:
 	if _icon_rect == null:
 		return
+	_apply_caption_layout()
 	var side := minf(size.x, size.y)
 	var screen_per_canvas := 1.0
 	var window := get_window()
@@ -197,8 +248,25 @@ func _refresh_tooltip() -> void:
 				)
 		Kind.DIG:
 			tooltip_text = "ОКОПАТЬСЯ: отряд окапывается на позиции.\nКлик — переключить."
+		Kind.SPRINT:
+			if not enabled:
+				tooltip_text = "СПРИНТ: %s" % _sprint_status_text()
+			elif sprint_seconds > 0.0:
+				tooltip_text = "СПРИНТ: осталось %.1f с." % sprint_seconds
+			else:
+				tooltip_text = "СПРИНТ: ускорить отряд по текущему пути (Z)."
 
 
+## МОРАЛЬ: причина недоступности спринта и остаток паузы (для подсказки).
+func _sprint_status_text() -> String:
+	if sprint_seconds > 0.0:
+		return "пауза, осталось %.0f с." % sprint_seconds
+	return "нет пути (прикажите движение) или отряд не отступает."
+
+
+## МОРАЛЬ: подпись кнопки СПРИНТА поверх иконки (иконки «спринт» в проекте нет).
+## Подпись — дочерний Label (см. _build_children), выравнивается по размеру
+## кнопки в _apply_caption_layout.
 func _fire_mode_title() -> String:
 	match fire_mode:
 		0:

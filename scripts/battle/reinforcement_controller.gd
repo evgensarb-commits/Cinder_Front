@@ -31,6 +31,16 @@ extends Node
 ##     (2D, экранные координаты, видна на любом зуме).
 ##
 ## Данные — из карточек отряда (один отряд = один файл) и data/weapons.json.
+##
+## МОРАЛЬ (scripts/units/infantry_morale.gd): отряд хранит шкалу морали; попадание
+## снижает её на morale_damage_on_hit оружия стрелявшего, промах — на половину,
+## гибель бойца — на morale_loss_per_death; восстановление — morale_regen_per_sec
+## очков в секунду, когда по отряду не стреляют. Состояния по доле от максимума:
+## > 0.80 норма, 0.26–0.80 дебафы точности/пауз, 0.05–0.25 ПРИЖАТ (скорость ×0.1),
+## < 0.05 ОТСТУПАЕТ. Контроллер отдаёт отряду список отрядов поля и размер карты
+## (all_squads/map_size — выбор цели отступления) и командует СПРИНТОМ группы
+## (кнопка панели действий и клавиша Z, sprint_selected).
+## Данные — из карточек отряда (один отряд = один файл) и data/weapons.json.
 
 ## ПОДСВЕТКА (обе стороны): сменился отряд под курсором В ИГРЕ — HUD подсвечивает
 ## его плитку в панели состава (режим группы). null — наведение ушло с отряда.
@@ -487,6 +497,17 @@ func get_squads() -> Array:
 	return _squads
 
 
+## МОРАЛЬ: все отряды поля — для выбора цели ОТСТУПЛЕНИЯ (ближайший союзник в
+## радиусе видимости, ближайший противник). Отряды берут список отсюда.
+func all_squads() -> Array:
+	return _squads
+
+
+## МОРАЛЬ: сторона карты, м — нужна отступающему отряду для выбора края карты.
+func map_size() -> float:
+	return _map_size
+
+
 func get_selected_squad() -> InfantrySquad:
 	return _selected
 
@@ -522,6 +543,8 @@ func get_selected_squads_summary() -> Array:
 			"max": states.size(),
 			"hp_total": hp_total,
 			"hp_max": hp_max,
+			# МОРАЛЬ: состояние отряда — короткой подписью на плитке группы.
+			"morale_label": String(data.get("morale_label", "")),
 		})
 	return result
 
@@ -697,6 +720,45 @@ func stop_selected() -> bool:
 	return applied
 
 
+## МОРАЛЬ: СПРИНТ выделенных отрядов (кнопка HUD «СПРИНТ» и клавиша Z).
+## ГРУППОВОЕ действие: спринт получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны.
+## Спринт применяется и к отступающему/прижатому отряду (на время спринта штраф
+## pinned к скорости не действует); сам отряд решает, доступен ли спринт —
+## InfantrySquad.start_sprint (нужен путь либо отступление). true — спринт
+## начался хотя бы у одного отряда.
+func sprint_selected() -> bool:
+	var applied := false
+	for squad in _player_selected_squads():
+		if squad.start_sprint():
+			applied = true
+	if applied:
+		refresh_selected_ui()
+	return applied
+
+
+## МОРАЛЬ: состояние спринта выделенных отрядов для кнопки/клавиши: доступен ли
+## (хотя бы одному), идёт ли и сколько осталось.
+func get_sprint_state() -> Dictionary:
+	var available := false
+	var running := false
+	var time_left := 0.0
+	var cooldown := 0.0
+	for squad in _player_selected_squads():
+		if squad.sprint_available():
+			available = true
+		var state: Dictionary = squad.get_morale_state()
+		if bool(state.get("sprinting", false)):
+			running = true
+			time_left = maxf(time_left, float(state.get("sprint_left", 0.0)))
+		cooldown = maxf(cooldown, float(state.get("sprint_cooldown", 0.0)))
+	return {
+		"available": available,
+		"running": running,
+		"time_left": time_left,
+		"cooldown": cooldown,
+	}
+
+
 ## Свои выделенные отряды: обход _selected_list с отсечением чужих (_is_player_squad).
 ## Общий список для ГРУППОВЫХ кнопок панели (СТОП, режим огня, режим пулемёта).
 func _player_selected_squads() -> Array:
@@ -830,6 +892,16 @@ func handle_input(event: InputEvent) -> bool:
 				return true
 			if _selected != null and is_instance_valid(_selected):
 				print("[ЮНИТ-1] СТОП отклонён: выделен враг")
+		# МОРАЛЬ: Z — СПРИНТ выделенных отрядов (та же кнопка, что в панели
+		# действий). Действие — на ВСЮ выделенную группу своих отрядов; врагу
+		# спринт не отдаётся.
+		if not _placing and key.pressed and not key.echo and key.keycode == KEY_Z:
+			if _is_player_squad(_selected):
+				if not sprint_selected():
+					print("[МОРАЛЬ] спринт недоступен (нет пути, идёт спринт или пауза)")
+				return true
+			if _selected != null and is_instance_valid(_selected):
+				print("[МОРАЛЬ] спринт отклонён: выделен враг")
 	return false
 
 
@@ -1345,6 +1417,9 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 		squad.weapons_path = ENEMY_DATA_DIR + "/weapons.json"
 	squad.setup(definition, center)
 	squad.grid = _grid
+	# МОРАЛЬ: отряду нужен список отрядов и размер карты для выбора цели
+	# ОТСТУПЛЕНИЯ (союзники в радиусе видимости, края карты).
+	squad.squad_controller = self
 	# Юнит-1: HP/состав/оружие изменились — обновляем данные нижней полосы.
 	squad.state_changed.connect(_on_squad_state_changed.bind(squad))
 	_squads.append(squad)

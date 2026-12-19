@@ -143,6 +143,8 @@ var _portrait_frame: FrameDecor
 var _portrait_vp: SubViewport
 var _bars_box: HBoxContainer
 var _bars: Array = []
+## МОРАЛЬ: короткая подпись состояния отряда рядом со шкалой морали.
+var _morale_state_label: Label = null
 ## UI-3: состояние бойцов/оружия (словари) + custom-контролы, которые их рисуют.
 var _roster: RosterStrip = null
 var _weapons_strip: WeaponsStrip = null
@@ -154,12 +156,17 @@ var _mg_icon: IconButton = null
 var _dig_icon: IconButton = null
 var _icon_buttons: Array = []
 var _mg_mode_btn: IconButton = null
+## МОРАЛЬ: кнопка СПРИНТА в панели действий (иконка СТОП + подпись «СПРИНТ»);
+## клавиша Z обрабатывается контроллером отрядов.
+var _sprint_icon: IconButton = null
 var _fire_mode_index := 2  # 0 не стрелять (HOLD), 1 ответный (RETURN), 2 без приказа (FREE)
 ## v14: режим нижнего UI и текстовые плитки Modern.
 var _ui_mode := Settings.UI_MODE_MODERN
 var _modern_fire_btn: Button = null
 var _modern_mg_btn: Button = null
 var _modern_dig_btn: Button = null
+## МОРАЛЬ: текстовая плитка СПРИНТА в Modern-режиме нижней полосы.
+var _modern_sprint_btn: Button = null
 var _modern_grid: GridContainer = null
 var _modern_plate: Panel = null
 var _modern_scan: Control = null
@@ -666,6 +673,15 @@ func _build_commander_content(body: VBoxContainer, with_title: bool = true) -> v
 		_bars_box.add_child(bar)
 		_bars.append(bar)
 
+	# МОРАЛЬ: короткая подпись состояния РЯДОМ со шкалой морали (НОРМА / ПРИЖАТ /
+	# ОТСТУПАЕТ). Текст — из данных отряда (morale_label), HUD его не считает.
+	_morale_state_label = _label(String(_squad_data.get("morale_label", "")), 8, PAL_TEXT)
+	_morale_state_label.name = "MoraleStateLabel"
+	_morale_state_label.clip_text = true
+	_morale_state_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_morale_state_label.custom_minimum_size = Vector2(0.0, 0.0)
+	_bars_box.add_child(_morale_state_label)
+
 	# Задел: при гибели командира портрет/подпись переходят к следующему
 	# по порядку потерь (порядок ростера = порядок потерь). Пока данные — из мока
 	# или из выбранного тестового отряда; реальной симуляции нет, поэтому
@@ -675,9 +691,8 @@ func _build_commander_content(body: VBoxContainer, with_title: bool = true) -> v
 		_portrait.tooltip_text = _commander_tooltip()
 
 
-## Значения трёх шкал командира: [подпись, доля 0..1, подпись-процент].
-## ОДИН расчёт на полную сборку (_build_commander_content) и на обновление
-## на месте (update_squad_data) — правила не расходятся.
+## МОРАЛЬ: шкала «МОРАЛЬ» показывает ТЕКУЩУЮ мораль отряда — долю от максимума
+## отряда (значение шкалы) и ЧИСЛО ОЧКОВ в подписи (например «95/120»).
 func _commander_bar_data() -> Array:
 	var hp_sum := 0.0
 	var hp_max := 0.0
@@ -685,9 +700,13 @@ func _commander_bar_data() -> Array:
 		hp_sum += float(soldier.get("hp", 0))
 		hp_max += float(soldier.get("max_hp", 0))
 	var hp_frac := 0.0 if hp_max <= 0.0 else clampf(hp_sum / hp_max, 0.0, 1.0)
+	var morale_frac := clampf(float(_squad_data.get("morale", 0.0)), 0.0, 1.0)
+	var morale_points := float(_squad_data.get("morale_points", morale_frac * 100.0))
+	var morale_max := float(_squad_data.get("morale_max", 100.0))
 	return [
 		["HP", hp_frac, "%d%%" % int(round(hp_frac * 100.0))],
-		["МОРАЛЬ", float(_squad_data.get("morale", 0.0)), "%d%%" % int(round(float(_squad_data.get("morale", 0.0)) * 100.0))],
+		["МОРАЛЬ", morale_frac, "%d/%d" % [
+			int(round(morale_points)), int(round(morale_max))]],
 		["ОПЫТ", float(_squad_data.get("xp", 0.0)), "%d%%" % int(round(float(_squad_data.get("xp", 0.0)) * 100.0))],
 	]
 
@@ -906,7 +925,17 @@ func _build_actions_grid(body: VBoxContainer) -> void:
 	_dig_icon.pressed.connect(_on_dig_toggled)
 	_socket_grid.add_item(_dig_icon, 2, 2)
 
-	_icon_buttons = [_fire_icon, _stop_icon, _mg_mode_btn, _dig_icon]
+	# МОРАЛЬ: кнопка СПРИНТА (4,2) — иконка СТОП + текст «СПРИНТ» (своей иконки
+	# спринта в проекте нет, новую не рисуем). Клавиша Z — в контроллере отрядов.
+	_sprint_icon = IconButton.new()
+	_sprint_icon.name = "SprintIcon"
+	_sprint_icon.kind = IconButton.Kind.SPRINT
+	_sprint_icon.icon_name = "stop"
+	_sprint_icon.caption = "СПРИНТ"
+	_sprint_icon.pressed.connect(_on_sprint)
+	_socket_grid.add_item(_sprint_icon, 4, 2)
+
+	_icon_buttons = [_fire_icon, _stop_icon, _mg_mode_btn, _dig_icon, _sprint_icon]
 
 
 func _fire_icon_name(index: int) -> String:
@@ -987,6 +1016,7 @@ func _rebuild_bottom_ui() -> void:
 	_modern_fire_btn = null
 	_modern_mg_btn = null
 	_modern_dig_btn = null
+	_modern_sprint_btn = null
 	_modern_plate = null
 	_modern_scan = null
 	_modern_callsign_label = null
@@ -1252,6 +1282,13 @@ func _build_modern_actions(body: VBoxContainer) -> void:
 	_modern_dig_btn.pressed.connect(_on_dig_toggled)
 	_modern_grid.add_child(_modern_dig_btn)
 
+	# МОРАЛЬ: текстовая плитка СПРИНТА (та же логика, что у кнопки-иконки).
+	_modern_sprint_btn = _make_modern_button("СПРИНТ")
+	_modern_sprint_btn.name = "SprintTile"
+	_modern_sprint_btn.tooltip_text = "Спринт: ускорить отряд по текущему пути (Z)."
+	_modern_sprint_btn.pressed.connect(_on_sprint)
+	_modern_grid.add_child(_modern_sprint_btn)
+
 	for i in 2:
 		var wip := _make_modern_button("В РАЗРАБОТКЕ")
 		wip.name = "WipTile%d" % i
@@ -1438,6 +1475,7 @@ func _rebuild_squad_content() -> void:
 	_fighter_tiles.clear()
 	_weapon_tiles.clear()
 	_icon_buttons.clear()
+	_morale_state_label = null
 	_roster = null
 	_weapons_strip = null
 	# Юнит-2: _clear_children(_weapon_margin) удаляет узел WeaponClip, но ссылка
@@ -1455,6 +1493,9 @@ func _rebuild_squad_content() -> void:
 	_modern_mg_btn = null
 	_modern_dig_btn = null
 	_modern_grid = null
+	# МОРАЛЬ: кнопка/плитка спринта сносится вместе с панелью действий.
+	_sprint_icon = null
+	_modern_sprint_btn = null
 
 	_build_commander_content(_left_body, _ui_mode != Settings.UI_MODE_MODERN)
 	# Оружие строим до действий: сетке нужен список оружия для слота МГ.
@@ -1557,6 +1598,7 @@ func _update_squad_tiles(tiles: Array) -> void:
 		f["alive"] = bool(fresh.get("alive", true))
 		f["alive_count"] = int(fresh.get("alive_count", 0))
 		f["squad_max"] = int(fresh.get("squad_max", 0))
+		f["morale_label"] = String(fresh.get("morale_label", ""))
 	_roster.queue_redraw()
 
 
@@ -1590,6 +1632,9 @@ func _update_commander_bars() -> void:
 		bar.value = float(entry[1])
 		bar.readout = String(entry[2])
 		bar.queue_redraw()
+	# МОРАЛЬ: подпись состояния рядом со шкалой (НОРМА / ПРИЖАТ / ОТСТУПАЕТ).
+	if _morale_state_label != null and is_instance_valid(_morale_state_label):
+		_morale_state_label.text = String(_squad_data.get("morale_label", ""))
 
 
 ## PERF: обновить tooltip портрета — HP командира меняется от попаданий.
@@ -1680,6 +1725,11 @@ func _tick_ammo_refresh(delta: float) -> void:
 		return
 	_ammo_timer = 0.0
 	_refresh_mg_tile_from_squad()
+	# МОРАЛЬ: доступность кнопки/плитки спринта и остаток в подсказке (~4 Гц).
+	_tick_sprint_button()
+	# МОРАЛЬ: шкала морали и подпись состояния меняются от боя — обновляем их тем
+	# же троттлингом, если выделен отряд (не пересобираем панель).
+	_refresh_morale_from_squad()
 	# R1: enabled плиток оружия — из отряда (иначе клик «слетал» при обновлении
 	# панели: карточка/данные возвращали плитку во «включено»).
 	_sync_weapon_enabled_from_squad()
@@ -1699,6 +1749,23 @@ func _tick_ammo_refresh(delta: float) -> void:
 		w["ammo_total"] = pool
 	if _weapons_strip != null and is_instance_valid(_weapons_strip):
 		_weapons_strip.refresh()
+
+
+## МОРАЛЬ: перечитать ТЕКУЩУЮ мораль и состояние выделенного отряда (шкала,
+## число очков, подпись) без пересборки панели. Частота — общий троттлинг 4 Гц.
+func _refresh_morale_from_squad() -> void:
+	if _reinforcements == null or _squad_data.is_empty():
+		return
+	var squad := _reinforcements.get_selected_squad()
+	if squad == null or not is_instance_valid(squad):
+		return
+	var data: Dictionary = squad.get_ui_data()
+	for key in ["morale", "morale_points", "morale_max", "morale_state", "morale_label"]:
+		if data.has(key):
+			_squad_data[key] = data[key]
+	_update_commander_bars()
+	if _roster_group_mode:
+		_update_squad_tiles(_squad_tiles())
 
 
 ## Стадия 2: выкинуть из _ammo_watch недействительные/погибшие отряды
@@ -1777,6 +1844,8 @@ func _squad_tiles() -> Array:
 			"squad_index": index,
 			"alive_count": int(s.get("alive", 0)),
 			"squad_max": int(s.get("max", 0)),
+			# МОРАЛЬ: состояние отряда той же подписью, что и в панели командира.
+			"morale_label": String(s.get("morale_label", "")),
 		})
 	return tiles
 
@@ -2195,6 +2264,37 @@ func _on_stop() -> void:
 
 func _on_dig_in() -> void:
 	print("[UI-3] ОКОПАТЬСЯ: отряд окапывается (WIP)")
+
+
+## МОРАЛЬ: СПРИНТ — ускорение ВСЕЙ выделенной группы своих отрядов (как СТОП).
+## Доступность и остаток считает контроллер/отряд (нужен путь либо отступление);
+## во время спринта и паузы кнопка и клавиша неактивны.
+func _on_sprint() -> void:
+	if _reinforcements == null or not _reinforcements.sprint_selected():
+		print("[МОРАЛЬ] СПРИНТ недоступен: нет выделенного своего отряда с путём")
+		return
+	print("[МОРАЛЬ] СПРИНТ отдан выделенным отрядам")
+
+
+## МОРАЛЬ: раз в ~4 Гц обновить доступность кнопок/плиток спринта и остаток в
+## подсказке. Кнопка неактивна во время спринта и паузы, в тултипе — остаток.
+func _tick_sprint_button() -> void:
+	if _reinforcements == null:
+		return
+	var state: Dictionary = _reinforcements.get_sprint_state()
+	var available := bool(state.get("available", false))
+	var running := bool(state.get("running", false))
+	var cooldown := float(state.get("cooldown", 0.0))
+	var seconds := float(state.get("time_left", 0.0)) if running else cooldown
+	var enabled := available and not running and cooldown <= 0.0
+	if _sprint_icon != null and is_instance_valid(_sprint_icon):
+		_sprint_icon.enabled = enabled
+		_sprint_icon.sprint_seconds = seconds
+	if _modern_sprint_btn != null and is_instance_valid(_modern_sprint_btn):
+		_modern_sprint_btn.disabled = not enabled
+		_modern_sprint_btn.tooltip_text = (
+			"Спринт: осталось %.1f с." % seconds if seconds > 0.0
+			else "Спринт: ускорить отряд по текущему пути (Z).")
 
 
 ## Переключает РЕЖИМ пулемёта у ВЫБРАННОГО отряда (через контроллер) и обновляет
@@ -3008,9 +3108,10 @@ class RosterStrip extends Control:
 		var f: Dictionary = fighters[i]
 		# ПАНЕЛЬ СОСТАВА (режим группы): плитка отряда — позывной, живые бойцы.
 		if bool(f.get("is_squad", false)):
-			return "%d. %s · живых %d/%d · HP %d/%d\nКлик — выбрать только этот отряд." % [
+			return "%d. %s · живых %d/%d · HP %d/%d%s\nКлик — выбрать только этот отряд." % [
 				i + 1, String(f.get("role", "?")), int(f.get("alive_count", 0)),
-				int(f.get("squad_max", 0)), int(f.get("hp", 0)), int(f.get("max_hp", 0))]
+				int(f.get("squad_max", 0)), int(f.get("hp", 0)), int(f.get("max_hp", 0)),
+				_morale_suffix(f)]
 		var state := "активен"
 		if not bool(f.get("alive", true)):
 			state = "мёртв"
@@ -3019,6 +3120,12 @@ class RosterStrip extends Control:
 		return "%d. %s · HP %d/%d · %s\nКлик — переключить отключён/включён." % [
 			i + 1, String(f.get("role", "?")), int(f.get("hp", 0)),
 			int(f.get("max_hp", 0)), state]
+
+	## МОРАЛЬ: короткая подпись состояния отряда (норма/прижат/отступает) для
+	## плитки-ОТРЯДА в панели состава и её подсказки.
+	func _morale_suffix(f: Dictionary) -> String:
+		var label := String(f.get("morale_label", ""))
+		return "" if label == "" else " · %s" % label
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseMotion:
@@ -3125,6 +3232,15 @@ class RosterStrip extends Control:
 			font, Vector2(x, y + h - 4.0), String(f.get("role", "СТРЕЛОК")),
 			HORIZONTAL_ALIGNMENT_LEFT, w - TEXT_INSET * 2.0, 8, c["text"]
 		)
+		# МОРАЛЬ: подпись состояния отряда НА ПЛИТКЕ (только плитки-ОТРЯДЫ
+		# панели состава в режиме группы — та же подпись, что в панели командира).
+		# Рисуется СПРАВА СВЕРХУ, чтобы не спорить с номером слота слева.
+		if bool(f.get("is_squad", false)) and String(f.get("morale_label", "")) != "":
+			draw_string(
+				font, Vector2(x, y + 13.0), String(f.get("morale_label", "")),
+				HORIZONTAL_ALIGNMENT_RIGHT, w - TEXT_INSET * 2.0, 7,
+				Color(1.0, 0.78, 0.2, 0.95)
+			)
 		# Юнит-1: иконка черепа в центре плитки погибшего бойца.
 		if not bool(f.get("alive", true)):
 			_draw_dead_icon(rect)
