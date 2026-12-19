@@ -2,30 +2,31 @@
   {
     "speaker": "nika",
     "emotion": "legcut_happy",
-    "text": "Командир, давай я для тебя спою!"
+    "text": "Командир, давай частушку спою?"
   },
   {
     "emotion": "singing",
     "type": "song",
     "append": true,
-    "text": "Я не знаю как у Вас,"
+    "text": "Я не знаю, как у вас,"
   },
   {
     "emotion": "singing",
     "type": "song",
     "append": true,
-    "text": "А у нас в Шварцвальдене"
+    "text": "а у нас в Шварцвальдене"
   },
   {
     "emotion": "singing",
     "type": "song",
     "append": true,
-    "text": "Пять врачей в пизду глядели,"
+    "text": "пять врачей в пизду глядели,"
   },
   {
     "emotion": "singing",
     "type": "song",
-    "text": "А потом заплакали."
+    "append": true,
+    "text": "а потом заплакали."
   },
   {
     "emotion": "legcut_excited",
@@ -41,17 +42,18 @@
     "emotion": "singing",
     "type": "song",
     "append": true,
-    "text": "Имени Г. Тюриха"
+    "text": "имени Г. Тюриха,"
   },
   {
     "emotion": "singing",
     "type": "song",
     "append": true,
-    "text": "Так и знала - отъебут..."
+    "text": "так и знала — отъебут,"
   },
   {
     "emotion": "singing",
     "type": "song",
-    "text": "Словно сердце чуяло..."
+    "append": true,
+    "text": "словно сердце чуяло..."
   }
 ]
