@@ -49,7 +49,12 @@ extends RefCounted
 ##  8) БК — ОДНО число на отряд (ammo_pool), −1 за каждый выстрел.
 ##  9) РЕЖИМЫ — FirePolicy.Mode, HOLD блокирует стрельбу, RETURN разрешает
 ##     автоогонь только после первого попадания по отряду.
-## 11) ВИЗУАЛ — сигнал round_fired; симуляция от визуала не зависит.
+## 11) ВИЗУАЛ — сигнал round_fired; симуляция от визуала не зависит. Параметр
+##     tracer — видимый отрезок на КАЖДОМ ТРЕТЬЕМ патроне очереди (у винтовки и у
+##     пулемёта): вспышка и пыль есть на каждом выстреле, отрезок — нет.
+## 12) ШТРАФ ЗА ДВИЖУЩУЮСЯ ЦЕЛЬ — ОДНА константа MOVING_TARGET_PENALTY (−10
+##     пунктов) на ВСЕ стволы: применяется и к винтовке, и к пулемёту; в карточки
+##     оружия не прописывается.
 ##
 ## Стадия 2: цель-отряд считается ПОТЕРЯННОЙ, если её узел недействителен ИЛИ в
 ## ней нет живых бойцов — проверяется и при выборе цели, и перед каждым выстрелом.
@@ -69,6 +74,20 @@ const PHASE_PAUSE := 3  ## пауза между очередями
 
 ## Каденс скана целей/видимых бойцов, с.
 const TARGET_SCAN_INTERVAL := 1.0
+
+## КАЖДЫЙ ТРЕТИЙ патрон очереди — видимый трассер (у винтовки и у пулемёта).
+## Счётчик патронов внутри очереди ведёт симуляция: у стрелка — _shooter_rounds,
+## у пулемёта — _mg_roll_index (порядковый номер вышедшего патрона очереди).
+## Трассер — патроны 0, 3, 6… (первый, четвёртый, седьмой…). Вспышка у дула и
+## пыль от промаха есть на КАЖДОМ выстреле: их рисует визуал по флагу tracer.
+const TRACER_EVERY_ROUNDS := 3
+
+## ШТРАФ ЗА ДВИЖУЩУЮСЯ ЦЕЛЬ, пункты процента: отряд-цель в движении —
+## стреляющему по ней труднее. Общий для ВСЕХ стволов: применяется и в
+## _accuracy_percent (винтовка), и в _mg_accuracy_percent (пулемёт). В карточки
+## оружия не прописывается (число одно на все стволы) и складывается со штрафом
+## за собственное движение стрелка (move_penalty карточки).
+const MOVING_TARGET_PENALTY := -10.0
 
 ## ПУЛЕМЁТ MG: id оружия носителя (идентификатор, НЕ число баланса). Все числа
 ## пулемёта — только в карточке mg71 (data/*/weapons.json).
@@ -162,8 +181,16 @@ var _death_log: Array[String] = []
 # --- Стадия 4: ПРИКАЗ АТАКИ ---
 ## Назначенная цель (ссылка на отряд) — приоритет над автоподбором.
 var _ordered_target = null
-## true — приказ attack-move (двойной ПКМ): идти к точке, откуда цель видна.
+## true — приказ «МАКСИМАЛЬНАЯ МОЩЬ» (двойной ПКМ): сближение по короткобойному
+## оружию, при невидимой цели — к точке видимости, по прибытии — перестроение.
 var _attack_move := false
+## Перестроение по видимости уже сделано в этом прибытии (одно на прибытие).
+## Сбрасывается при новом приказе, при снятии приказа и при возобновлении
+## движения: каждое прибытие перестраивает отряд ровно один раз.
+var _reformed := false
+## Ближний предел первой полосы самого короткобойного оружия отряда, м (кэш на
+## время приказа «максимальная мощь»; 0.0 — сближение не требуется).
+var _closest_band := 0.0
 ## Пауза между попытками построить путь attack-move, с. Поиск пути имеет бюджет
 ## времени (GridData.SEARCH_TIME_BUDGET_MS) и под нагрузкой может не успеть —
 ## тогда попытку ПОВТОРЯЕМ, а приказ НЕ снимаем (цель жива, просто нет пути).
@@ -300,13 +327,17 @@ func _auto_fire_allowed() -> bool:
 # СТАДИЯ 4 — ПРИКАЗ АТАКИ
 # ==========================================================================
 
-## Назначить цель приказом (ПКМ по врагу / двойной ПКМ — attack-move).
+## Назначить цель приказом (ПКМ по врагу / двойной ПКМ — максимальная мощь).
 func set_attack_order(squad, target, attack_move: bool) -> void:
 	_ordered_target = target
 	_attack_move = attack_move
-	# Новый приказ — видимость пересчитать на ближайшем тике.
+	# Новый приказ — видимость пересчитать на ближайшем тике, перестроение сбросить.
 	_los_timer = 0.0
 	_approach_failures = 0
+	_reformed = false
+	# Ближний предел полосы считается ОДИН раз на приказ: чтение карточек оружия
+	# (файл JSON) в каждом кадре недопустимо на слабом GPU/CPU.
+	_closest_band = closest_weapon_band(squad) if attack_move else 0.0
 	_set_order_target(squad, target)
 
 
@@ -314,6 +345,8 @@ func set_attack_order(squad, target, attack_move: bool) -> void:
 func clear_attack_order() -> void:
 	_ordered_target = null
 	_attack_move = false
+	_reformed = false
+	_closest_band = 0.0
 
 
 ## true — цель видна ИЗ ЗАДАННОЙ ТОЧКИ (центр отряда, если точка не задана):
@@ -378,9 +411,12 @@ func get_target_squad():
 	return _target_squad
 
 
-## Тик приказа атаки: потеря цели снимает приказ. Attack-move: отряд всегда
-## стремится к цели; поиск точки видимости ограничен бюджетом; проверка
-## видимости — 4 раза в секунду.
+## Тик приказа атаки: потеря цели снимает приказ. «МАКСИМАЛЬНАЯ МОЩЬ» (двойной
+## ПКМ): (б) цель не видна — идём к точке, откуда она видна (приоритет); (а) цель
+## видна, но дистанция центр-центр больше ближнего предела первой полосы самого
+## короткобойного оружия отряда — сближаемся; (в) по прибытии (отряд стоит, цель
+## видна и мы в ближней полосе) — одно перестроение по видимости.
+## Поиск точки видимости ограничен бюджетом; проверка видимости — 4 раза в секунду.
 func _tick_attack_order(squad, delta: float) -> void:
 	if _attack_move_cooldown > 0.0:
 		_attack_move_cooldown = maxf(_attack_move_cooldown - delta, 0.0)
@@ -396,30 +432,47 @@ func _tick_attack_order(squad, delta: float) -> void:
 	if _los_timer <= 0.0:
 		_los_timer = LOS_CHECK_INTERVAL
 		_los_visible = _has_visible_soldier(squad, _ordered_target)
+	var in_band := _in_closest_band(squad)
 	if not squad.is_stopped():
-		# Отряд ИДЁТ: дошёл до точки, откуда цель видна, — движение снимаем,
+		# Отряд ИДЁТ: цель видна И мы уже в ближней полосе — движение снимаем,
 		# приказ атаки и очередь приказов остаются (стрельба в _tick_shooters).
-		if _los_visible:
-			squad.halt_movement("цель видна")
+		# Перестроение по видимости делается ОДИН раз на следующем тике, когда
+		# отряд уже стоит.
+		if _los_visible and in_band:
+			squad.halt_movement("цель видна в ближней полосе")
 			_attack_move_cooldown = 0.0
 			_approach_failures = 0
 		return
-	# Отряд СТОИТ: цель видна — стрельба, идти некуда.
-	if _los_visible:
+	# Отряд СТОИТ: цель видна и мы в ближней полосе — перестроение и стрельба.
+	if _los_visible and in_band:
+		_reform(squad)
 		_approach_failures = 0
 		return
 	if _attack_move_cooldown > 0.0:
 		return
-	# Цель не видна: идти к видимой точке, иначе — обычный подход к центру цели.
-	# Приказ в обоих случаях НЕ снимаем; при неудаче пауза растёт.
 	# Попытка стоит дорого (поиск пути + поиск точки видимости), поэтому после
 	# ЛЮБОЙ попытки — не меньше ATTACK_MOVE_MIN_PAUSE: иначе поиск идёт почти
 	# каждый кадр и шаг симуляции растягивается на сотни миллисекунд.
-	var moved: bool = squad.order_attack_move(_ordered_target)
-	if not moved:
+	var moved := false
+	if not _los_visible:
+		# (б) ЦЕЛЬ НЕ ВИДНА — приоритет над сближением: к точке, откуда видна.
+		moved = squad.order_attack_move(_ordered_target)
+		if not moved:
+			moved = squad.order_attack_approach(_ordered_target)
+	else:
+		# (а) ЦЕЛЬ ВИДНА, НО ДАЛЕКО — сближаемся к цели, пока не окажемся ближе
+		# ближнего предела первой полосы самого короткобойного оружия.
 		moved = squad.order_attack_approach(_ordered_target)
+		if not moved:
+			# Подойти ближе нечем (пути нет, круг не пролезет) — считаем, что
+			# отряд прибыл: цель видна, дальше только перестроение и стрельба.
+			_reform(squad)
+			_approach_failures = 0
+			return
 	if moved:
 		_approach_failures = 0
+		# Пошли заново — по прибытии перестроение по видимости делается ещё раз.
+		_reformed = false
 		_attack_move_cooldown = maxf(ATTACK_MOVE_RETRY_PAUSE, ATTACK_MOVE_MIN_PAUSE)
 	else:
 		_approach_failures += 1
@@ -428,12 +481,53 @@ func _tick_attack_order(squad, delta: float) -> void:
 			ATTACK_MOVE_MIN_PAUSE)
 
 
-## Потеря назначенной цели: приказ снимается, при attack-move отряд
-## останавливается там, где стоит (Стадия 4C).
+## Перестроение по видимости — РОВНО ОДИН раз на прибытие (пункт «в»).
+func _reform(squad) -> void:
+	if _reformed:
+		return
+	_reformed = true
+	squad.reform_by_visibility(_ordered_target)
+
+
+## Ближний предел ПЕРВОЙ полосы самого короткобойного оружия отряда, м: минимум
+## первых элементов dist_bands среди ВКЛЮЧЁННЫХ карточек оружия отряда (у
+## выключенных РПГ/подствольника enabled=false — они пропускаются). Полос нет —
+## 0.0: сближение не требуется. Числа — из data/*.json, в коде только выбор.
+func closest_weapon_band(squad) -> float:
+	var weapons := DataLoader.load_weapons(squad.weapons_path)
+	var best := INF
+	for id in weapons:
+		var card: Dictionary = weapons[id]
+		if not bool(card.get("enabled", false)):
+			continue
+		var bands: Variant = card.get("dist_bands", [])
+		if typeof(bands) != TYPE_ARRAY or (bands as Array).is_empty():
+			continue
+		best = minf(best, float((bands as Array)[0]))
+	return 0.0 if best == INF else best
+
+
+## Дошёл ли отряд до ближней полосы: дистанция ЦЕНТР-ЦЕНТР до цели не больше
+## ближнего предела первой полосы самого короткобойного оружия (_closest_band,
+## посчитан при постановке приказа).
+func _in_closest_band(squad) -> bool:
+	if _ordered_target == null or not is_instance_valid(_ordered_target):
+		return true
+	if _closest_band <= 0.0:
+		return true
+	var distance: float = squad.flat_distance(
+		squad.get_center(), _ordered_target.get_center())
+	return distance <= _closest_band
+
+
+## Потеря назначенной цели: приказ снимается, при максимальной мощи отряд
+## останавливается там, где стоит.
 func _lose_ordered_target(squad) -> void:
 	var was_move := _attack_move
 	_ordered_target = null
 	_attack_move = false
+	_reformed = false
+	_closest_band = 0.0
 	_set_order_target(squad, null)
 	if was_move:
 		squad.stop_all_orders()
@@ -654,7 +748,10 @@ func _tick_shooters(squad, delta: float) -> void:
 			_shooter_roll_index[index] = 0
 		_shooter_timer[index] += interval
 
-		_fire_round(squad, index, _round_hits(index))
+		# Трассер — каждый третий патрон очереди (порядковый номер в _shooter_rounds
+		# ДО инкремента: 0, 3, 6…). Остальные выстрелы летят невидимо.
+		_fire_round(squad, index, _round_hits(index),
+			_is_tracer_round(_shooter_rounds[index]))
 
 		_shooter_rounds[index] += 1
 		if _shooter_rounds[index] >= burst:
@@ -677,7 +774,9 @@ func _shooter_has_target(squad, index: int) -> bool:
 
 
 ## Один выстрел стрелка: расход патрона (попал/промах), сигнал визуалу, урон.
-func _fire_round(squad, shooter_index: int, hit: bool) -> void:
+## tracer — рисовать ли ВИДИМЫЙ отрезок (каждый третий патрон очереди); вспышка
+## и пыль от промаха есть на каждом выстреле, их решает визуал по этому флагу.
+func _fire_round(squad, shooter_index: int, hit: bool, tracer: bool = true) -> void:
 	# Пункт 8: пул пуст — стрельбы нет (патрон не тратится и не «сгорает»).
 	if _ammo_pool <= 0:
 		return
@@ -696,8 +795,12 @@ func _fire_round(squad, shooter_index: int, hit: bool) -> void:
 		_shooter_first_burst[shooter_index] = _combat_time
 	squad.ammo_changed.emit()
 	var positions: PackedVector3Array = squad.squad_positions()
+	# Визуалу — тип оружия, площадь отряда-цели (веер/промах) и трассерный ли
+	# патрон; расчёт боя тот же.
 	squad.round_fired.emit(
-		positions[shooter_index], _target_squad.soldier_position(victim), hit)
+		positions[shooter_index], _target_squad.soldier_position(victim), hit,
+		squad.ORDINARY_WEAPON, _target_squad.get_center(),
+		_target_squad.get_footprint_radius(), tracer)
 	if not hit:
 		return
 	_hits += 1
@@ -832,7 +935,10 @@ func _tick_mg(squad, delta: float) -> void:
 	if _mg_timer > 0.0:
 		return
 	_mg_timer += _mg_burst_interval()
-	_fire_mg_round(squad, _mg_round_hits())
+	# Номер патрона в очереди — ДО _mg_round_hits (она сдвигает _mg_roll_index):
+	# трассер на патронах 0, 3, 6…
+	var tracer := _is_tracer_round(_mg_roll_index)
+	_fire_mg_round(squad, _mg_round_hits(), tracer)
 	_mg_rounds_left -= 1
 	if _mg_rounds_left <= 0 or _mg_belt <= 0:
 		_finish_mg_burst()
@@ -888,7 +994,9 @@ func _begin_mg_reload() -> void:
 
 
 ## Один патрон пулемёта: расход ленты, сигнал визуалу, урон (счётчики MG свои).
-func _fire_mg_round(squad, hit: bool) -> void:
+## tracer — рисовать ли ВИДИМЫЙ отрезок: патроны 0, 3, 6… очереди (номер берётся
+## из _mg_roll_index ДО его инкремента в _mg_round_hits — там же, где выстрел).
+func _fire_mg_round(squad, hit: bool, tracer: bool = true) -> void:
 	if _mg_belt <= 0:
 		return
 	if _target_squad == null or not is_instance_valid(_target_squad):
@@ -902,7 +1010,10 @@ func _fire_mg_round(squad, hit: bool) -> void:
 	_mg_belt -= 1
 	_mg_rounds += 1
 	var from_point: Vector3 = squad.soldier_position(_mg_index)
-	squad.round_fired.emit(from_point, _target_squad.soldier_position(victim), hit)
+	# Визуалу — id пулемёта, площадь отряда-цели (веер) и трассерный ли патрон.
+	squad.round_fired.emit(from_point, _target_squad.soldier_position(victim), hit,
+		MG_WEAPON_ID, _target_squad.get_center(),
+		_target_squad.get_footprint_radius(), tracer)
 	if not hit:
 		return
 	_mg_hits += 1
@@ -939,6 +1050,10 @@ func _mg_accuracy_percent(squad, distance: float) -> float:
 	percent += _mg_mode_modifier(_mg_mode)
 	if squad.is_moving():
 		percent += float(_mg_card.get("move_penalty", 0.0))
+	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов (та же константа, что у
+	# винтовки): в карточку mg71 он не прописан.
+	if _target_is_moving():
+		percent += MOVING_TARGET_PENALTY
 	return percent
 
 
@@ -1085,7 +1200,15 @@ func _burst_chance(squad, shooter_index: int) -> float:
 		0.0, 100.0) / 100.0
 
 
+## Трассерный ли патрон очереди: патроны 0, 3, 6… (каждый третий, начиная с
+## первого). round_index — порядковый номер патрона в очереди (0-based).
+static func _is_tracer_round(round_index: int) -> bool:
+	return round_index >= 0 and round_index % TRACER_EVERY_ROUNDS == 0
+
+
 ## Пункт 6: percent = base + ranging(CТРЕЛКА) + band + move, кламп 0..100.
+## Дополнительно: штраф за ДВИЖУЩУЮСЯ цель (MOVING_TARGET_PENALTY) — общий для
+## всех стволов, складывается со штрафом за собственное движение.
 func _accuracy_percent(squad, base_points: float, distance: float,
 		shooter_index: int) -> float:
 	var percent := base_points + _shooter_ranging(shooter_index)
@@ -1098,7 +1221,16 @@ func _accuracy_percent(squad, base_points: float, distance: float,
 	# Пункт 6: move = move_penalty, если отряд движется.
 	if squad.is_moving():
 		percent += float(_rifle.get("move_penalty", 0.0))
+	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов.
+	if _target_is_moving():
+		percent += MOVING_TARGET_PENALTY
 	return percent
+
+
+## Двигается ли отряд-цель (для общего штрафа MOVING_TARGET_PENALTY).
+func _target_is_moving() -> bool:
+	return _target_squad != null and is_instance_valid(_target_squad) \
+		and _target_squad.is_moving()
 
 
 ## Пункт 6 + 1А: пристрелка ЛИЧНАЯ, ПУНКТЫ процента:

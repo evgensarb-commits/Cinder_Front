@@ -756,7 +756,9 @@ func _issue_move_order(mouse_canvas: Vector2, queue: bool) -> bool:
 
 ## Стадия 4B/C/D: ПКМ по вражескому отряду — приказ атаки.
 ##   • Shift — элемент очереди {"kind": "attack", "target": ...};
-##   • двойной ПКМ (флаг double_click события либо ~6 px/400 мс) — attack-move;
+##   • двойной ПКМ (флаг double_click события либо ~6 px/400 мс) — «МАКСИМАЛЬНАЯ
+##     МОЩЬ»: сближение по самому короткобойному оружию отряда, при невидимой
+##     цели — к точке, откуда она видна, по прибытии — перестроение по видимости;
 ##   • обычный — отряд стоит и стреляет только по назначенной цели.
 ## Приказ получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны (Стадия 4B: «каждый
 ## выделенный отряд получает приказ attack»); вражеские отряды в выделении
@@ -781,8 +783,7 @@ func _issue_attack_order(enemy: InfantrySquad, mouse_canvas: Vector2, queue: boo
 		if not _is_player_squad(squad):
 			continue
 		squad.order_attack(enemy, attack_move)
-	print("[R1] '%s': %s по '%s'" % [
-		_selected.squad_id, "attack-move" if attack_move else "приказ атаки", enemy.squad_id])
+	# Печать самого приказа делает order_attack (в т.ч. «приказ максимальной мощи»).
 	return true
 
 
