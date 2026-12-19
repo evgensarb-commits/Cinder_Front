@@ -23,7 +23,9 @@ extends RefCounted
 ##     без цели — в сторону последнего движения.
 ##   • РУЛЕНИЕ, А НЕ ТЕЛЕПОРТ: боец ИДЁТ к своему слоту сам. Скорость — базовая
 ##     get_move_speed() с личным множителем ±SOLDIER_SPEED_SPREAD (назначен в
-##     setup отряда, фиксирован на бой). Arrive: на подходе ближе
+##     setup отряда, фиксирован на бой) и с множителем состояния отряда
+##     (InfantryMorale.speed_multiplier: спринт ×2, прижат/отступает ×0.1 — берётся
+##     через squad.get_effective_move_speed()). Arrive: на подходе ближе
 ##     SOLDIER_ARRIVE_RADIUS боец плавно замедляется, но последние сантиметры
 ##     доходит (минимум — SOLDIER_ARRIVE_MIN_FACTOR от скорости). ДОГОН — только
 ##     скоростью: ВНЕ круга боец идёт ×OUT_OF_CIRCLE_SPEED_FACTOR, ВНУТРИ круга,
@@ -299,7 +301,9 @@ func step_soldiers(squad, delta: float) -> void:
 	# ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: yaw построения = 0. Бойцы разворачиваются сами —
 	# в движении на свой слот, в стойке на цель (или в сторону последнего движения).
 	var stand_yaw: float = squad.stand_facing_yaw()
-	var base_speed: float = squad.get_move_speed() * squad.CATCH_UP_FACTOR
+	# МОРАЛЬ: скорость бойцов — базовая × множитель состояния (спринт ×2,
+	# прижат/отступает ×0.1). Тот же множитель, что у якоря, — строй не рвётся.
+	var base_speed: float = squad.get_effective_move_speed() * squad.CATCH_UP_FACTOR
 	var turn := clampf(squad.SOLDIER_TURN_RATE * delta, 0.0, 1.0)
 	var anchor: Vector3 = squad.squad_anchor()
 	var circle_limit := maxf(squad.get_footprint_radius() - squad.CIRCLE_MARGIN, 0.3)

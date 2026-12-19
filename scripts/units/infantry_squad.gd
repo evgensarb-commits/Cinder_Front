@@ -10,7 +10,25 @@ extends Node3D
 ##                                           подбор спецоружия;
 ##   • scripts/units/infantry_formation.gd — построение, расталкивание, забег
 ##                                           за оружием;
+##   • scripts/units/infantry_morale.gd    — МОРАЛЬ отделения: шкала, состояния
+##                                           (норма/прижат/отступает), дебафы
+##                                           точности и пауз, восстановление,
+##                                           отступление и спринт;
 ##   • scripts/units/infantry_visual.gd    — MultiMesh бойцов и маркер приказа.
+##
+## МОРАЛЬ (числа — ТОЛЬКО из карточки ОТРЯДА и карточки ОРУЖИЯ):
+## максимум морали — поле morale карточки отряда; попадание снижает мораль на
+## morale_damage_on_hit оружия стрелявшего, промах — на половину этого значения,
+## гибель бойца — на morale_loss_per_death; восстановление — morale_regen_per_sec
+## очков в секунду, когда по отряду не стреляют. Состояния считаются в ДОЛЯХ от
+## максимума: > 0.80 норма; 0.26–0.80 дебафы точности/пауз; 0.05–0.25 ПРИЖАТ
+## (скорость ×0.1, стреляющие по отряду получают −10 пунктов точности);
+## < 0.05 ОТСТУПАЕТ (приказы игрока отклоняются, отряд сам не стреляет, идёт к
+## цели отступления, пока мораль не восстановится до 0.80). Спринт (клавиша Z /
+## кнопка HUD) — ×2 скорости на sprint_duration_s с паузой sprint_cooldown_s.
+## Здесь отряд только ХРАНИТ шкалу и отдаёт эффекты механикам: расчёт — в
+## infantry_morale.gd, применение точности/пауз — в infantry_fire.gd, скорости —
+## в движении (get_effective_move_speed).
 ## Механики — RefCounted без узлов и без дерева сцены: headless-тест зовёт их
 ## напрямую через обёртки отряда (tick_fire/apply_damage/...).
 ##
@@ -220,7 +238,16 @@ var weapons_path: String = DataLoader.WEAPONS_PATH
 var fire: InfantryFire = InfantryFire.new()
 var pickup: InfantryPickup = InfantryPickup.new()
 var formation: InfantryFormation = InfantryFormation.new()
+## МОРАЛЬ: механика подключается через preload — новый файл не требует обновления
+## глобального кэша классов Godot (class_name в нём есть, но разбор идёт от пути).
+const MORALE_SCRIPT := preload("res://scripts/units/infantry_morale.gd")
+var morale = MORALE_SCRIPT.new()
 var visuals: InfantryVisual = InfantryVisual.new()
+
+## Контроллер отрядов боя (ReinforcementController): механика морали берёт из
+## него список отрядов для выбора цели отступления и размер карты. Ставит
+## контроллер при спавне; null — работаем без него (голова не нужна).
+var squad_controller: Node = null
 
 
 # ==========================================================================
@@ -309,6 +336,7 @@ func setup(
 	visuals.build_visuals(self)
 	visuals.refresh_colors(self)
 	fire.setup(self)
+	morale.setup(self)
 	_initialized = true
 	visuals.push_transforms(self)
 	_update_world_visuals()
@@ -387,9 +415,12 @@ func _process(delta: float) -> void:
 
 ## Тик ДВИЖЕНИЯ, ПОСТРОЕНИЯ И ВИЗУАЛА. В игре его зовёт _process; headless-тест
 ## (узел вне дерева сцены) — через tick_movement_if_needed ниже.
+## МОРАЛЬ тикает ПЕРВОЙ: восстановление и смена состояния (прижат/отступает)
+## должны примениться в этом же кадре, а отступление — успеть поставить путь.
 func tick_movement(delta: float) -> void:
 	if not _initialized:
 		return
+	morale.tick(self, delta)
 	visuals.tick_marker(delta)
 	if _has_order:
 		_step_anchor(delta)
@@ -420,6 +451,10 @@ func tick_movement_if_needed(delta: float) -> bool:
 func order_move_to(point: Vector3) -> bool:
 	if not _initialized:
 		return false
+	# МОРАЛЬ: отступающий (routed) отряд приказов игрока не выполняет.
+	if not is_player_controllable():
+		print("[МОРАЛЬ] '%s': приказ движения отклонён — отряд отступает" % squad_id)
+		return false
 	fire.clear_attack_order()
 	formation.clear_visibility_slots()
 	return _set_move_path(point, false, true)
@@ -433,6 +468,10 @@ func order_move_to(point: Vector3) -> bool:
 ## получают слоты с чистой линией до цели).
 func order_attack(target, attack_move: bool = false) -> bool:
 	if not _initialized:
+		return false
+	# МОРАЛЬ: отступающий отряд приказов игрока не выполняет.
+	if not is_player_controllable():
+		print("[МОРАЛЬ] '%s': приказ атаки отклонён — отряд отступает" % squad_id)
 		return false
 	if target == null or not is_instance_valid(target):
 		return false
@@ -456,6 +495,9 @@ func order_attack(target, attack_move: bool = false) -> bool:
 func order_attack_move(target) -> bool:
 	if not _initialized:
 		return false
+	# МОРАЛЬ: отступающий отряд не сближается по приказу игрока.
+	if not is_player_controllable():
+		return false
 	if target == null or not is_instance_valid(target):
 		return false
 	var point: Variant = _find_visible_point(target)
@@ -474,6 +516,9 @@ func order_attack_move(target) -> bool:
 ## ближайшей свободной клетке.
 func order_attack_approach(target) -> bool:
 	if not _initialized:
+		return false
+	# МОРАЛЬ: отступающий отряд не сближается по приказу игрока.
+	if not is_player_controllable():
 		return false
 	if target == null or not is_instance_valid(target):
 		return false
@@ -627,6 +672,11 @@ func _find_visible_point(target) -> Variant:
 ## Стадия 4D: элемент {"kind": "attack", "target": <отряд>} выполняется после
 ## текущего приказа; недействительная цель при выполнении пропускается.
 func queue_order(order: Dictionary) -> void:
+	# МОРАЛЬ: отступающий отряд очередь не принимает — приказы игрока для него
+	# недействительны до восстановления морали до 0.80.
+	if not is_player_controllable():
+		print("[МОРАЛЬ] '%s': приказ в очередь отклонён — отряд отступает" % squad_id)
+		return
 	order_queue.append(order)
 	var kind := str(order.get("kind", "move"))
 	if kind == "move":
@@ -662,6 +712,11 @@ func _execute_next_queued_order() -> bool:
 
 ## СТОП (F / кнопка HUD): сброс пути, очереди, забега за оружием и приказа атаки.
 func stop_all_orders() -> void:
+	# МОРАЛЬ: СТОП не прерывает отступление (отступающий отряд не подчиняется
+	# игроку, он сам идёт к цели отступления до восстановления морали).
+	if not is_player_controllable():
+		print("[МОРАЛЬ] '%s': СТОП отклонён — отряд отступает" % squad_id)
+		return
 	_has_order = false
 	_path.clear()
 	_path_index = 0
@@ -725,6 +780,110 @@ func get_remaining_path_points() -> Array[Vector3]:
 ## Очистить очередь приказов.
 func clear_order_queue() -> void:
 	order_queue.clear()
+
+
+## МОРАЛЬ: переход в отступление — отменить текущие приказы движения и атаки,
+## очистить очередь приказов. Зовёт механика морали (infantry_morale).
+func cancel_orders_for_rout() -> void:
+	_has_order = false
+	_path.clear()
+	_path_index = 0
+	_repath_cooldown = 0.0
+	_repath_failures = 0
+	_stepped_last_from = GridData.NO_CELL
+	_stepped_last_to = GridData.NO_CELL
+	visuals.hide_marker()
+	order_queue.clear()
+	formation.cancel_pickup_run(self, "отступление")
+	formation.clear_visibility_slots()
+	fire.clear_attack_order()
+
+
+# ==========================================================================
+# МОРАЛЬ (расчёт — infantry_morale.gd; здесь тонкие обёртки и гейты приказов)
+# ==========================================================================
+
+## Подчиняется ли отряд приказам игрока. МОРАЛЬ: отступающий (routed) отряд —
+## нет, пока мораль не восстановится до 0.80 от максимума.
+func is_player_controllable() -> bool:
+	return _initialized and not morale.is_routed()
+
+
+func is_routed() -> bool:
+	return morale.is_routed()
+
+
+func is_pinned() -> bool:
+	return morale.is_pinned()
+
+
+## Текущее состояние отряда для HUD: доля, очки, максимум, подпись, спринт.
+func get_morale_state() -> Dictionary:
+	return {
+		"fraction": morale.fraction(),
+		"points": morale.current(),
+		"max": morale.maximum(),
+		"state": morale.state(),
+		"label": morale.state_label(),
+		"sprinting": morale.is_sprinting(),
+		"sprint_left": morale.sprint_time_left(),
+		"sprint_cooldown": morale.sprint_cooldown_left(),
+	}
+
+
+## МОРАЛЬ: доступен ли спринт отряду (есть путь либо отряд отступает).
+func sprint_available() -> bool:
+	return morale.sprint_available(self)
+
+
+## МОРАЛЬ: запустить спринт отряда. true — спринт начался (строка в лог).
+func start_sprint() -> bool:
+	return morale.start_sprint(self)
+
+
+## МОРАЛЬ: множитель точности от низкой морали (1.0 — эффектов нет).
+func morale_accuracy_multiplier() -> float:
+	return morale.accuracy_multiplier()
+
+
+## МОРАЛЬ: множитель случайной паузы между очередями от низкой морали.
+func morale_pause_multiplier() -> float:
+	return morale.pause_multiplier()
+
+
+## МОРАЛЬ: прижат ли отряд-цель настолько, что стреляющие по нему получают
+## штраф точности (pinned или routed). САМО ЧИСЛО штрафа — константа механики
+## огня (infantry_fire.PINNED_TARGET_PENALTY): одна на все стволы.
+func morale_target_penalized() -> bool:
+	return morale.is_target_penalized()
+
+
+## МОРАЛЬ: попадание по этому отряду — минус morale_damage_on_hit оружия
+## стрелявшего (очки считает механика морали).
+func note_morale_hit(damage: float) -> void:
+	morale.note_hit(damage)
+
+
+## МОРАЛЬ: промах по этому отряду — минус половина попадания тем же оружием.
+func note_morale_miss(damage: float) -> void:
+	morale.note_miss(damage)
+
+
+## МОРАЛЬ: путь к цели отступления ставит механика морали — в обход гейта
+## приказов игрока (отступающий отряд сам себе ставит путь).
+func order_retreat_move(point: Vector3) -> bool:
+	if not _initialized:
+		return false
+	fire.clear_attack_order()
+	formation.clear_visibility_slots()
+	return _set_move_path(point, false, false)
+
+
+## ЗАГЛУШКА НА БУДУЩЕЕ: ближайший офицер для цели отступления. Офицеров в игре
+## нет, поэтому всегда null — правило выбора цели отступления переходит к п. 2
+## (ближайший союзный отряд в радиусе видимости).
+func nearest_officer():
+	return null
 
 
 # ==========================================================================
@@ -805,8 +964,8 @@ func _step_anchor(delta: float) -> void:
 	# направление движения — в него смотрят бойцы в стойке без назначенной цели.
 	_last_move_dir = direction
 
-	var allow_close := is_final_leg and distance <= _footprint_radius + _move_speed * delta
-	var next_anchor := _steer_step(direction, minf(_move_speed * delta, distance), allow_close)
+	var allow_close := is_final_leg and distance <= _footprint_radius + get_effective_move_speed() * delta
+	var next_anchor := _steer_step(direction, minf(get_effective_move_speed() * delta, distance), allow_close)
 	if next_anchor.is_equal_approx(_anchor):
 		# На последнем участке круг не может шагнуть по клиренсу — дотягиваем
 		# центр до стены по реальным позициям бойцов.
@@ -971,6 +1130,13 @@ func get_move_speed() -> float:
 	return _move_speed
 
 
+## МОРАЛЬ: скорость отряда с множителем состояния — спринт ×2, прижат/отступает
+## ×0.1, норма ×1 (числа множителей — в infantry_morale.gd). Якорь и бойцы идут
+## этой скоростью.
+func get_effective_move_speed() -> float:
+	return _move_speed * morale.speed_multiplier()
+
+
 func get_view_radius() -> float:
 	return _view_radius
 
@@ -1006,8 +1172,14 @@ func reform_by_visibility(target) -> void:
 
 
 ## Урон отделению (InfantryPickup): жертва, HP, гибель, роли, подбор оружия.
+## МОРАЛЬ: гибель бойца снижает мораль отряда на morale_loss_per_death карточки
+## ОТРЯДА — смерть отмечает InfantryPickup (поле died), очки снимает механика
+## морали. Здесь, а не в pickup: шкала морали — система этого отряда.
 func apply_damage(amount: float) -> Dictionary:
-	return pickup.apply_damage(self, amount)
+	var result: Dictionary = pickup.apply_damage(self, amount)
+	if bool(result.get("died", false)):
+		morale.note_death()
+	return result
 
 
 ## Отряд получил попадание (флаг для режима «ответный огонь»).
@@ -1296,8 +1468,9 @@ func get_ui_data() -> Dictionary:
 		if weapon_id != "":
 			weapon_ids.append(weapon_id)
 
-	# ЧИСТКА ДАННЫХ: мораль — ОДНА на отряд, из карточки отряда (шкала 0..100).
-	var morale := clampf(float(squad_def.get("morale", 0.0)) / 100.0, 0.0, 1.0)
+	# МОРАЛЬ: ОДНА шкала на отряд — ТЕКУЩАЯ мораль из механики (infantry_morale),
+	# а не максимум из карточки. Число очков и доля идут в HUD.
+	var morale_state := get_morale_state()
 
 	var weapons_state: Array = []
 	for weapon in WeaponDisplay.for_squad(weapon_ids):
@@ -1336,7 +1509,14 @@ func get_ui_data() -> Dictionary:
 		"squad_type": squad_type,
 		"callsign": callsign,
 		"soldiers": states,
-		"morale": morale,
+		"morale": float(morale_state["fraction"]),
+		"morale_points": float(morale_state["points"]),
+		"morale_max": float(morale_state["max"]),
+		"morale_state": int(morale_state["state"]),
+		"morale_label": String(morale_state["label"]),
+		"sprint_available": sprint_available(),
+		"sprint_left": float(morale_state["sprint_left"]),
+		"sprint_cooldown": float(morale_state["sprint_cooldown"]),
 		"xp": float(squad_def.get("xp", 0.0)),
 		"weapons": weapons_state,
 		# R1: режим огня для синхронизации индикатора HUD. Индексы HUD

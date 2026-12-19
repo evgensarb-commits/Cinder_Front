@@ -7,7 +7,7 @@
     "ammo": "Пул БК винтовок — НЕ здесь: он на ОТРЯД, поле sg71_ammo_pool в карточке отряда. У другого отряда будут другие числа.",
     "mg_math": "Пулемёт — ПЕР-ВЫСТРЕЛ, как винтовка. Цикл носителя: пауза burst_pause_min..burst_pause_max РЕЖИМА → очередь min(rounds_per_packet, лента) патронов с интервалом 60/fire_rate_rpm → снова пауза. Первая очередь после наведения (aim_time) — сразу, без случайной паузы. Шанс — ОДИН раз на очередь: base_accuracy ОТРЯДА + пристрелка носителя + band + accuracy_modifier РЕЖИМА + move_penalty (ПУНКТЫ процента), кламп 0..100, затем независимые броски. Пристрелка ОБЩАЯ на бойца (тот же счётчик, что у стрелков), шаг ranging_step, кап ranging_cap: 0 → 10 → 20 к третьей очереди. Урон попадания = damage_per_round × CombatMath.ap_multiplier(ap, armor цели). Смена режима применяется на старте СЛЕДУЮЩЕЙ очереди; движение очередь не прерывает.",
     "accuracy_units": "band_bonus, move_penalty — ПУНКТЫ процента. База шанса попадания — base_accuracy карточки ОТРЯДА (squad_nsr_rifle.json / test_dummy.json), одна на отделение.",
-    "cover": "Укрытие/подавление в R1 НЕ вводятся.",
+    "cover": "МОРАЛЬ ОТДЕЛЕНИЯ: попадание по отряду снижает мораль на morale_damage_on_hit оружия стрелявшего, промах — на половину этого значения. Гибель бойца снижает мораль на morale_loss_per_death карточки ОТРЯДА. Состояния по доле от максимума: >0.80 норма; 0.26–0.80 дебафы (точность падает, паузы между очередями растут); 0.05–0.25 прижат; <0.05 отступление.",
     "muzzle_velocity": "muzzle_velocity (м/с) — скорость полёта пули ТОЛЬКО для визуала трассера (летящий отрезок); в расчёт попаданий и урона не входит."
   },
   "weapons": [
@@ -28,6 +28,7 @@
       "aim_time": 1.0,
       "muzzle_velocity": 850.0,
       "damage_per_round": 3.0,
+      "morale_damage_on_hit": 0.25,
       "ranging_step": 2.5,
       "ranging_cap": 20.0,
       "ap": 10,
@@ -85,6 +86,7 @@
           "accuracy_modifier": -20.0,
           "burst_pause_min": 2.5,
           "burst_pause_max": 4.0,
+          "morale_damage_on_hit": 0.75,
           "suppression_per_packet": 5.0
         },
         "short": {
@@ -92,6 +94,7 @@
           "accuracy_modifier": 10.0,
           "burst_pause_min": 2.5,
           "burst_pause_max": 4.0,
+          "morale_damage_on_hit": 0.25,
           "suppression_per_packet": 2.5
         }
       },

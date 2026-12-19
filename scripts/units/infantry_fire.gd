@@ -55,6 +55,16 @@ extends RefCounted
 ## 12) ШТРАФ ЗА ДВИЖУЩУЮСЯ ЦЕЛЬ — ОДНА константа MOVING_TARGET_PENALTY (−10
 ##     пунктов) на ВСЕ стволы: применяется и к винтовке, и к пулемёту; в карточки
 ##     оружия не прописывается.
+## 13) МОРАЛЬ (scripts/units/infantry_morale.gd): попадание по отряду-цели
+##     снижает ЕГО мораль на morale_damage_on_hit оружия стрелявшего, промах — на
+##     половину этого значения (числа — из карточки оружия; у пулемёта поле лежит
+##     в карточке РЕЖИМА, как accuracy_modifier). Дебафы низкой морали стрелка —
+##     множители: точность ×(1 − 0.5·t) к ИТОГОВЫМ пунктам процента (и у
+##     винтовки, и у пулемёта), случайная пауза между очередями ×(1 + 3·t) (и у
+##     винтовок, и у пулемёта). Штраф −10 по ПРИЖАТОМУ/ОТСТУПАЮЩЕМУ отряду-цели —
+##     ОДНА константа PINNED_TARGET_PENALTY, при ней штраф за движение цели не
+##     применяется. Отступающий (routed) отряд сам НЕ стреляет, но по нему
+##     попадания/промахи считаются как обычно.
 ##
 ## Стадия 2: цель-отряд считается ПОТЕРЯННОЙ, если её узел недействителен ИЛИ в
 ## ней нет живых бойцов — проверяется и при выборе цели, и перед каждым выстрелом.
@@ -88,6 +98,12 @@ const TRACER_EVERY_ROUNDS := 3
 ## оружия не прописывается (число одно на все стволы) и складывается со штрафом
 ## за собственное движение стрелка (move_penalty карточки).
 const MOVING_TARGET_PENALTY := -10.0
+
+## ШТРАФ ПО ПРИЖАТОМУ/ОТСТУПАЮЩЕМУ ОТРЯДУ-ЦЕЛИ, пункты процента: мораль цели в
+## зоне pinned (0.05–0.25) или routed (< 0.05) — стрелять по ней легче на 10
+## пунктов. ОДНА константа на ВСЕ стволы (как MOVING_TARGET_PENALTY); при этом
+## штрафе штраф за движение цели НЕ применяется. В карточки оружия не пишется.
+const PINNED_TARGET_PENALTY := -10.0
 
 ## ПУЛЕМЁТ MG: id оружия носителя (идентификатор, НЕ число баланса). Все числа
 ## пулемёта — только в карточке mg71 (data/*/weapons.json).
@@ -305,6 +321,11 @@ func tick_fire(squad, delta: float, enemies: Array) -> void:
 
 	# HOLD — полный блок стрельбы (циклы стоят на месте, патроны целы).
 	if _fire_policy == FirePolicy.Mode.HOLD_FIRE:
+		return
+	# МОРАЛЬ: отступающий (routed) отряд сам не стреляет — приказов он не
+	# выполняет, огонь вести не может. По нему при этом попадания/промахи
+	# считаются как обычно (это считает СТРЕЛЯЮЩИЙ отряд).
+	if squad.is_routed():
 		return
 	# Стадия 4: назначенная цель в «ответном» режиме стреляет без ожидания
 	# попадания по отряду (игрок прямо указал цель) — FirePolicy.allows_fire.
@@ -789,6 +810,15 @@ func _fire_round(squad, shooter_index: int, hit: bool, tracer: bool = true) -> v
 	if victim < 0 or not _target_squad.soldier_alive(victim):
 		return
 
+	# МОРАЛЬ: попадание снижает мораль цели на morale_damage_on_hit оружия
+	# стрелявшего, промах — на половину этого значения. Считается ДО выхода
+	# (промах тоже снижает мораль).
+	var morale_damage := _rifle_morale_damage()
+	if hit:
+		_target_squad.note_morale_hit(morale_damage)
+	else:
+		_target_squad.note_morale_miss(morale_damage)
+
 	_ammo_pool -= 1
 	_rounds_fired += 1
 	if _shooter_first_burst[shooter_index] < 0.0:
@@ -1009,6 +1039,14 @@ func _fire_mg_round(squad, hit: bool, tracer: bool = true) -> void:
 
 	_mg_belt -= 1
 	_mg_rounds += 1
+	# МОРАЛЬ: попадание/промах пулемёта снижает мораль цели на
+	# morale_damage_on_hit ТЕКУЩЕГО РЕЖИМА (long 0.5 / short 0.25). Считается ДО
+	# выхода (промах тоже снижает мораль).
+	var mg_morale_damage := _mg_morale_damage()
+	if hit:
+		_target_squad.note_morale_hit(mg_morale_damage)
+	else:
+		_target_squad.note_morale_miss(mg_morale_damage)
 	var from_point: Vector3 = squad.soldier_position(_mg_index)
 	# Визуалу — id пулемёта, площадь отряда-цели (веер) и трассерный ли патрон.
 	squad.round_fired.emit(from_point, _target_squad.soldier_position(victim), hit,
@@ -1051,9 +1089,12 @@ func _mg_accuracy_percent(squad, distance: float) -> float:
 	if squad.is_moving():
 		percent += float(_mg_card.get("move_penalty", 0.0))
 	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов (та же константа, что у
-	# винтовки): в карточку mg71 он не прописан.
-	if _target_is_moving():
-		percent += MOVING_TARGET_PENALTY
+	# винтовки): в карточку mg71 он не прописан. МОРАЛЬ: по прижатому или
+	# отступающему отряду штраф за движение НЕ применяется — вместо него −10.
+	percent += _target_penalty()
+	# МОРАЛЬ: дебаф точности от низкой морали СТРЕЛЯЮЩЕГО — множитель к итоговым
+	# пунктам процента (1 − 0.5·t; действует и во время спринта).
+	percent *= squad.morale_accuracy_multiplier()
 	return percent
 
 
@@ -1116,13 +1157,14 @@ func _mg_mode_modifier(mode: String) -> float:
 
 
 ## Пауза между очередями — ИЗ КАРТОЧКИ РЕЖИМА (у каждого режима своя).
+## МОРАЛЬ: пауза умножается на множитель дебафа низкой морали (1 + 3·t).
 func _roll_mg_pause(squad) -> float:
 	var card := _mg_mode_card(_mg_mode)
 	if card.is_empty():
 		return 0.0
 	var low := float(card.get("burst_pause_min", 0.0))
 	var high := maxf(float(card.get("burst_pause_max", low)), low)
-	return squad.rng().randf_range(low, high)
+	return squad.rng().randf_range(low, high) * squad.morale_pause_multiplier()
 
 
 func _mg_burst_interval() -> float:
@@ -1157,7 +1199,22 @@ func _burst_interval() -> float:
 func _roll_burst_pause(squad) -> float:
 	var low := float(_rifle.get("burst_pause_min", 0.0))
 	var high := maxf(float(_rifle.get("burst_pause_max", low)), low)
-	return squad.rng().randf_range(low, high)
+	# МОРАЛЬ: дебаф паузы от низкой морали — множитель к случайной паузе между
+	# очередями (1 + 3·t; действует и во время спринта).
+	return squad.rng().randf_range(low, high) * squad.morale_pause_multiplier()
+
+
+## МОРАЛЬ: урон морали за ПОПАДАНИЕ этим оружием, очки (поле карточки оружия
+## morale_damage_on_hit). Промах даёт половину этого значения — отдельного поля
+## в данных нет.
+func _rifle_morale_damage() -> float:
+	return maxf(float(_rifle.get("morale_damage_on_hit", 0.0)), 0.0)
+
+
+## МОРАЛЬ: урон морали за попадание пулемёта — morale_damage_on_hit ТЕКУЩЕГО
+## РЕЖИМА (long/short), как accuracy_modifier: у каждого режима своё число.
+func _mg_morale_damage() -> float:
+	return maxf(float(_mg_mode_card(_mg_mode).get("morale_damage_on_hit", 0.0)), 0.0)
 
 
 ## 1Б: верхняя граница ЛИЧНОЙ стартовой задержки первой очереди — ИЗ КАРТОЧКИ
@@ -1221,10 +1278,25 @@ func _accuracy_percent(squad, base_points: float, distance: float,
 	# Пункт 6: move = move_penalty, если отряд движется.
 	if squad.is_moving():
 		percent += float(_rifle.get("move_penalty", 0.0))
-	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов.
-	if _target_is_moving():
-		percent += MOVING_TARGET_PENALTY
+	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов. МОРАЛЬ: по прижатому
+	# или отступающему отряду штраф за движение НЕ применяется — вместо него −10.
+	percent += _target_penalty()
+	# МОРАЛЬ: дебаф точности от низкой морали СТРЕЛЯЮЩЕГО — множитель к итоговым
+	# пунктам процента (1 − 0.5·t; действует и во время спринта).
+	percent *= squad.morale_accuracy_multiplier()
 	return percent
+
+
+## МОРАЛЬ: штраф по отряду-цели, пункты процента. Прижатый/отступающий отряд —
+## PINNED_TARGET_PENALTY (−10), штраф за движение в этом случае не применяется;
+## иначе — MOVING_TARGET_PENALTY (−10), если цель движется. Общий для ВСЕХ стволов.
+func _target_penalty() -> float:
+	if _target_squad != null and is_instance_valid(_target_squad):
+		if _target_squad.morale_target_penalized():
+			return PINNED_TARGET_PENALTY
+	if _target_is_moving():
+		return MOVING_TARGET_PENALTY
+	return 0.0
 
 
 ## Двигается ли отряд-цель (для общего штрафа MOVING_TARGET_PENALTY).
