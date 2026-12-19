@@ -5,6 +5,13 @@ extends RefCounted
 ##
 ## Здесь: слоты и паттерн рассадки бойцов, шаги бойцов к слоту, прижатие внутрь
 ## круга, проверка построения у стены, забег к телу за оружием (фазы RUN_*).
+## БОЙЦЫ ЖЁСТКО ПРИВЯЗАНЫ К СВОИМ СЛОТАМ ВНУТРИ КРУГА и при движении отряда едут
+## вместе с ним как единое целое: позиция бойца каждый кадр — ровно
+## slot_at(центр, yaw). Круг сдвинулся — бойцы сдвинулись; круг довернулся —
+## бойцы довернулись, каждый на своём месте. Никто никого не догоняет, клампа при
+## движении нет. Заранее рассчитанных «финальных мест» у цели больше нет: при
+## изломе маршрута бойцы не перебегают на другую сторону круга, а поворачиваются
+## вместе с ним (плавный доворот yaw делает отряд, см. SQUAD_TURN_RATE).
 ##
 ## Бойцы внутри отряда не имеют собственной коллизии друг с другом: они
 ## проходят друг сквозь друга. Поэтому никакого расталкивания и обхода соседей
@@ -95,7 +102,11 @@ func offset(index: int) -> Vector2:
 # ==========================================================================
 
 ## Слот бойца в строю, гарантированно приведённый внутрь круга отделения.
-## Во время забега за оружием слот бойца подменяется точкой тела.
+## Приоритеты:
+##   1) забег за оружием — точка тела (фазы RUN_TO_BODY/RUN_WAIT; отряд стоит);
+##   2) всё остальное (в том числе ДВИЖЕНИЕ отряда) — текущий слот по центру и
+##      текущему yaw (slot_at): боец жёстко привязан к месту в круге и едет
+##      вместе с ним.
 func slot_for(squad, index: int) -> Vector3:
 	if _runs.has(index):
 		var run: Dictionary = _runs[index]
@@ -107,8 +118,12 @@ func slot_for(squad, index: int) -> Vector3:
 ## Слот бойца при заданном центре построения (Юнит-2: проверка «дотянется ли
 ## центр до стены, не задев бойцов»).
 func slot_at(squad, index: int, center: Vector3) -> Vector3:
+	return slot_at_yaw(squad, index, center, squad.formation_yaw())
+
+
+## Слот бойца при заданном центре и yaw построения.
+func slot_at_yaw(squad, index: int, center: Vector3, yaw: float) -> Vector3:
 	var form_offset := offset(index)
-	var yaw: float = squad.formation_yaw()
 	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0.0, -sin(yaw))
 	var slot := center + right * form_offset.x - forward * form_offset.y
@@ -123,6 +138,15 @@ func slot_at(squad, index: int, center: Vector3) -> Vector3:
 ## Бойцы держат строй внутри круга.
 ## Бойцы не имеют собственной коллизии и проходят друг сквозь друга, поэтому
 ## каждый боец движется прямо к своей точке — без обхода соседей.
+##
+## ДВИЖЕНИЕ отряда (squad.is_moving()): боец СТАВИТСЯ РОВНО В СВОЙ СЛОТ
+## относительно текущего центра и yaw — ни шага со скоростью, ни клампа. За кадр
+## боец смещается ровно настолько, насколько сместился/повернулся круг, поэтому
+## отряд едет единым целым. Ориентация доворачивается к направлению движения
+## круга с SOLDIER_TURN_RATE.
+##
+## СТОЙКА (нет пути): как раньше — боец идёт к slot_at со скоростью base_speed и
+## прижимается clamp_into_circle; нужно для возврата в строй и забега за оружием.
 func step_soldiers(squad, delta: float) -> void:
 	var positions: PackedVector3Array = squad.squad_positions()
 	var facings: PackedFloat32Array = squad.squad_facings()
@@ -130,10 +154,18 @@ func step_soldiers(squad, delta: float) -> void:
 	var yaw: float = squad.formation_yaw()
 	var base_speed: float = squad.get_move_speed() * squad.CATCH_UP_FACTOR
 	var turn := clampf(squad.SOLDIER_TURN_RATE * delta, 0.0, 1.0)
+	var moving: bool = squad.is_moving()
 	for index in range(positions.size()):
 		if not squad.soldier_alive(index):
 			continue
 		var current := positions[index]
+		if moving:
+			# Жёсткая привязка: боец — часть круга, а не самостоятельная единица.
+			# Место берём НАПРЯМУЮ (slot_at), без забега за оружием: при приказе
+			# движения забег уже отменён (cancel_pickup_run).
+			positions[index] = slot_at(squad, index, anchor)
+			facings[index] = lerp_angle(facings[index], yaw, turn)
+			continue
 		var slot := slot_for(squad, index)
 		var to_slot := slot - current
 		to_slot.y = 0.0

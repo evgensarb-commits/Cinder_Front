@@ -46,6 +46,8 @@ const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)
 const SOLDIER_ROUGHNESS := 0.95
 const DEFAULT_ACCENT := Color(0.36, 0.42, 0.28, 1.0)
 const DEFAULT_FOOTPRINT_RADIUS := 3.7
+## Площадь круга ×1.5 относительно прежней; радиус ×sqrt(1.5).
+const FOOTPRINT_AREA_SCALE := 1.5
 ## Зазор между бойцами и границей круга, м.
 const CIRCLE_MARGIN := 0.2
 ## «Личное пространство» бойца, м. Ближе этого бойцы не стоят друг к другу.
@@ -62,10 +64,10 @@ const PICKUP_PAUSE := 1.0
 const RUN_SPEED_FACTOR := 1.8
 ## Допуск прибытия центра круга к путевой точке, м.
 const ARRIVAL_EPSILON := 0.3
-## Бойцы догоняют центр круга быстрее (построение не отстаёт).
-## Юнит-2: построение разворачивается мгновенно, поэтому слоты после разворота
-## могут оказаться далеко — догоняющая скорость удвоена, чтобы никто не отставал.
-const CATCH_UP_FACTOR := 2.0
+## Догоняющая скорость бойцов относительно центра круга.
+## При движении бойцы держат своё место относительно центра и не перебегают на
+## другую сторону круга, поэтому догоняющая скорость не нужна — множитель 1.0.
+const CATCH_UP_FACTOR := 1.0
 ## Юнит-2: запас до стены для реального бойца, м (габарит бойца у стены).
 ## Отряд останавливается так, чтобы ближний боец был не дальше этого запаса.
 ## 0,2 м: клетка 1 м, а боец должен встать почти вплотную к грани стены
@@ -74,6 +76,9 @@ const SOLDIER_WALL_MARGIN := 0.2
 ## Шаг «дотягивания» центра к стене на финише приказа, м.
 const APPROACH_STEP := 0.05
 const SOLDIER_TURN_RATE := 10.0
+## Скорость доворота круга отделения, рад/с (π — пол-оборота за 1 с); мгновенного
+## разворота нет — бойцы поворачиваются вместе с кругом по дуге.
+const SQUAD_TURN_RATE := PI
 ## Углы локального руления (град, 0 = прямо к путевой точке) — обход углов.
 const STEER_ANGLES: Array[float] = [0.0, 12.0, -12.0, 25.0, -25.0, 40.0, -40.0, 60.0, -60.0, 80.0, -80.0, 100.0, -100.0]
 
@@ -170,7 +175,7 @@ static func compute_footprint_radius(definition: Dictionary, count: int) -> floa
 		spacing = float((definition["formation"] as Dictionary).get("spacing", spacing))
 	var soldier_radius := Vector2(SOLDIER_SIZE.x, SOLDIER_SIZE.z).length() * 0.5
 	var nominal := sqrt(float(count) / PI) * spacing * 1.15
-	return maxf(nominal + soldier_radius + CIRCLE_MARGIN, 0.75)
+	return maxf(nominal + soldier_radius + CIRCLE_MARGIN, 0.75) * sqrt(FOOTPRINT_AREA_SCALE)
 
 
 # ==========================================================================
@@ -462,6 +467,8 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 	# не актуален (позиция отряда изменится).
 	_stepped_last_from = GridData.NO_CELL
 	_stepped_last_to = GridData.NO_CELL
+	# Бойцы жёстко привязаны к своим слотам внутри круга и едут вместе с ним:
+	# заранее рассчитанных финальных мест больше нет.
 	if show_ping:
 		visuals.show_marker(_target)
 	return true
@@ -710,10 +717,16 @@ func _step_anchor(delta: float) -> void:
 		return
 
 	var direction := to_waypoint / distance
-	# Юнит-2: построение разворачивается МГНОВЕННО — yaw ставится сразу по
-	# направлению текущего отрезка, без lerp: все бойцы идут в новом
-	# направлении с одной скоростью, отстающих на развороте нет.
-	_formation_yaw = InfantryFormation.yaw_from_direction(direction)
+	# Круг доворачивается к направлению отрезка с ОГРАНИЧЕННОЙ угловой скоростью
+	# (SQUAD_TURN_RATE): мгновенного разворота нет. Бойцы жёстко привязаны к своим
+	# слотам внутри круга, поэтому поворачиваются вместе с ним по дуге, а не
+	# перебегают на другую сторону. За кадр — не больше SQUAD_TURN_RATE * delta
+	# радиан; при большом delta угол не перелетает (шаг ограничен модулем
+	# расхождения, а не знаком).
+	var target_yaw := InfantryFormation.yaw_from_direction(direction)
+	var yaw_diff := angle_difference(_formation_yaw, target_yaw)
+	var max_yaw_step := SQUAD_TURN_RATE * delta
+	_formation_yaw = wrapf(_formation_yaw + clampf(yaw_diff, -max_yaw_step, max_yaw_step), -PI, PI)
 
 	var allow_close := is_final_leg and distance <= _footprint_radius + _move_speed * delta
 	var next_anchor := _steer_step(direction, minf(_move_speed * delta, distance), allow_close)
