@@ -15,20 +15,25 @@ extends Node3D
 ## Вспышка — плоский квад с ТЕКСТУРОЙ АВТОРА assets/fx/flash.png в точке старта
 ## трассера, живёт FLASH_LIFETIME = 0.05 с; при каждом рождении квад поворачивается
 ## на случайный угол вокруг оси «на камеру» (randf() визуала). У PNG есть
-## альфа-канал, поэтому блендинг — ОБЫЧНАЯ АЛЬФА (не additive). Пыль — плоский
-## мягкий круг
-## (процедурный radial gradient) в точке падения ПРОМАХНУВШЕЙСЯ пули, в момент
-## снятия трассера: растёт и гаснет за DUST_LIFETIME = 0.8 с. Попадание гаснет на
-## бойце — пыли не даёт. Никаких систем частиц и 3D-геометрии: плоские квады.
+## альфа-канал, поэтому блендинг — ОБЫЧНАЯ АЛЬФА (не additive). Пыль — плоское
+## ОБЛАКО ПУСТОШИ (процедурная рыхлая текстура из нескольких сливающихся пятен с
+## шумом) в точке падения ПРОМАХНУВШЕЙСЯ пули, в момент снятия трассера: живёт
+## 3–4 с (у каждого облака своё: DUST_LIFETIME ± DUST_LIFETIME_JITTER), вспухает,
+## растёт, сносится ветром карты, вытягивается по ветру и развеивается. Попадание
+## гаснет на бойце — пыли не даёт. Никаких систем частиц и 3D-геометрии: квады.
 ##
 ## ТРАССЕР — КАЖДЫЙ ТРЕТИЙ патрон очереди (решает симуляция, см. infantry_fire):
 ## show_shot(tracer = false) рисует ТОЛЬКО вспышку, но полёт всё равно считается —
 ## на промахе в конце полёта рождается пыль. Так вспышка и пыль есть на каждом
 ## выстреле, а видимый отрезок — только у каждого третьего патрона.
 ##
-## Билборд: квады вспышки и пыли поворачиваются К КАМЕРЕ один раз — при создании
-## инстанса (кадр появления). Для 0.05 с и 0.8 с жизни этого достаточно, зато в
-## шейдере нет billboard-ветки (важнее для Compatibility на слабом GPU).
+## Билборд: квады вспышки и пыли поворачиваются К КАМЕРЕ. Вспышка живёт 0.05 с и
+## ориентируется один раз — при создании инстанса (за это время камера не успевает
+## уйти). Пыль живёт 3–4 с, поэтому её ориентация на камеру берётся ЗАНОВО КАЖДЫЙ
+## КАДР в _push_dust_transforms: иначе облако встало бы боком к повернувшейся
+## камере. Вытягивание по ветру делает базис инстанса (тоже каждый кадр), а сдвиг
+## текстуры ВНУТРИ квада — шейдер пыли (один общий материал на пул): per-instance
+## вектор сноса в UV приходит через INSTANCE_CUSTOM, альфа — через цвет инстанса.
 ##
 ## Откуда камера: CombatDirector камеры НЕ держит (только SubViewport), а править
 ## его нельзя, поэтому ShotFx берёт ТЕКУЩУЮ камеру СВОЕГО вьюпорта
@@ -65,10 +70,10 @@ const LIFT := 1.2
 ## Ширина отрезка, м. 16 см — прежнее значение автора (25 см оказались слишком
 ## широкими в кадре).
 const WIDTH := 0.16
-## Цвет трассера: попадание — ярко-красный (в стиле Killzone, читается как удар).
-const COLOR_HIT := Color(1.0, 0.2, 0.15, 1.0)
-## Промах — красный потусклее и прозрачнее (визуальная разница без вспышек).
-const COLOR_MISS := Color(1.0, 0.3, 0.25, 0.55)
+## Цвет трассера: попадание — тёплый жёлто-оранжевый, естественный для очереди.
+const COLOR_HIT := Color(1.0, 0.82, 0.42, 1.0)
+## Промах — оранжевый, прозрачнее попадания (визуальная разница без вспышек).
+const COLOR_MISS := Color(1.0, 0.62, 0.28, 0.62)
 ## Промах винтовки: случайное отклонение луча вбок и по возвышению, град (1–2°).
 const MISS_ANGLE_DEG := 1.5
 ## Промах винтовки: на сколько метров ЗА точку цели обязан уйти конец полёта, м.
@@ -104,27 +109,80 @@ const FLASH_TEXTURE_PATH := "res://assets/fx/flash.png"
 const COLOR_FLASH := Color(1.0, 1.0, 1.0, 1.0)
 
 # ==========================================================================
-# ПЫЛЬ ОТ ПРОМАХА (плоский мягкий круг в точке падения)
+# ПЫЛЬ ОТ ПРОМАХА (облако пустоши в точке падения)
 # ==========================================================================
 
-## Размер пула облачков пыли.
-const DUST_POOL_SIZE := 64
-## Время жизни облачка пыли, с.
-const DUST_LIFETIME := 0.8
+## Размер пула облаков пыли. Облака живут 3–4 с (а не 0.8 с), поэтому пул вдвое
+## больше прежнего — иначе одновременные промахи вытесняли бы друг друга.
+const DUST_POOL_SIZE := 128
+## Базовое время жизни облака пыли, с.
+const DUST_LIFETIME := 3.5
+## Личный разброс времени жизни, с: у каждого облака своё в диапазоне
+## DUST_LIFETIME ± DUST_LIFETIME_JITTER (3.0…4.0 с) — облака не гаснут строем.
+const DUST_LIFETIME_JITTER := 0.5
 ## Размер квада пыли в начале жизни, м.
-const DUST_SIZE_START := 1.2
-## Размер квада пыли в конце жизни, м (облачко растёт).
-const DUST_SIZE_END := 5.0
-## Начальная альфа пыли (к концу жизни падает до нуля).
-const DUST_ALPHA_START := 0.75
-## Подъём облачка пыли за жизнь, м (пыль «вспухает», а не висит на месте).
-const DUST_RISE := 0.3
-## Серо-коричневый цвет пыли (сухая земля), плотнее прежнего — облачко заметнее.
-const COLOR_DUST := Color(0.62, 0.52, 0.38, 1.0)
-## Сторона процедурной текстуры пыли (мягкий круг), пикселей.
-const DUST_TEX_SIZE := 64
-## Мягкость круга пыли: больше — резче край, меньше — размытее.
+const DUST_SIZE_START := 2.0
+## Размер квада пыли в конце жизни, м (облако пустоши растёт в разы).
+const DUST_SIZE_END := 10.0
+## Личный разброс размера облака (±20 %): облака разного калибра, не близнецы.
+const DUST_SIZE_JITTER := 0.2
+## Пиковая плотность (альфа) облака: поднимается на вспухании, держится, затем
+## падает до нуля на развеивании.
+const DUST_ALPHA_START := 0.7
+## Подъём облака пыли за жизнь, м (пыль «вспухает», а не висит на месте).
+const DUST_RISE := 1.5
+## Светлый песок пустоши; альфа задаётся отдельно (COLOR_DUST.a не используется).
+const COLOR_DUST := Color(0.72, 0.64, 0.50, 1.0)
+## Сторона процедурной текстуры пыли (рыхлое пятно), пикселей.
+const DUST_TEX_SIZE := 128
+## Мягкость пятна пыли: больше — резче край, меньше — размытее.
 const DUST_SOFTNESS := 1.6
+## Сила шума текстуры: рвёт ровный контур, чтобы облако было рыхлым (0…1).
+const DUST_GRAIN := 0.35
+## Сид шума текстуры пыли: процедура детерминирована (не RNG отряда).
+const DUST_NOISE_SEED := 17
+
+## Доля жизни, до которой идёт ВСПУХАНИЕ: быстрый рост размера, альфа до пика.
+const DUST_PUFF_END := 0.15
+## Доля жизни, до которой идёт ДЕРЖАНИЕ: размер растёт медленно, альфа стоит.
+## После неё — РАЗВЕИВАНИЕ: рост до конечного, альфа к нулю, вытягивание.
+const DUST_HOLD_END := 0.55
+## Доля роста размера к концу вспухания (t = DUST_PUFF_END): быстрый рывок.
+const DUST_GROWTH_PUFF := 0.09
+## Доля роста размера к концу держания (t = DUST_HOLD_END): медленный набор.
+const DUST_GROWTH_HOLD := 0.35
+## Вытягивание квада по ветру к концу жизни, × (1.0 — не вытянут).
+const DUST_STRETCH_MAX := 1.5
+## Скорость ветра для ВИЗУАЛА, м/с: в данных карты есть только направление
+## (wind_dir_deg), силы ветра там нет — это косметическое число, не баланс.
+const DUST_WIND_SPEED := 2.0
+## Предел сдвига UV внутри облака (доля квада): дальше текстура «залипает» на краю.
+const DUST_SCROLL_MAX := 0.5
+# Поле wind_dir_deg и каталог карт здесь больше не дублируются: чтение ветра
+# вынесено в общее место MapMeta.wind_dir_xz_for_map (см. _wind_direction_xz).
+
+## Шейдер пыли: сдвиг UV внутри облака по ветру (INSTANCE_CUSTOM.x) + альфа
+## текстуры и цвет инстанса. Растяжение по ветру делает базис инстанса, поэтому в
+## вершинной части работы нет. Compatibility-совместим: unshaded, без глубины,
+## никаких ранних return во fragment() (движок отвергает такой шейдер).
+const DUST_SHADER_CODE := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_test_disabled, depth_draw_never, shadows_disabled;
+uniform sampler2D dust_tex : filter_linear, repeat_disable;
+varying float dust_scroll;
+
+void vertex() {
+	dust_scroll = INSTANCE_CUSTOM.x;
+}
+
+void fragment() {
+	float alpha = texture(dust_tex, UV).a;
+	alpha = max(alpha, texture(dust_tex, UV - vec2(dust_scroll, 0.0)).a);
+	ALBEDO = COLOR.rgb;
+	ALPHA = alpha * COLOR.a;
+}
+"""
+
 
 ## Через сколько вспышек повторять поиск камеры, если её не нашли (первый выстрел
 ## мог случиться до готовности вьюпорта).
@@ -143,9 +201,14 @@ var _camera_probe: int = 0
 ## Пул вспышек: MultiMesh + активные {"pos", "life"}.
 var _flash_multimesh: MultiMesh
 var _flashes: Array[Dictionary] = []
-## Пул пыли: MultiMesh + активные {"pos", "life"}.
+## Пул пыли: MultiMesh + активные {"pos", "life", "max_life", "scale"}.
 var _dust_multimesh: MultiMesh
 var _dust: Array[Dictionary] = []
+## Направление ветра карты в плоскости XZ (единичный вектор), кэш на бой:
+## читается ОДИН раз из map_meta.json, а не каждый кадр.
+var _wind_dir_xz: Vector2 = Vector2.RIGHT
+## Ветер уже прочитан (в т.ч. если карты/поля нет — тогда направление 0°).
+var _wind_loaded: bool = false
 ## Скорость пули по id оружия (muzzle_velocity из карточки), кэш на бой.
 var _velocity_cache: Dictionary = {}
 
@@ -218,40 +281,50 @@ func _ensure_built() -> void:
 	# у PNG есть альфа-канал, фон прозрачный, additive не нужен.
 	_flash_multimesh = _build_billboard_pool(
 		"Flashes", FLASH_POOL_SIZE, _load_flash_texture(), false)
-	# --- ПЫЛЬ: квад с мягким кругом, обычная альфа.
+	# --- ПЫЛЬ: квад с рыхлой текстурой облака; материал — ОБЩИЙ ShaderMaterial
+	# (сдвиг UV по ветру через INSTANCE_CUSTOM), а не StandardMaterial3D: см.
+	# DUST_SHADER_CODE. Обычная альфа, сквозь геометрию.
+	var dust_texture := _make_dust_texture()
 	_dust_multimesh = _build_billboard_pool(
-		"Dust", DUST_POOL_SIZE, _make_dust_texture(), false)
+		"Dust", DUST_POOL_SIZE, dust_texture, false, _make_dust_material(dust_texture))
 
 
 ## Пул плоских квадов: QuadMesh 1×1 м (реальный размер задаёт масштаб инстанса),
-## текстура (вспышка — файл автора, пыль — процедурный круг), unshaded-материал
-## без теней, сквозь геометрию (как у трассера). Возвращает MultiMesh:
-## узел-инстанс создаётся и вешается на ShotFx.
+## текстура (вспышка — файл автора, пыль — процедурное облако), unshaded-материал
+## без теней, сквозь геометрию (как у трассера). Материал по умолчанию —
+## StandardMaterial3D; material_override (пыль) задаёт свой ShaderMaterial, и тогда
+## пулу включается INSTANCE_CUSTOM. Возвращает MultiMesh: узел-инстанс создаётся и
+## вешается на ShotFx.
 func _build_billboard_pool(node_name: String, pool_size: int, texture: Texture2D,
-		additive: bool) -> MultiMesh:
+		additive: bool, material_override: Material = null) -> MultiMesh:
 	var mesh := QuadMesh.new()
 	mesh.size = Vector2.ONE
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	# Отсечение задних граней выключено: у QuadMesh нормаль (+Z) и обход вершин
-	# дают разные знаки, и при CULL_BACK квад мог бы исчезнуть, если базис
-	# развернётся не той стороной. Плоскому билборду это ничего не стоит.
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	if additive:
-		# Вспышка — сложение: тёмные пиксели текстуры ничего не добавляют,
-		# поэтому квадрат квада не виден (в отличие от обычной альфы).
-		material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	material.vertex_color_use_as_albedo = true
-	material.albedo_color = Color.WHITE
-	material.albedo_texture = texture
-	material.no_depth_test = true
-	material.disable_receive_shadows = true
-	mesh.material = material
+	if material_override != null:
+		mesh.material = material_override
+	else:
+		var material := StandardMaterial3D.new()
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		# Отсечение задних граней выключено: у QuadMesh нормаль (+Z) и обход вершин
+		# дают разные знаки, и при CULL_BACK квад мог бы исчезнуть, если базис
+		# развернётся не той стороной. Плоскому билборду это ничего не стоит.
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		if additive:
+			# Вспышка — сложение: тёмные пиксели текстуры ничего не добавляют,
+			# поэтому квадрат квада не виден (в отличие от обычной альфы).
+			material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		material.vertex_color_use_as_albedo = true
+		material.albedo_color = Color.WHITE
+		material.albedo_texture = texture
+		material.no_depth_test = true
+		material.disable_receive_shadows = true
+		mesh.material = material
 
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.use_colors = true
+	# Per-instance данные нужны только шейдеру пыли (сдвиг UV по ветру).
+	multimesh.use_custom_data = material_override != null
 	multimesh.mesh = mesh
 	# ФИКСИРОВАННЫЙ размер пула — задаётся один раз и больше не меняется.
 	multimesh.instance_count = pool_size
@@ -414,14 +487,22 @@ func _spawn_flash(point: Vector3) -> void:
 	_push_flash_transforms()
 
 
-## Родить облачко пыли в точке падения промаха. Пул фиксированный: при
-## переполнении вытесняется САМОЕ СТАРОЕ облачко.
+## Родить облако пыли в точке падения промаха. Пул фиксированный: при
+## переполнении вытесняется САМОЕ СТАРОЕ облако. Время жизни и размер — личные
+## (randf() визуала, НЕ RNG отряда): симуляция и расчёт боя не затрагиваются.
 func _spawn_dust(point: Vector3) -> void:
 	if _dust_multimesh == null:
 		return
 	while _dust.size() >= DUST_POOL_SIZE:
 		_dust.remove_at(0)
-	_dust.append({"pos": point, "life": DUST_LIFETIME})
+	var life := DUST_LIFETIME + randf_range(-DUST_LIFETIME_JITTER, DUST_LIFETIME_JITTER)
+	var scale := 1.0 + randf_range(-DUST_SIZE_JITTER, DUST_SIZE_JITTER)
+	_dust.append({
+		"pos": point,
+		"life": life,
+		"max_life": life,
+		"scale": scale,
+	})
 	_push_dust_transforms()
 
 
@@ -528,20 +609,58 @@ func _load_flash_texture() -> Texture2D:
 	return texture
 
 
-## Процедурная текстура пыли: мягкий круг (radial gradient) в альфе, цвет даёт
-## инстанс-цвет (COLOR_DUST) — край размыт, квадрата не видно.
+## Процедурная текстура пыли: НЕ ровный круг, а рыхлое неровное пятно из нескольких
+## сливающихся пятен (шум рвёт контур) в альфе. Цвет даёт инстанс-цвет (COLOR_DUST),
+## поэтому квадрата и ровного края не видно — облако пустоши выглядит рыхлым.
+## Шум детерминирован (DUST_NOISE_SEED): процедура одинакова от запуска к запуску.
 func _make_dust_texture() -> ImageTexture:
 	var size := DUST_TEX_SIZE
 	var image := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
 	var half := float(size) * 0.5
+	var noise := FastNoiseLite.new()
+	noise.seed = DUST_NOISE_SEED
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
+	noise.fractal_octaves = 4
+	noise.frequency = 0.045
+	# Три разнесённых центра: их пятна сливаются в одно неровное облако.
+	var blobs: Array[Vector3] = [
+		Vector3(-0.22, -0.12, 0.62),
+		Vector3(0.20, 0.10, 0.52),
+		Vector3(-0.02, 0.24, 0.42),
+	]
 	for y in range(size):
 		for x in range(size):
 			var px := (float(x) + 0.5 - half) / half
 			var py := (float(y) + 0.5 - half) / half
-			var radius := sqrt(px * px + py * py)
-			var alpha := pow(clampf(1.0 - radius, 0.0, 1.0), DUST_SOFTNESS)
-			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, alpha))
+			var alpha := 0.0
+			for blob in blobs:
+				var dx := px - blob.x
+				var dy := py - blob.y
+				var radius := sqrt(dx * dx + dy * dy) / blob.z
+				alpha = maxf(alpha, pow(clampf(1.0 - radius, 0.0, 1.0), DUST_SOFTNESS))
+			# Шум: местами выгрызает полупрозрачные дыры, местами уплотняет.
+			var grain := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			alpha *= lerpf(1.0, grain, DUST_GRAIN)
+			# Общий спад к краю квадра: текстура не упирается в границы.
+			var edge := clampf(1.0 - sqrt(px * px + py * py), 0.0, 1.0)
+			alpha *= smoothstep(0.0, 0.35, edge)
+			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, clampf(alpha, 0.0, 1.0)))
 	return ImageTexture.create_from_image(image)
+
+
+## Общий материал пыли на весь пул: ShaderMaterial (вариант «а») — сдвиг UV внутри
+## облака по ветру. Per-instance данные (вектор сноса в UV) приходят через
+## INSTANCE_CUSTOM (use_custom_data), альфа — через цвет инстанса (COLOR).
+## Текстура кладётся в шейдер один раз, повтор UV выключен: край не «заворачивается».
+func _make_dust_material(texture: Texture2D) -> ShaderMaterial:
+	var shader := Shader.new()
+	shader.code = DUST_SHADER_CODE
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	material.set_shader_parameter("dust_tex", texture)
+	return material
+
 
 
 # ==========================================================================
@@ -582,13 +701,6 @@ func _billboard_basis(point: Vector3) -> Basis:
 	return Basis(right, forward.cross(right).normalized(), forward)
 
 
-## Квад с равномерным масштабом size (порядок умножения осей не важен).
-func _quad_transform(point: Vector3, size: float) -> Transform3D:
-	var basis := _billboard_basis(point)
-	return Transform3D(
-		Basis(basis.x * size, basis.y * size, basis.z * size), point)
-
-
 ## Квад-билборд, ПОВЁРНУТЫЙ в своей плоскости на roll радиан вокруг оси «на
 ## камеру» (basis.z). Так вспышка каждый раз рождается под случайным углом.
 func _quad_transform_rolled(point: Vector3, size: float, roll: float) -> Transform3D:
@@ -617,24 +729,115 @@ func _push_flash_transforms() -> void:
 		_flash_multimesh.set_instance_color(index, colour)
 
 
-## Трансформы пыли: квад растёт DUST_SIZE_START → DUST_SIZE_END, поднимается на
-## DUST_RISE и гаснет (DUST_ALPHA_START → 0) за DUST_LIFETIME.
+## Трансформы пыли — ПЕРЕСЧИТЫВАЮТСЯ КАЖДЫЙ КАДР (t = доля прожитой жизни):
+##   • ВСПУХАНИЕ (0…0.15): быстрый рост размера, альфа до пика;
+##   • ДЕРЖАНИЕ (0.15…0.55): размер растёт медленно, альфа держится;
+##   • РАЗВЕИВАНИЕ (0.55…1.0): размер до конечного, альфа к нулю, вытягивание.
+## Фазы сшиты smoothstep: на стыках ни скачков размера, ни скачков альфы.
+## Ориентация — ЗАНОВО НА КАМЕРУ каждый кадр (облако живёт 3–4 с, камера успевает
+## повернуться). Снос ветром и вытягивание по ветру: смещение — по мировому
+## направлению ветра, вытягивание — по проекции ветра на плоскость билборда
+## (правый край квада вытягивается вдоль ветра); сдвиг текстуры внутри квада —
+## через INSTANCE_CUSTOM (см. DUST_SHADER_CODE).
 func _push_dust_transforms() -> void:
 	if _dust_multimesh == null:
 		return
 	var count := _dust.size()
 	_dust_multimesh.visible_instance_count = count
+	var wind := _wind_direction_xz()
 	for index in range(count):
 		var puff: Dictionary = _dust[index]
-		var ratio := clampf(float(puff.get("life", 0.0)) / DUST_LIFETIME, 0.0, 1.0)
-		var grown := 1.0 - ratio
+		var max_life := maxf(float(puff.get("max_life", DUST_LIFETIME)), 0.001)
+		var t := clampf(1.0 - float(puff.get("life", 0.0)) / max_life, 0.0, 1.0)
+		var scale := float(puff.get("scale", 1.0))
 		var base: Vector3 = puff.get("pos", Vector3.ZERO)
-		var pos := base + Vector3(0.0, DUST_RISE * grown, 0.0)
-		var size := lerpf(DUST_SIZE_START, DUST_SIZE_END, grown)
-		_dust_multimesh.set_instance_transform(index, _quad_transform(pos, size))
+		# Снос: молодая пыль почти стоит, старую несёт быстрее.
+		var drift := _dust_drift_distance(t, max_life)
+		var pos := base + Vector3(wind.x * drift, DUST_RISE * t, wind.y * drift)
+		# Размер по фазам: рывок на вспухании, медленный набор, добор на развеивании.
+		var size := lerpf(DUST_SIZE_START, DUST_SIZE_END, _dust_growth(t)) * scale
+		# Альфа: до пика на вспухании, держится, затем плавно к нулю.
 		var colour := COLOR_DUST
-		colour.a = DUST_ALPHA_START * ratio
+		colour.a = _dust_alpha(t)
+		_dust_multimesh.set_instance_transform(
+			index, _dust_transform(pos, size, wind, t))
 		_dust_multimesh.set_instance_color(index, colour)
+		# Сдвиг UV: облако «перетекает» по ветру внутри квада, к концу — на предел.
+		var scroll := DUST_SCROLL_MAX * smoothstep(DUST_PUFF_END, 1.0, t)
+		_dust_multimesh.set_instance_custom_data(
+			index, Color(scroll, 0.0, 0.0, 0.0))
+
+
+## Квад пыли, ПОВЁРНУТЫЙ К КАМЕРЕ СЕЙЧАС (не при рождении) и вытянутый по ветру:
+## ось X (правый край) — проекция ветра на плоскость билборда, ось Y — вверх.
+## Ветра нет (или он строго по оси взгляда) — обычный билборд без вытягивания.
+func _dust_transform(point: Vector3, size: float, wind: Vector2,
+		t: float) -> Transform3D:
+	var basis := _billboard_basis(point)
+	var stretch := lerpf(1.0, DUST_STRETCH_MAX, smoothstep(DUST_HOLD_END, 1.0, t))
+	var wind_world := Vector3(wind.x, 0.0, wind.y)
+	# В плоскость билборда: X — вправо в кадре, Y — вверх, Z — на камеру.
+	var planar := Vector3(wind_world.dot(basis.x), wind_world.dot(basis.y), 0.0)
+	if planar.length() < 0.001:
+		return Transform3D(
+			Basis(basis.x * size, basis.y * size, basis.z * size), point)
+	# Вытягиваем квад ВДОЛЬ ветра (×stretch), поперёк растёт лишь √stretch: облако
+	# вытягивается по ветру, но не превращается в узкую полосу.
+	var along := planar.normalized()
+	var across := Vector3(-along.y, along.x, 0.0)
+	var side_scale := size * sqrt(stretch)
+	var long_scale := size * stretch
+	var x_axis := basis.x * (along.x * long_scale) + basis.y * (along.y * long_scale)
+	var y_axis := basis.x * (across.x * side_scale) + basis.y * (across.y * side_scale)
+	return Transform3D(Basis(x_axis, y_axis, basis.z * size), point)
+
+
+## Доля роста размера облака к доле жизни t (0…1): ВСПУХАНИЕ — быстрый рывок,
+## ДЕРЖАНИЕ — медленный набор, РАЗВЕИВАНИЕ — добор до конечного размера. Фазы
+## сшиты smoothstep, на стыках значения совпадают — скачков нет.
+func _dust_growth(t: float) -> float:
+	if t < DUST_PUFF_END:
+		return DUST_GROWTH_PUFF * smoothstep(0.0, DUST_PUFF_END, t)
+	if t < DUST_HOLD_END:
+		return lerpf(DUST_GROWTH_PUFF, DUST_GROWTH_HOLD,
+			smoothstep(DUST_PUFF_END, DUST_HOLD_END, t))
+	return lerpf(DUST_GROWTH_HOLD, 1.0, smoothstep(DUST_HOLD_END, 1.0, t))
+
+
+## Плотность (альфа) облака к доле жизни t: подъём до пика на вспухании, держание,
+## плавный спад до нуля на развеивании. Начало и конец — ровно 0.
+func _dust_alpha(t: float) -> float:
+	if t < DUST_PUFF_END:
+		return DUST_ALPHA_START * smoothstep(0.0, DUST_PUFF_END, t)
+	if t > DUST_HOLD_END:
+		return DUST_ALPHA_START * (1.0 - smoothstep(DUST_HOLD_END, 1.0, t))
+	return DUST_ALPHA_START
+
+
+## Путь, который облако прошло по ветру к доле жизни t, м: интеграл от
+## drift_speed = DUST_WIND_SPEED * smoothstep(DUST_PUFF_END, 1.0, t) (скорость
+## растёт с возрастом — молодая пыль почти стоит). Аналитически:
+## ∫smoothstep = (b − a) * (u³ − u⁴/2), u = доля внутри окна сглаживания.
+func _dust_drift_distance(t: float, max_life: float) -> float:
+	var a := DUST_PUFF_END
+	var u := clampf((t - a) / (1.0 - a), 0.0, 1.0)
+	return DUST_WIND_SPEED * max_life * (1.0 - a) * (u * u * u - 0.5 * u * u * u * u)
+
+
+## Направление ветра ТЕКУЩЕЙ КАРТЫ в плоскости XZ (единичный Vector2, где x — мир
+## X, y — мир Z), кэш на бой: читается ОДИН раз, не каждый кадр.
+##
+## Чтение вынесено в ОДНО общее место — MapMeta.wind_dir_xz_for_map(): оттуда же
+## ветер берёт постоянная пыль (scripts/world/wind_dust.gd), поэтому снос облаков
+## от промахов и поток пыли всегда смотрят в одну сторону. MapMeta сама находит
+## карту (MapSelection.selected_map_dir, иначе первый каталог в res://maps) и
+## читает поле wind_dir_deg; карты или поля нет — 55° (WIND_DIR_FALLBACK_DEG).
+func _wind_direction_xz() -> Vector2:
+	if _wind_loaded:
+		return _wind_dir_xz
+	_wind_loaded = true
+	_wind_dir_xz = MapMeta.wind_dir_xz_for_map(MapSelection.selected_map_dir)
+	return _wind_dir_xz
 
 
 func _push_transforms() -> void:
