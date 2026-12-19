@@ -25,6 +25,13 @@ var _combat_director: CombatDirector = null
 var _grid: GridData = null
 ## Юнит-1: стены-заглушки на карте (размечают сетку).
 var _test_walls: TestWalls = null
+## КАМ-СТАРТ: стартовый вид камеры — ОДИН для всех карт (как на большой 2000×2000:
+## центр карты, дистанция 700 м, наклон 18°, yaw 0°). Дистанция масштабируется
+## внутри FreeCameraRig.place_focus (startup_distance_scale), поэтому она не
+## зависит от размера карты.
+const CAM_START_DISTANCE := 700.0
+const CAM_START_YAW := 0.0
+const CAM_START_PITCH := 18.0
 
 
 func _ready() -> void:
@@ -50,25 +57,41 @@ func _ready() -> void:
 	else:
 		push_warning("Battle: карты не найдены в res://maps/ — размер карты берём из сетки")
 
-	# Юнит-1: сетка и стены-заглушки существуют ВСЕГДА — в том числе когда
-	# карта не найдена (тогда размер карты берётся из сетки).
-	_setup_grid_and_walls()
-
-	# Размер карты: из рельефа, а для случая «карты нет» — из сетки.
+	# Размер карты: из рельефа (карта загружена выше); для случая «карты нет» —
+	# из сетки (см. ниже).
 	var map_size := float(terrain.map_size)
+
+	# Юнит-1: сетка и стены-заглушки существуют ВСЕГДА — в том числе когда
+	# карта не найдена. Сетка строится ПО РАЗМЕРУ ТЕКУЩЕЙ КАРТЫ (клетка 1 м):
+	# иначе на карте 500×500 сетка 2000×2000 из data/grid.json уходила бы далеко
+	# за край карты, и её клетки вне карты считались бы проходимыми.
+	_setup_grid_and_walls(map_size, map_dir)
+
 	if map_dir == "" and _grid != null:
 		map_size = float(_grid.width) * _grid.cell_size
 
 	# Камера: фокус на центре карты. Публичный API FreeCameraRig (place_focus)
 	# вместо прежней записи приватных полей и вызова _apply_transform().
+	# КАМ-СТАРТ (фикс «на маленькой карте старт у стенок»): старт ОДИНАКОВ по доле
+	# карты для любой карты — центр карты (0.5 × map_size по X и Z), дистанция
+	# 700 м и наклон 18°, как на большой 2000×2000 (там это центр 1000,1000).
+	# map_rect уже выставлен по размеру карты (строкой выше), поэтому clamp
+	# place_focus не сдвигает центр, а дистанция 700 НЕ зависит от map_rect —
+	# FreeCameraRig.place_focus только масштабирует её startup_distance_scale.
 	var center := Vector3(map_size * 0.5, 0.0, map_size * 0.5)
 	center.y = terrain.height_at(center.x, center.z)
 
 	_camera_rig = camera as FreeCameraRig
 	if _camera_rig != null:
 		_camera_rig.map_rect = Rect2(0.0, 0.0, map_size, map_size)
-		_camera_rig.place_focus(center, 700.0, 0.0, 18.0)
+		_camera_rig.place_focus(center, CAM_START_DISTANCE, CAM_START_YAW, CAM_START_PITCH)
 		_camera_rig.make_current()
+		# Фактический старт камеры — в лог (проверка «как на большой карте»):
+		# фокус, дистанция после масштаба startup_distance_scale и наклон.
+		print("Battle: старт камеры — карта %.0f м, фокус (%.1f, %.1f, %.1f), дистанция %.1f м (запрошено %.1f), наклон %.1f°, yaw %.1f°" % [
+			map_size, _camera_rig.get_focus_position().x, _camera_rig.get_focus_position().y,
+			_camera_rig.get_focus_position().z, _camera_rig.get_distance(),
+			CAM_START_DISTANCE, CAM_START_PITCH, CAM_START_YAW])
 
 	_apply_video_settings()
 
@@ -116,15 +139,32 @@ func _setup_combat_director() -> void:
 
 ## Юнит-1: сетка карты + стены-заглушки + разметка сетки по узлам группы
 ## "grid_obstacles". Работает и без карты.
-func _setup_grid_and_walls() -> void:
+##
+## map_size — сторона ТЕКУЩЕЙ карты, м. Клетка остаётся 1 м (cell_size из
+## data/grid.json), поэтому размер сетки в клетках = размер карты в метрах:
+## на 2000×2000 это прежние 2000×2000, на 500×500 — 500×500. Данные
+## (data/grid.json) не трогаются: они задают шаг и origin, а размер карты —
+## свойство карты, а не сетки.
+##
+## map_dir — папка загруженной карты: стены теперь данные карты (map.json в этой
+## папке), поэтому строитель стен получает путь до входа в дерево (его _ready
+## строит стены сразу).
+func _setup_grid_and_walls(map_size: float, map_dir: String) -> void:
 	_grid = GridData.new()
 	var config := DataLoader.load_grid_config()
 	if not config.is_empty():
 		_grid.apply_config(config)
+	var cell := maxf(_grid.cell_size, 0.001)
+	var side := maxi(int(round(map_size / cell)), 1)
+	_grid.width = side
+	_grid.height = side
 
 	# Стены живут в мире боя (внутри WorldViewport), чтобы попадать в кадр.
+	# Геометрия стен — данные карты (map.json), поэтому путь к карте задаётся ДО
+	# входа узла в дерево: его _ready строит стены по этой папке.
 	_test_walls = TestWalls.new()
 	_test_walls.name = "TestWalls"
+	_test_walls.map_dir = map_dir
 	world_viewport.add_child(_test_walls)
 	# _ready дочернего узла уже построил стены; вызов идемпотентен.
 	_test_walls.build()
@@ -149,7 +189,9 @@ func _setup_grid_and_walls() -> void:
 		if not stamped.has(wall):
 			stamped.append(wall)
 	print("Юнит-1: %s; объектов размечено: %d" % [_grid.summary(), stamped.size()])
-
+	print("Battle: карта '%s' — %.0f×%.0f м (size_m), сетка %d×%d клеток по %.2f м" % [
+		MapSelection.selected_map_dir if MapSelection.selected_map_dir != "" else "первая в res://maps",
+		map_size, map_size, _grid.width, _grid.height, _grid.cell_size])
 
 
 ## UI-4: контроллер «ВЫЗОВ ПОДКРЕПЛЕНИЙ» (пауза → круг под курсором → ЛКМ →
