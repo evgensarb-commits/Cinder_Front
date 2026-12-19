@@ -130,10 +130,16 @@ func battle_summary() -> Array[Dictionary]:
 	return result
 
 
-## Визуал выстрела: полоса «стрелок → цель» (hit — только цвет).
-func _on_round_fired(from_point: Vector3, to_point: Vector3, hit: bool) -> void:
+## Визуал выстрела: летящий трассер «стрелок → цель». weapon_id и площадь
+## отряда-цели — только для визуала (веер пулемёта), расчёт боя не меняется.
+## tracer (каждый третий патрон очереди, решает infantry_fire) — рисовать ли
+## видимый отрезок: вспышка и пыль есть на КАЖДОМ выстреле.
+func _on_round_fired(from_point: Vector3, to_point: Vector3, hit: bool,
+		weapon_id: String, target_center: Vector3, target_radius: float,
+		tracer: bool) -> void:
 	if shot_fx != null and is_instance_valid(shot_fx):
-		shot_fx.show_shot(from_point, to_point, hit)
+		shot_fx.show_shot(from_point, to_point, hit, weapon_id, target_center,
+			target_radius, tracer)
 
 
 ## Выкинуть освобождённые отряды (сцена/тест удалили узел).
