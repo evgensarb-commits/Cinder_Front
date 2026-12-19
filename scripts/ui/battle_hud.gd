@@ -176,6 +176,11 @@ var _center_h := 181.0
 var _weapon_h := 90.0
 var _roster_h := 90.0
 var _squad_data: Dictionary = {}
+## ПАНЕЛЬ СОСТАВА: режим «группа» — выделено БОЛЬШЕ одного отряда, поэтому
+## RosterStrip показывает плитки-ОТРЯДЫ (позывной + доля HP), а не бойцов
+## главного отряда выделения. Переключается при смене выделения
+## (_rebuild_squad_content) и в update_squad_data.
+var _roster_group_mode := false
 var _pause_overlay: Control = null
 var _journal_overlay: Control = null
 ## VN-1: оверлей диалога (слой 20, выше HUD 10). Создаётся один раз в _build()
@@ -525,6 +530,28 @@ func _build_top_right() -> void:
 ## UI-4: контроллер вызова (ставит battle.gd после создания).
 func set_reinforcement_controller(ctrl: ReinforcementController) -> void:
 	_reinforcements = ctrl
+	# ПОДСВЕТКА (обе стороны): наведение мыши на отряд В ИГРЕ подсвечивает его
+	# плитку в панели состава (режим группы).
+	if _reinforcements != null and not _reinforcements.hovered_squad_changed.is_connected(_on_hovered_squad_changed):
+		_reinforcements.hovered_squad_changed.connect(_on_hovered_squad_changed)
+
+
+## ПОДСВЕТКА: сменился отряд под курсором в игре — подсветить его плитку в
+## панели состава (режим группы). В режиме бойцов плитки-отрядов нет: игнорируем.
+func _on_hovered_squad_changed(squad) -> void:
+	if not _roster_group_mode or _roster == null or not is_instance_valid(_roster):
+		return
+	if squad == null or not is_instance_valid(squad):
+		# Наведение ушло с отряда в игре: возвращаем плитке СОБСТВЕННОЕ наведение
+		# панели (мышь может стоять на плитке), иначе подсветка плитки гасла бы.
+		_roster.sync_hover_from_mouse()
+		return
+	var selected: Array = _reinforcements.get_selected_squads() if _reinforcements != null else []
+	var index := selected.find(squad)
+	if _roster.hover_index == index:
+		return
+	_roster.hover_index = index
+	_roster.queue_redraw()
 
 
 ## UI-4: состояние режима вызова (кнопка/подсказка/высота панели).
@@ -1437,6 +1464,9 @@ func _rebuild_squad_content() -> void:
 		_update_modern_callsign()
 	else:
 		_build_actions_grid(_right_body)
+	# ПАНЕЛЬ СОСТАВА: режим выбирается ДО постройки строки состава (группа
+	# отрядов при выделении > 1, иначе — бойцы главного отряда).
+	_roster_group_mode = _group_roster_active()
 	_build_roster_row()
 	_layout()
 
@@ -1458,6 +1488,9 @@ func _update_modern_callsign() -> void:
 func show_squad_data(data: Dictionary) -> void:
 	_squad_data = data
 	_sync_fire_mode_from_data()
+	# Смена выделения — подсветка из панели состава больше не актуальна.
+	if _reinforcements != null:
+		_reinforcements.set_ui_hovered_squad(null)
 	_rebuild_squad_content()
 	set_squad_selected(true)
 	_watch_selected_ammo()
@@ -1471,6 +1504,22 @@ func show_squad_data(data: Dictionary) -> void:
 func update_squad_data(data: Dictionary) -> void:
 	_squad_data = data
 	_sync_fire_mode_from_data()
+	# ПАНЕЛЬ СОСТАВА: смена ЧИСЛА выделенных отрядов — это уже другая панель
+	# (группа плиток-отрядов ↔ плитки бойцов), поэтому пересобираем.
+	var group_mode := _group_roster_active()
+	if group_mode != _roster_group_mode:
+		_rebuild_squad_content()
+		return
+	if group_mode:
+		var tiles: Array = _squad_tiles()
+		# Плиток стало меньше (отряд погиб и ушёл из выделения) — пересобираем.
+		if tiles.size() != _fighter_tiles.size():
+			_rebuild_squad_content()
+			return
+		_update_squad_tiles(tiles)
+		_update_commander_bars()
+		_update_commander_tooltip()
+		return
 	var soldiers: Array = _soldiers()
 	# Число ячеек бойцов/оружия прежнее? Если нет — это уже другая панель:
 	# пересобираем (смена отряда, смена числа бойцов, подбор оружия).
@@ -1485,6 +1534,30 @@ func update_squad_data(data: Dictionary) -> void:
 	_apply_weapon_enabled_from_data()
 	_update_commander_bars()
 	_update_commander_tooltip()
+
+
+## ПАНЕЛЬ СОСТАВА: включён ли режим «группа» — выделено больше одного отряда.
+func _group_roster_active() -> bool:
+	if _reinforcements == null:
+		return false
+	return _reinforcements.get_selected_squads().size() > 1
+
+
+## ПАНЕЛЬ СОСТАВА (режим группы): переписать поля плиток-отрядов НА МЕСТЕ (без
+## пересборки узлов) — HP/живые могли измениться попаданием.
+func _update_squad_tiles(tiles: Array) -> void:
+	if _roster == null or not is_instance_valid(_roster) or tiles.size() != _fighter_tiles.size():
+		return
+	for i in tiles.size():
+		var fresh: Dictionary = tiles[i]
+		var f: Dictionary = _fighter_tiles[i]
+		f["role"] = String(fresh.get("role", ""))
+		f["hp"] = int(fresh.get("hp", 0))
+		f["max_hp"] = int(fresh.get("max_hp", 0))
+		f["alive"] = bool(fresh.get("alive", true))
+		f["alive_count"] = int(fresh.get("alive_count", 0))
+		f["squad_max"] = int(fresh.get("squad_max", 0))
+	_roster.queue_redraw()
 
 
 ## PERF: переписать поля бойцов в СУЩЕСТВУЮЩИХ словарях. _fighter_tiles и
@@ -1554,6 +1627,10 @@ func _sync_fire_mode_from_data() -> void:
 ## иначе полоса скрывается (README §5.2: нет выбранного отряда — нет полосы).
 func clear_squad_data() -> void:
 	_squad_data = MOCK_SQUAD.duplicate(true) if DevFlags.fake_squad() else {}
+	# ПАНЕЛЬ СОСТАВА: без выделения режим группы выключен (мок-отряд — бойцы).
+	_roster_group_mode = false
+	if _reinforcements != null:
+		_reinforcements.set_ui_hovered_squad(null)
 	# R1: у мока режим огня есть всегда — индикатор не должен ломаться.
 	if not _squad_data.is_empty() and not _squad_data.has("fire_mode"):
 		_squad_data["fire_mode"] = 2
@@ -1647,6 +1724,8 @@ func _soldiers() -> Array:
 ## Центр-низ: строка состава. Один RosterStrip рисует все плитки за один
 ## проход (1 CanvasItem) и сам делает hit-test; ширина плитки =
 ## (внутр.ширина - зазоры)/N по шаблону отряда, высота = внутр. высота строки.
+## ПАНЕЛЬ СОСТАВА: два режима — БОЙЦЫ главного отряда выделения (один отряд) и
+## ОТРЯДЫ группы (выделено больше одного). Режим — _roster_group_mode.
 func _build_roster_row() -> void:
 	_roster = RosterStrip.new()
 	_roster.name = "RosterStrip"
@@ -1654,6 +1733,17 @@ func _build_roster_row() -> void:
 	_roster.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roster.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_roster.custom_minimum_size = Vector2(120.0, 40.0)
+	var fighters: Array = _squad_tiles() if _roster_group_mode else _fighter_entries()
+	_roster.fighters = fighters
+	_roster.fighter_clicked.connect(_on_fighter_clicked)
+	# ПОДСВЕТКА (обе стороны): наведение на плитку-отряд подсвечивает отряд в игре.
+	_roster.squad_hovered.connect(_on_roster_squad_hovered)
+	_roster_margin.add_child(_roster)
+	_fighter_tiles = fighters
+
+
+## Плитки БОЙЦОВ главного отряда выделения (прежний режим панели состава).
+func _fighter_entries() -> Array:
 	var fighters: Array = []
 	for s in _soldiers():
 		fighters.append({
@@ -1663,10 +1753,32 @@ func _build_roster_row() -> void:
 			"alive": bool(s.get("alive", true)),
 			"enabled": bool(s.get("enabled", true)),
 		})
-	_roster.fighters = fighters
-	_roster.fighter_clicked.connect(_on_fighter_clicked)
-	_roster_margin.add_child(_roster)
-	_fighter_tiles = fighters
+	return fighters
+
+
+## Плитки-ОТРЯДЫ группы (выделено > 1): позывной + доля HP отряда. Источник —
+## контроллер (get_selected_squads_summary), HUD в отряды сам не лезет.
+## Число живых бойцов показывается в tooltip плитки (см. RosterStrip).
+func _squad_tiles() -> Array:
+	var tiles: Array = []
+	if _reinforcements == null:
+		return tiles
+	var summary: Array = _reinforcements.get_selected_squads_summary()
+	for index in range(summary.size()):
+		var s: Dictionary = summary[index]
+		var alive := int(s.get("alive", 0)) > 0
+		tiles.append({
+			"role": String(s.get("callsign", "")),
+			"hp": int(s.get("hp_total", 0)),
+			"max_hp": int(s.get("hp_max", 0)),
+			"alive": alive,
+			"enabled": true,
+			"is_squad": true,
+			"squad_index": index,
+			"alive_count": int(s.get("alive", 0)),
+			"squad_max": int(s.get("max", 0)),
+		})
+	return tiles
 
 
 ## id оружия для строки оружия: оружие КАЖДОГО бойца (погибшие тоже — строка
@@ -2162,8 +2274,10 @@ func _refresh_mg_tile_from_squad() -> void:
 		_weapons_strip.refresh()
 
 
-## Клик по бойцу: RosterStrip уже переключил enabled — R1 передаёт состояние
-## ВЫБРАННОМУ отряду (set_soldier_enabled), чтобы боец реально не стрелял.
+## Клик по плитке панели состава. ПАНЕЛЬ СОСТАВА, режим ГРУППЫ: плитка-ОТРЯД —
+## выделяется ТОЛЬКО этот отряд (enabled не трогаем). Режим БОЙЦОВ: RosterStrip
+## уже переключил enabled — R1 передаёт состояние ВЫБРАННОМУ отряду
+## (set_soldier_enabled), чтобы боец реально не стрелял.
 ## Неудача (отряд не выбран/чужой/боец мёртв) — плитка возвращается к РЕАЛЬНОМУ
 ## состоянию отряда: единый источник правды для поля enabled — отряд, иначе
 ## плитка бойца оставалась бы в состоянии, которого у отряда нет (и «всплывала»
@@ -2172,6 +2286,10 @@ func _on_fighter_clicked(index: int) -> void:
 	if index < 0 or index >= _fighter_tiles.size():
 		return
 	var f: Dictionary = _fighter_tiles[index]
+	# ПАНЕЛЬ СОСТАВА (режим группы): клик по плитке-отряду — выбрать только его.
+	if bool(f.get("is_squad", false)):
+		_select_roster_squad(int(f.get("squad_index", index)))
+		return
 	var enabled := bool(f.get("enabled", true))
 	var state := "включён" if enabled else "отключён"
 	if _reinforcements == null \
@@ -2181,6 +2299,33 @@ func _on_fighter_clicked(index: int) -> void:
 			index + 1, String(f.get("role", "?")), state])
 		return
 	print("[R1] боец %d (%s): %s" % [index + 1, String(f.get("role", "?")), state])
+
+
+## ПАНЕЛЬ СОСТАВА (режим группы): выбрать ОДИН отряд по индексу в выделении
+## (клик по его плитке). enabled плитки при этом не переключается.
+func _select_roster_squad(squad_index: int) -> void:
+	if _reinforcements == null:
+		return
+	var selected: Array = _reinforcements.get_selected_squads()
+	if squad_index < 0 or squad_index >= selected.size():
+		return
+	var squad = selected[squad_index]
+	if squad == null or not is_instance_valid(squad):
+		return
+	_reinforcements.select_squad(squad)
+	print("[UI-3] панель состава: выбран отряд '%s'" % String(squad.squad_id))
+
+
+## ПОДСВЕТКА (обе стороны): наведение на плитку-ОТРЯД в панели состава —
+## подсветить этот отряд В ИГРЕ (маркеры). -1 — наведение ушло с панели.
+func _on_roster_squad_hovered(index: int) -> void:
+	if _reinforcements == null:
+		return
+	var squad = null
+	var selected: Array = _reinforcements.get_selected_squads()
+	if index >= 0 and index < selected.size():
+		squad = selected[index]
+	_reinforcements.set_ui_hovered_squad(squad)
 
 
 ## Вернуть плитку бойца к РЕАЛЬНОМУ состоянию отряда (данные панели). Нет данных
@@ -2807,6 +2952,9 @@ class RosterStrip extends Control:
 	static var _dead_icon: Texture2D = null
 	static var _dead_icon_loaded := false
 	signal fighter_clicked(index: int)
+	## ПОДСВЕТКА (обе стороны): наведение на плитку-ОТРЯД в режиме группы.
+	## Индекс плитки или -1 при уходе мыши с панели.
+	signal squad_hovered(index: int)
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
@@ -2817,8 +2965,29 @@ class RosterStrip extends Control:
 
 	func _on_mouse_exited() -> void:
 		if hover_index != -1:
+			var was_squad := _is_squad_tile(hover_index)
 			hover_index = -1
+			if was_squad:
+				squad_hovered.emit(-1)
 			queue_redraw()
+
+	## Плитка-ОТРЯД (режим группы панели состава), а не плитка бойца.
+	func _is_squad_tile(i: int) -> bool:
+		if i < 0 or i >= fighters.size():
+			return false
+		return bool((fighters[i] as Dictionary).get("is_squad", false))
+
+	## ПОДСВЕТКА: восстановить hover_index по ФАКТИЧЕСКОМУ положению мыши — нужно,
+	## когда наведение в игре ушло (мышь над панелью), а плитка под ней осталась.
+	func sync_hover_from_mouse() -> void:
+		var idx := -1
+		if is_visible_in_tree() and get_global_rect().has_point(get_global_mouse_position()):
+			idx = _index_at(get_local_mouse_position())
+		if idx == hover_index:
+			return
+		hover_index = idx
+		tooltip_text = _tooltip_for(idx)
+		queue_redraw()
 
 	func tile_rect(i: int) -> Rect2:
 		var n := fighters.size()
@@ -2837,6 +3006,11 @@ class RosterStrip extends Control:
 		if i < 0 or i >= fighters.size():
 			return ""
 		var f: Dictionary = fighters[i]
+		# ПАНЕЛЬ СОСТАВА (режим группы): плитка отряда — позывной, живые бойцы.
+		if bool(f.get("is_squad", false)):
+			return "%d. %s · живых %d/%d · HP %d/%d\nКлик — выбрать только этот отряд." % [
+				i + 1, String(f.get("role", "?")), int(f.get("alive_count", 0)),
+				int(f.get("squad_max", 0)), int(f.get("hp", 0)), int(f.get("max_hp", 0))]
 		var state := "активен"
 		if not bool(f.get("alive", true)):
 			state = "мёртв"
@@ -2850,13 +3024,21 @@ class RosterStrip extends Control:
 		if event is InputEventMouseMotion:
 			var idx := _index_at(event.position)
 			if idx != hover_index:
+				var was_squad := _is_squad_tile(hover_index)
 				hover_index = idx
 				tooltip_text = _tooltip_for(idx)
+				# ПОДСВЕТКА (обе стороны): плитка-отряд подсвечивает отряд в игре.
+				if _is_squad_tile(idx):
+					squad_hovered.emit(idx)
+				elif was_squad:
+					squad_hovered.emit(-1)
 				queue_redraw()
 		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			var idx := _index_at(event.position)
 			if idx >= 0 and bool(fighters[idx].get("alive", true)):
-				fighters[idx]["enabled"] = not bool(fighters[idx].get("enabled", true))
+				# Плитка-ОТРЯД: enabled не переключаем — только выбор отряда.
+				if not bool(fighters[idx].get("is_squad", false)):
+					fighters[idx]["enabled"] = not bool(fighters[idx].get("enabled", true))
 				tooltip_text = _tooltip_for(idx)
 				queue_redraw()
 				fighter_clicked.emit(idx)

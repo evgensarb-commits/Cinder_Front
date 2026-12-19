@@ -32,6 +32,10 @@ extends Node
 ##
 ## Данные — из карточек отряда (один отряд = один файл) и data/weapons.json.
 
+## ПОДСВЕТКА (обе стороны): сменился отряд под курсором В ИГРЕ — HUD подсвечивает
+## его плитку в панели состава (режим группы). null — наведение ушло с отряда.
+signal hovered_squad_changed(squad)
+
 const SQUAD_DEF_ID := "squad_nsr_rifle"
 ## R1 — ВТОРАЯ КНОПКА: вражеский отряд. Отдельная карточка тестовой фракции
 ## (data/test/infantry/rifle_squad/test_dummy.json), team="enemy" из данных.
@@ -45,6 +49,9 @@ const DRAG_THRESHOLD := 6.0
 ## Стадия 4C: страховочный интервал двойного ПКМ, мс. Штатный признак —
 ## флаг InputEventMouseButton.double_click (системный интервал движка).
 const DOUBLE_CLICK_MS := 400
+## Приказ движения: сколько колец клеток вокруг точки клика перебирать, если
+## ближайшая клиренс-свободная клетка занята другим отрядом/назначенной точкой.
+const NEAREST_FREE_RINGS := 12
 ## Превью-круг на дальнем зуме не меньше этого углового размера (м):
 ## радиус = clamp(max(footprint, dist * factor), footprint, max).
 const PREVIEW_DISTANCE_FACTOR := 0.045
@@ -88,6 +95,10 @@ var _hover_cursor: ImageTexture = null
 ## Текущее состояние курсора: "arrow" | "hover" | "placement".
 var _cursor_state := ""
 var _hovered: InfantrySquad = null
+## ПОДСВЕТКА (обе стороны): отряд, наведённый мышью в ПАНЕЛИ СОСТАВА HUD.
+## Не то же самое, что _hovered (наведение в игре): маркеры учитывают оба.
+var _ui_hovered: InfantrySquad = null
+
 var _markers_layer: CanvasLayer = null
 var _markers: ReinforcementMarkers = null
 
@@ -188,10 +199,20 @@ func _process(_delta: float) -> void:
 	if mouse.x < 0.0 or mouse.y < 0.0:
 		return
 	if _hud != null and (_hud.is_modal_open() or _hud.is_mouse_over_hud(mouse)):
-		_hovered = null
+		_set_hovered(null)
 		_set_cursor_state("arrow")
 		return
 	_update_hover_cursor(mouse)
+
+
+## ПОДСВЕТКА (обе стороны): единая точка смены наведённого В ИГРЕ отряда.
+## Дополнительно оповещает HUD (hovered_squad_changed) — панель состава
+## подсвечивает плитку этого отряда в режиме группы.
+func _set_hovered(squad: InfantrySquad) -> void:
+	if _hovered == squad:
+		return
+	_hovered = squad
+	hovered_squad_changed.emit(squad)
 
 
 ## Стадия 2: удалить с поля отряды, в которых не осталось живых бойцов.
@@ -211,6 +232,7 @@ func process_wiped_squads() -> int:
 			continue
 		# (1) выделение и панель
 		var was_selected := squad == _selected
+		var was_in_selection := _selected_list.has(squad)
 		_selected_list.erase(squad)
 		if was_selected:
 			_selected = null
@@ -221,9 +243,16 @@ func process_wiped_squads() -> int:
 			if _hud != null and is_instance_valid(_selected):
 				# Главный отряд выделения СМЕНИЛСЯ — панель строится заново.
 				_hud.show_squad_data(_selected.get_ui_data())
+		elif was_in_selection and _hud != null \
+				and _selected != null and is_instance_valid(_selected):
+			# ПАНЕЛЬ СОСТАВА: группа уменьшилась (погиб не главный отряд) — плиток
+			# стало меньше; при переходе «группа → один отряд» панель пересоберётся.
+			_hud.update_squad_data(_selected.get_ui_data())
 		# (2) наведение
 		if _hovered == squad:
-			_hovered = null
+			_set_hovered(null)
+		if _ui_hovered == squad:
+			set_ui_hovered_squad(null)
 		# (3) учёт директора (ДО queue_free — сигнал round_fired отключается)
 		if _director != null:
 			_director.unregister_squad(squad)
@@ -411,14 +440,19 @@ func set_selected_weapon_enabled(weapon_id: String, value: bool) -> bool:
 	return true
 
 
-## R1: переключить режим огня выбранного отряда по индексу HUD (0/1/2).
-## Только своей стороне: врагу режим огня не переключается (false).
+## R1: переключить режим огня выделенных отрядов по индексу HUD (0/1/2).
+## ГРУППОВОЕ действие: режим получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны
+## (обход _selected_list, чужие пропускаются через _is_player_squad). true —
+## режим изменился хотя бы у одного отряда.
 func set_selected_fire_mode(index: int) -> bool:
-	if not _is_player_squad(_selected):
-		return false
-	_selected.set_fire_policy(InfantrySquad.fire_mode_from_hud_index(index))
-	refresh_selected_ui()
-	return true
+	var applied := false
+	for squad in _player_selected_squads():
+		var mode: FirePolicy.Mode = InfantrySquad.fire_mode_from_hud_index(index)
+		squad.set_fire_policy(mode)
+		applied = true
+	if applied:
+		refresh_selected_ui()
+	return applied
 
 
 ## R1: индекс режима огня выбранного отряда для индикатора HUD (0/1/2), -1 — нет.
@@ -428,16 +462,18 @@ func get_selected_fire_mode() -> int:
 	return _selected.fire_mode_hud_index()
 
 
-## ПУЛЕМЁТ: переключить режим пулемёта выбранного отряда ("long"/"short").
-## Только своей стороне: врагу режим не переключается (false). false — отряд не
-## выбран, он чужой или у него нет такого режима (нет карточки mg71).
+## ПУЛЕМЁТ: переключить режим пулемёта ВЫДЕЛЕННЫХ отрядов ("long"/"short").
+## ГРУППОВОЕ действие: режим получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны.
+## true — режим изменился хотя бы у одного отряда (у остальных может не быть
+## карточки mg71 — это не ошибка).
 func set_selected_mg_mode(mode: String) -> bool:
-	if not _is_player_squad(_selected):
-		return false
-	if not _selected.set_mg_fire_mode(mode):
-		return false
-	refresh_selected_ui()
-	return true
+	var applied := false
+	for squad in _player_selected_squads():
+		if squad.set_mg_fire_mode(mode):
+			applied = true
+	if applied:
+		refresh_selected_ui()
+	return applied
 
 
 ## ПУЛЕМЁТ: текущий режим выбранного отряда ("long"/"short"); "" — нет пулемёта.
@@ -459,9 +495,56 @@ func get_selected_squads() -> Array:
 	return _selected_list.duplicate()
 
 
+## ПАНЕЛЬ СОСТАВА (режим «группа»): сводка по КАЖДОМУ выделенному отряду для
+## плиток-отрядов HUD. hp_total — сумма HP ЖИВЫХ бойцов, hp_max — сумма max_hp
+## ВСЕХ бойцов; источник — get_ui_data() отряда (HUD в отряды сам не лезет).
+func get_selected_squads_summary() -> Array:
+	var result: Array = []
+	for squad in _selected_list:
+		if squad == null or not is_instance_valid(squad):
+			continue
+		var data: Dictionary = squad.get_ui_data()
+		var states: Array = data.get("soldiers", [])
+		var hp_total := 0
+		var hp_max := 0
+		var alive := 0
+		for state in states:
+			if not (state is Dictionary):
+				continue
+			hp_max += int((state as Dictionary).get("max_hp", 0))
+			if bool((state as Dictionary).get("alive", true)):
+				alive += 1
+				hp_total += int((state as Dictionary).get("hp", 0))
+		result.append({
+			"callsign": String(data.get("callsign", "")),
+			"squad_id": String(data.get("squad_id", "")),
+			"alive": alive,
+			"max": states.size(),
+			"hp_total": hp_total,
+			"hp_max": hp_max,
+		})
+	return result
+
+
 ## UI-5: отряд под курсором (для подсветки рамки-уголков).
 func get_hovered_squad() -> InfantrySquad:
 	return _hovered
+
+
+## ПОДСВЕТКА (обе стороны): отряд, наведённый МЫШЬЮ В ПАНЕЛИ СОСТАВА (плитка
+## группы). Маркеры рисуют его рамку так же ярко, как при наведении в игре.
+## null — наведение ушло с панели.
+func set_ui_hovered_squad(squad: InfantrySquad) -> void:
+	if _ui_hovered == squad:
+		return
+	_ui_hovered = squad
+	if _markers != null and is_instance_valid(_markers):
+		_markers.queue_redraw()
+
+
+## ПОДСВЕТКА: наведён ли этот отряд мышью в панели состава (плитка группы).
+func is_ui_hovered(squad) -> bool:
+	return squad != null and squad == _ui_hovered
 
 
 func is_dragging() -> bool:
@@ -498,7 +581,7 @@ func begin_placement() -> bool:
 	clear_selection()
 	_reset_drag()
 	_placing = true
-	_hovered = null
+	_set_hovered(null)
 	_paused_by_placement = true
 	get_tree().paused = true
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -589,17 +672,39 @@ func clear_selection() -> void:
 	print("[ЮНИТ-1] выделение снято")
 
 
-## Юнит-1: СТОП выбранного отряда (кнопка HUD «СТОП»). true — приказ отдан.
+## Юнит-1: СТОП ВЫДЕЛЕННЫХ отрядов (кнопка HUD «СТОП» и клавиша F). true — приказ
+## отдан хотя бы одному отряду.
+## ГРУППОВОЕ действие: СТОП получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны
+## (обход _selected_list, чужие пропускаются через _is_player_squad). Панель HUD
+## после действия обновляется по главному отряду (refresh_selected_ui).
 ## СТОП — только своей стороне: врага можно выделить для просмотра, но
 ## командовать им нельзя (ничего не делаем, false).
 func stop_selected() -> bool:
-	if _selected == null or not is_instance_valid(_selected):
-		return false
-	if not _is_player_squad(_selected):
+	var applied := false
+	var enemy_selected := false
+	for squad in _selected_list:
+		if squad == null or not is_instance_valid(squad):
+			continue
+		if not _is_player_squad(squad):
+			enemy_selected = true
+			continue
+		squad.stop_all_orders()
+		applied = true
+	if not applied and enemy_selected:
 		print("[ЮНИТ-1] СТОП отклонён: выделен враг")
-		return false
-	_selected.stop_all_orders()
-	return true
+	if applied:
+		refresh_selected_ui()
+	return applied
+
+
+## Свои выделенные отряды: обход _selected_list с отсечением чужих (_is_player_squad).
+## Общий список для ГРУППОВЫХ кнопок панели (СТОП, режим огня, режим пулемёта).
+func _player_selected_squads() -> Array:
+	var own: Array = []
+	for squad in _selected_list:
+		if _is_player_squad(squad):
+			own.append(squad)
+	return own
 
 
 ## Стадия 2: отряд сообщил о своём уничтожении — убрать с поля СРАЗУ, не ожидая
@@ -731,27 +836,196 @@ func handle_input(event: InputEvent) -> bool:
 ## Юнит-1: приказ движения по точке под курсором. Shift — в очередь.
 ## Земля ищется математическим пересечением луча камеры с плоскостью y=0
 ## (_ground_point_at), физический raycast НЕ используется.
-## Приказы — только своей стороне: если главный выделенный отряд вражеский,
-## приказ отклоняется, но клик съеден (мир под ним не кликается).
+## Приказ получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны (как в приказе атаки);
+## вражеские отряды в выделении приказ не получают.
+## Группа не сбивается в кучу: точки приказа раскладываются рядом (см.
+## _spread_move_points) — первый отряд идёт в точку клика, остальные получают
+## точки перпендикулярно направлению движения.
 func _issue_move_order(mouse_canvas: Vector2, queue: bool) -> bool:
-	if _selected == null or not is_instance_valid(_selected):
+	var own: Array = []
+	for squad in _selected_list:
+		if _is_player_squad(squad):
+			own.append(squad)
+	if own.is_empty():
+		if _selected != null and is_instance_valid(_selected):
+			print("[ЮНИТ-1] приказ движения отклонён: выделен враг")
+			return true
 		return false
-	if not _is_player_squad(_selected):
-		print("[ЮНИТ-1] приказ движения отклонён: выделен враг")
-		return true
 	var point: Variant = _ground_point_at(mouse_canvas, 0.0)
 	if point == null:
 		return false
 	var target: Vector3 = point
-	if queue:
-		_selected.queue_order({"kind": "move", "point": target})
-	else:
-		if not _selected.order_move_to(target):
-			print("[ЮНИТ-1] приказ движения отклонён")
-			return true
-	print("[ЮНИТ-1] '%s': приказ движения в (%.1f, %.1f)%s" % [
-		_selected.squad_id, target.x, target.z, " (в очередь)" if queue else ""])
+	var points: Array = _spread_move_points(own, target)
+	var issued := 0
+	# Отклонённые отряды с причиной: печатаем сводкой после раздачи приказов.
+	var rejected: Array[String] = []
+	for index in range(own.size()):
+		var squad: InfantrySquad = own[index]
+		var order_point: Variant = points[index]
+		if order_point == null:
+			# Свободного места рядом с точкой нет — этот отряд остаётся на месте.
+			print("[ЮНИТ-1] '%s': приказ движения отклонён — рядом с точкой нет места" % [
+				squad.squad_id])
+			rejected.append("'%s': нет свободной точки рядом" % squad.squad_id)
+			continue
+		var flat: Vector3 = order_point
+		if queue:
+			squad.queue_order({"kind": "move", "point": flat})
+		elif not squad.order_move_to(flat):
+			print("[ЮНИТ-1] '%s': приказ движения отклонён" % squad.squad_id)
+			rejected.append("'%s': точка (%.1f, %.1f) отклонена отрядом (нет пути)" % [
+				squad.squad_id, flat.x, flat.z])
+			continue
+		issued += 1
+		print("[ЮНИТ-1] '%s': приказ движения в (%.1f, %.1f)%s" % [
+			squad.squad_id, flat.x, flat.z, " (в очередь)" if queue else ""])
+	print("[ЮНИТ-1] приказ движения%s получили отрядов: %d из %d" % [
+		" (в очередь)" if queue else "", issued, own.size()])
+	if not rejected.is_empty():
+		print("[ЮНИТ-1] приказ движения%s отклонён: %s" % [
+			" (в очередь)" if queue else "", "; ".join(rejected)])
 	return true
+
+
+## Точки приказа для ГРУППЫ отрядов: первый идёт в точку клика, остальные — рядом,
+## РЯДОМ ПЕРПЕНДИКУЛЯРНО направлению движения (от текущего центра первого отряда
+## к точке клика; нулевой вектор — ось X мира). Шаг = 1.5 × диаметр круга отряда
+## (get_footprint_radius() * 2.0). Порядок — поочерёдно в обе стороны от центра:
+## 0, +1, −1, +2, −2… (индекс отряда в выделении).
+##
+## ЗАНЯТОСТЬ (фикс «приказ доходит только до одного отряда»): точка годится не
+## только когда клетка свободна по сетке, но и когда она не занята ДРУГИМ отрядом.
+## Занятые центры — центры ВСЕХ отрядов на поле (_squads, не только выделенных)
+## плюс точки, УЖЕ назначенные в этом приказе. Точка занята, если расстояние от неё
+## до занятого центра меньше 1.5 × диаметр круга отряда (радиус × 3.0). Поэтому
+## назначенные точки попарно разнесены не меньше чем на 1.5 × диаметр и не
+## дублируются: у каждого отряда своя точка.
+##
+## Подбор точки для отряда: перебор позиций по ряду (offset 0, +1, −1, +2, −2…
+## до ±(число отрядов в приказе + 4)) и ПЕРВАЯ позиция, которая (1) свободна по
+## сетке (not is_block_move, is_clearance_free) и (2) не занята. Если в ряду такой
+## нет — ближайшая клиренс-свободная и не занятая клетка от исходной точки
+## (nearest_clearance_free_cell, затем кольца). null в результате — свободного
+## места рядом нет, отряд остаётся на месте. Проверки — только по сетке GridData
+## и математике, без рейкастов и PhysicsServer.
+func _spread_move_points(squads: Array, target: Vector3) -> Array:
+	var result: Array = []
+	var first: InfantrySquad = squads[0]
+	var step := first.get_footprint_radius() * 2.0 * 1.5
+	var origin: Vector3 = first.get_center()
+	var direction := Vector3(target.x - origin.x, 0.0, target.z - origin.z)
+	if direction.length_squared() < 0.000001:
+		direction = Vector3(1.0, 0.0, 0.0)
+	direction = direction.normalized()
+	# Перпендикуляр к направлению движения: +side — вправо от курса, −side — влево.
+	var side := Vector3(-direction.z, 0.0, direction.x)
+	# Занятые центры: центры ВСЕХ отрядов поля + назначенные в этом приказе точки.
+	var occupied: Array = _occupied_centers()
+	# Предел перебора по ряду: ±(число отрядов в приказе + 4) позиций.
+	var limit := squads.size() + 4
+	for index in range(squads.size()):
+		var squad: InfantrySquad = squads[index]
+		var assigned: Variant = null
+		for probe in range(limit + 1):
+			var offset := 0.0
+			if probe > 0:
+				var ring := float((probe + 1) / 2)
+				offset = ring if probe % 2 == 1 else -ring
+			var candidate: Variant = _free_move_point(
+				target + side * (offset * step), squad, occupied)
+			if candidate != null:
+				assigned = candidate
+				break
+		if assigned == null:
+			# В ряду свободного места нет — ближайшая свободная клетка от точки клика.
+			assigned = _nearest_free_move_point(target, squad, occupied)
+		if assigned != null:
+			occupied.append(assigned)
+		result.append(assigned)
+	return result
+
+
+## Точка приказа для отряда: годится, если её клетка не blockMove, круг радиуса
+## отряда влезает в неё (is_clearance_free) и точка не занята другим отрядом или
+## уже назначенной точкой (см. _is_occupied). null — точка не годится, вызывающий
+## код берёт следующую позицию ряда либо ближайшую свободную клетку.
+func _free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array) -> Variant:
+	var flat := Vector3(point.x, 0.0, point.z)
+	if _is_occupied(flat, squad, occupied):
+		return null
+	if _grid == null:
+		return flat
+	var radius: float = squad.get_footprint_radius()
+	var cell: Vector2i = _grid.world_to_cell(flat)
+	if not _grid.is_block_move(cell) and _grid.is_clearance_free(cell, radius):
+		return flat
+	return null
+
+
+## Ближайшая к точке приказа клетка, где круг отряда влезает (клиренс) и которая
+## не занята другим отрядом/назначенной точкой. Сначала — как раньше,
+## nearest_clearance_free_cell от исходной клетки; если она занята, ищем по
+## расширяющимся кольцам клеток вокруг исходной. null — рядом такой клетки нет.
+func _nearest_free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array) -> Variant:
+	var flat := Vector3(point.x, 0.0, point.z)
+	if _grid == null:
+		return null if _is_occupied(flat, squad, occupied) else flat
+	var radius: float = squad.get_footprint_radius()
+	var cell: Vector2i = _grid.world_to_cell(flat)
+	var adjusted: Vector2i = _grid.nearest_clearance_free_cell(cell, radius)
+	if adjusted != GridData.NO_CELL:
+		var candidate: Vector3 = _grid.cell_center(adjusted)
+		if not _is_occupied(candidate, squad, occupied):
+			return candidate
+	# Клетка занята отрядом/назначенной точкой — ищем по кольцам вокруг исходной.
+	for ring in range(1, NEAREST_FREE_RINGS + 1):
+		var best: Variant = null
+		var best_distance := INF
+		for cz in range(cell.y - ring, cell.y + ring + 1):
+			for cx in range(cell.x - ring, cell.x + ring + 1):
+				if absi(cx - cell.x) != ring and absi(cz - cell.y) != ring:
+					continue
+				var probe := Vector2i(cx, cz)
+				if not _grid.is_inside(probe):
+					continue
+				if not _grid.is_clearance_free(probe, radius):
+					continue
+				var probe_point: Vector3 = _grid.cell_center(probe)
+				if _is_occupied(probe_point, squad, occupied):
+					continue
+				var distance := probe_point.distance_squared_to(flat)
+				if distance < best_distance:
+					best_distance = distance
+					best = probe_point
+		if best != null:
+			return best
+	return null
+
+
+## Занятые центры: центры ВСЕХ отрядов на поле (не только выделенных), плоские
+## (y = 0) — расстояния считаются в плоскости XZ.
+func _occupied_centers() -> Array:
+	var centers: Array = []
+	for squad in _squads:
+		if squad == null or not is_instance_valid(squad):
+			continue
+		var center: Vector3 = squad.get_center()
+		centers.append(Vector3(center.x, 0.0, center.z))
+	return centers
+
+
+## Занята ли точка: ближе 1.5 × диаметр круга отряда (радиус × 3.0) к занятому
+## центру. Диаметр = get_footprint_radius() * 2.0 — та же мера, что шаг ряда.
+func _is_occupied(point: Vector3, squad: InfantrySquad, occupied: Array) -> bool:
+	if squad == null:
+		return false
+	var min_separation: float = squad.get_footprint_radius() * 3.0
+	var flat := Vector3(point.x, 0.0, point.z)
+	for center in occupied:
+		var other: Vector3 = center
+		if flat.distance_to(other) < min_separation:
+			return true
+	return false
 
 
 ## Стадия 4B/C/D: ПКМ по вражескому отряду — приказ атаки.
@@ -936,10 +1210,10 @@ func _update_hover_cursor(mouse_canvas: Vector2) -> void:
 		_set_cursor_state("placement")
 		return
 	if _hud != null and _hud.is_mouse_over_hud(mouse_canvas):
-		_hovered = null
+		_set_hovered(null)
 		_set_cursor_state("arrow")
 		return
-	_hovered = _squad_at_marker(mouse_canvas)
+	_set_hovered(_squad_at_marker(mouse_canvas))
 	if _hovered == null:
 		_set_cursor_state("arrow")
 	elif String(_hovered.team) == "enemy":

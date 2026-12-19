@@ -9,17 +9,18 @@ extends RefCounted
 ##     всегда идёт с полной скоростью, а перестроение бойцов на ходу отряд не
 ##     тормозит.
 ##   • СЛОТЫ — случайные точки вокруг якоря (setup, «best candidate» по seed
-##     отряда; генерация НЕ менялась). Слоты поворачиваются вместе с yaw якоря
-##     (плавный доворот SQUAD_TURN_RATE — в infantry_squad._step_anchor).
-##   • ПЕРЕНАЗНАЧЕНИЕ БЛИЖНИМ (жадный алгоритм): при заметной смене курса (yaw
-##     якоря ушёл больше SLOT_REASSIGN_YAW_DEG от курса последнего
-##     переназначения) все пары (боец, слот) сортируются по расстоянию и
-##     раздаются по возрастанию; занятый боец/слот из раздачи выпадает. После
-##     раздачи боец №i держит СВОЙ новый слот до следующего переназначения.
-##     Гистерезис — отсчёт от курса последнего переназначения (мёртвая зона в
-##     SLOT_REASSIGN_YAW_DEG) плюс пауза SLOT_REASSIGN_MIN_INTERVAL, поэтому на
-##     каждом кадре слоты не дёргаются. Одно финальное переназначение делается и
-##     при остановке отряда: бойцы занимают ближние места вокруг вставшего якоря.
+##     отряда; генерация НЕ менялась). ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: слоты жёстко
+##     закреплены за кругом и НЕ поворачиваются при движении (считаются с yaw = 0),
+##     круг не «прокручивается».
+##   • ПЕРЕНАЗНАЧЕНИЕ БЛИЖНИМ (жадный алгоритм): один раз при ОСТАНОВКЕ отряда
+##     (переход «шёл → встал») и при перестроении по видимости. Все пары
+##     (боец, слот) сортируются по расстоянию и раздаются по возрастанию; занятый
+##     боец/слот из раздачи выпадает. После раздачи боец №i держит СВОЙ новый слот
+##     до следующего переназначения. Разворот отряда слотов больше не двигает,
+##     поэтому триггера по смене курса нет.
+##   • РАЗВОРОТ БОЙЦОВ — ИХ СОБСТВЕННОЕ ДЕЛО (см. InfantrySquad.stand_facing_yaw):
+##     в движении боец смотрит на свой слот, в стойке — на цель приказа атаки, а
+##     без цели — в сторону последнего движения.
 ##   • РУЛЕНИЕ, А НЕ ТЕЛЕПОРТ: боец ИДЁТ к своему слоту сам. Скорость — базовая
 ##     get_move_speed() с личным множителем ±SOLDIER_SPEED_SPREAD (назначен в
 ##     setup отряда, фиксирован на бой). Arrive: на подходе ближе
@@ -46,7 +47,7 @@ extends RefCounted
 ##
 ## Механика НЕ создаёт узлов и НЕ зависит от дерева сцены. Состояние отряда
 ## читается через публичные доступы InfantrySquad (squad_positions(),
-## squad_facings(), soldiers_data(), squad_anchor(), formation_yaw(), ...).
+## squad_facings(), soldiers_data(), squad_anchor(), stand_facing_yaw(), ...).
 ##
 ## Параметр squad — БЕЗ аннотации типа: InfantrySquad держит InfantryFormation
 ## как тип поля, поэтому типизированный параметр замкнул бы разбор классов.
@@ -90,10 +91,6 @@ var _outside_time: PackedFloat32Array = PackedFloat32Array()
 ## Слоты, переназначенные перестроением по видимости (приказ максимальной мощи):
 ## индекс бойца -> индекс слота. Пусто — обычная раздача ближним.
 var _visibility_slots: Dictionary = {}
-## Курс якоря на момент последнего переназначения слотов (гистерезис порога).
-var _assign_yaw: float = 0.0
-## Пауза до следующего переназначения, с (чтобы слоты не дёргались каждый кадр).
-var _reassign_cooldown: float = 0.0
 ## Отряд шёл в прошлом кадре — по переходу «шёл → встал» делаем финальную раздачу.
 var _was_moving: bool = false
 var _final_assign_pending: bool = false
@@ -160,8 +157,6 @@ func setup(squad) -> void:
 		_slot_of[index] = index
 		_speed_mult[index] = 1.0 + rng.randf_range(-spread, spread)
 		_outside_time[index] = 0.0
-	_assign_yaw = squad.formation_yaw()
-	_reassign_cooldown = 0.0
 	_was_moving = false
 	_final_assign_pending = false
 	_runs.clear()
@@ -219,18 +214,21 @@ func slot_for(squad, index: int) -> Vector3:
 
 ## Слот бойца при заданном центре построения (Юнит-2: проверка «дотянется ли
 ## центр до стены, не задев бойцов»; тесты сверяют позиции бойцов именно с ним).
+## ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: yaw построения всегда 0 (см. slot_at_yaw).
 func slot_at(squad, index: int, center: Vector3) -> Vector3:
-	return slot_at_yaw(squad, index, center, squad.formation_yaw())
+	return slot_at_yaw(squad, index, center, 0.0)
 
 
-## Слот бойца при заданном центре и yaw построения.
+## Слот бойца при заданном центре и yaw построения. yaw оставлен параметром для
+## совместимости, но вызывающие передают 0: слоты не поворачиваются.
 func slot_at_yaw(squad, index: int, center: Vector3, yaw: float) -> Vector3:
 	_ensure_slots(squad)
 	return slot_point_at(squad, slot_index_of(index), center, yaw)
 
 
 ## Точка слота с индексом slot_index при центре center и курсе yaw: смещение
-## поворачивается вместе с кругом, прижимается внутрь круга и уводится из стены.
+## прижимается внутрь круга и уводится из стены. Круг направления не имеет,
+## поэтому yaw = 0: смещения берутся в локальных осях круга без поворота.
 func slot_point_at(squad, slot_index: int, center: Vector3, yaw: float) -> Vector3:
 	var form_offset := offset(slot_index)
 	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
@@ -298,13 +296,15 @@ func step_soldiers(squad, delta: float) -> void:
 	_ensure_slots(squad)
 	var positions: PackedVector3Array = squad.squad_positions()
 	var facings: PackedFloat32Array = squad.squad_facings()
-	var yaw: float = squad.formation_yaw()
+	# ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: yaw построения = 0. Бойцы разворачиваются сами —
+	# в движении на свой слот, в стойке на цель (или в сторону последнего движения).
+	var stand_yaw: float = squad.stand_facing_yaw()
 	var base_speed: float = squad.get_move_speed() * squad.CATCH_UP_FACTOR
 	var turn := clampf(squad.SOLDIER_TURN_RATE * delta, 0.0, 1.0)
 	var anchor: Vector3 = squad.squad_anchor()
 	var circle_limit := maxf(squad.get_footprint_radius() - squad.CIRCLE_MARGIN, 0.3)
 	# Раздача слотов ДО шагов: боец этого же кадра идёт уже к своему новому слоту.
-	_update_slot_assignment(squad, squad.is_moving(), delta)
+	_update_slot_assignment(squad, squad.is_moving())
 	# Позиции на начало кадра: нужны, если бойца прижало к стене и выйти не вышло.
 	var before := positions.duplicate()
 	for index in range(positions.size()):
@@ -331,7 +331,7 @@ func step_soldiers(squad, delta: float) -> void:
 			if outside_time >= squad.OUT_OF_CIRCLE_TELEPORT_S:
 				# ЗАСТРЯЛ ВНЕ КРУГА: появляется на СВОЁМ СЛОТЕ (позиция = слот).
 				positions[index] = slot
-				facings[index] = yaw
+				facings[index] = stand_yaw
 				_set_outside_time(index, 0.0)
 				continue
 		else:
@@ -352,8 +352,9 @@ func step_soldiers(squad, delta: float) -> void:
 			speed *= maxf(distance / squad.SOLDIER_ARRIVE_RADIUS,
 				squad.SOLDIER_ARRIVE_MIN_FACTOR)
 		if distance <= SOLDIER_AT_SLOT_EPSILON:
-			# Уже на месте: доворачиваемся вместе с кругом.
-			facings[index] = lerp_angle(facings[index], yaw, turn)
+			# Уже на месте: боец разворачивается САМ — к цели (или в сторону
+			# последнего движения), а не «вместе с кругом».
+			facings[index] = lerp_angle(facings[index], stand_yaw, turn)
 			continue
 		positions[index] = current + direction * minf(speed * delta, distance)
 		facings[index] = lerp_angle(facings[index], yaw_from_direction(direction), turn)
@@ -391,20 +392,11 @@ func _set_outside_time(index: int, value: float) -> void:
 	_outside_time[index] = value
 
 
-## Раздача слотов: на развороте (yaw ушёл больше порога) и один раз при остановке.
-func _update_slot_assignment(squad, moving: bool, delta: float) -> void:
-	var yaw: float = squad.formation_yaw()
-	if _reassign_cooldown > 0.0:
-		_reassign_cooldown = maxf(_reassign_cooldown - delta, 0.0)
+## Раздача слотов: ОДИН раз при остановке отряда (переход «шёл → встал»). Отряд не
+## имеет направления, слоты при движении не поворачиваются, поэтому триггера по
+## смене курса здесь больше нет.
+func _update_slot_assignment(squad, moving: bool) -> void:
 	if moving:
-		if not _was_moving:
-			# Новый приказ: отсчёт порога — от текущего курса, раздачи нет.
-			_assign_yaw = yaw
-		elif absf(angle_difference(_assign_yaw, yaw)) > deg_to_rad(squad.SLOT_REASSIGN_YAW_DEG) \
-				and _reassign_cooldown <= 0.0:
-			_reassign_slots(squad)
-			_assign_yaw = yaw
-			_reassign_cooldown = squad.SLOT_REASSIGN_MIN_INTERVAL
 		_was_moving = true
 		_final_assign_pending = false
 		return
@@ -415,7 +407,6 @@ func _update_slot_assignment(squad, moving: bool, delta: float) -> void:
 	if _final_assign_pending:
 		_final_assign_pending = false
 		_reassign_slots(squad)
-		_assign_yaw = yaw
 
 
 ## Жадная раздача «ближайший свободный слот»: все пары (боец, слот) сортируются
@@ -423,11 +414,11 @@ func _update_slot_assignment(squad, moving: bool, delta: float) -> void:
 ## Живые бойцы получают слоты погибших (их слоты свободны).
 ##
 ## После жадного прохода идёт ОГРАНИЧЕННОЕ парное улучшение (2-opt): у чистого
-## жадного на повороте на 15–20° возникал каскад — один боец уезжал на слот на
-## противоположной стороне круга (отставание до 7.8 м вместо «ближнего» слота).
-## Обмен слотами двух бойцов принимается, если сумма расстояний уменьшается,
-## поэтому раздача остаётся «ближней» и каскадов не даёт. Число проходов —
-## PAIR_SWAP_PASSES, то есть расчёт детерминирован и ограничен по времени.
+## жадного на остановке мог возникать каскад — один боец уезжал на слот на
+## противоположной стороне круга. Обмен слотами двух бойцов принимается, если
+## сумма расстояний уменьшается, поэтому раздача остаётся «ближней» и каскадов не
+## даёт. Число проходов — PAIR_SWAP_PASSES, то есть расчёт детерминирован и
+## ограничен по времени.
 func _reassign_slots(squad) -> void:
 	_ensure_slots(squad)
 	var count: int = squad.get_soldier_count()
@@ -435,7 +426,6 @@ func _reassign_slots(squad) -> void:
 		return
 	var positions: PackedVector3Array = squad.squad_positions()
 	var center: Vector3 = squad.squad_anchor()
-	var yaw: float = squad.formation_yaw()
 	var pairs: Array = []
 	var cost: Dictionary = {}
 	var alive: Array = []
@@ -448,7 +438,7 @@ func _reassign_slots(squad) -> void:
 			point = positions[index]
 		for slot_index in range(_offsets.size()):
 			var pair_cost := _flat_distance(
-				point, slot_point_at(squad, slot_index, center, yaw))
+				point, slot_point_at(squad, slot_index, center, 0.0))
 			cost[Vector2i(index, slot_index)] = pair_cost
 			pairs.append([pair_cost, index, slot_index])
 	if pairs.is_empty():
@@ -570,9 +560,8 @@ func reform_by_visibility(squad, target, fire) -> void:
 		return
 	var count: int = squad.get_soldier_count()
 	var center: Vector3 = squad.squad_anchor()
-	var yaw: float = squad.formation_yaw()
 	var positions: PackedVector3Array = squad.squad_positions()
-	var candidates := _visibility_candidates(squad, center, yaw)
+	var candidates := _visibility_candidates(squad, center, 0.0)
 	if candidates.is_empty():
 		return
 	# Видимость КАНДИДАТА считается ОДИН раз (24 проверки линии на весь пересчёт,

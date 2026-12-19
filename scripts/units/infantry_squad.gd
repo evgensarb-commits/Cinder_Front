@@ -16,10 +16,12 @@ extends Node3D
 ##
 ## МОДЕЛЬ ДВИЖЕНИЯ (утверждена автором; подробности — в infantry_formation.gd):
 ## якорь идёт по пути, бойцы ИДУТ САМИ к своим слотам (Arrive + Separation +
-## стены по сетке GridData). Слоты — случайные точки вокруг якоря, поворачиваются
-## вместе с его yaw; при заметной смене курса (и один раз при остановке) слоты
-## переназначаются ближним (жадный алгоритм), поэтому при развороте люди
-## «перетекают» в ближние места, а не бегут через круг на дальние. Якорь НЕ ждёт
+## стены по сетке GridData). ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: слоты бойцов жёстко
+## закреплены за кругом и НЕ поворачиваются при движении, круг не «прокручивается».
+## Разворачиваются сами БОЙЦЫ: в движении — к направлению на свой слот, в стойке —
+## к цели приказа атаки (её центр), а без цели — к направлению последнего движения
+## (_last_move_dir). Переназначение слотов ближним делается только по прибытии
+## («шёл → встал») и при перестроении по видимости. Якорь НЕ ждёт
 ## отставших: центр круга идёт с полной скоростью всегда, а отставший боец
 ## догоняет за счёт множителей скорости (вне круга ×OUT_OF_CIRCLE_SPEED_FACTOR,
 ## внутри круга к своему слоту ×IN_CIRCLE_APPROACH_FACTOR, на месте — обычная).
@@ -113,14 +115,6 @@ const SOLDIER_SEPARATION_DISTANCE := 1.0
 const SOLDIER_SEPARATION_RATE := 6.0
 ## Separation: предел поправки на бойца за кадр, м (поправка, а не рывок).
 const SOLDIER_SEPARATION_MAX_STEP := 0.25
-## Переназначение слотов ближним: порог смены курса якоря, град (гистерезис —
-## отсчёт от курса последнего переназначения).
-const SLOT_REASSIGN_YAW_DEG := 15.0
-## Переназначение слотов: минимальная пауза между раздачами, с. Гистерезис
-## держит ПОРОГ (мёртвая зона SLOT_REASSIGN_YAW_DEG), а пауза — только страховка
-## от раздачи несколько раз в одном кадре: на полной скорости доворота (π рад/с)
-## порог в 15° набирается за 0.083 с, то есть пауза раздачу не запирает.
-const SLOT_REASSIGN_MIN_INTERVAL := 0.05
 ## Слот в стене: до скольких колец клеток искать свободную клетку в сторону центра.
 const SLOT_WALL_SEARCH_RINGS := 2
 ## Стена для бойца: дистанции сэмплов вокруг бойца, м (4–6 направлений на 0.5–1 м).
@@ -137,15 +131,16 @@ const SOLDIER_WALL_MARGIN := 0.2
 ## Шаг «дотягивания» центра к стене на финише приказа, м.
 const APPROACH_STEP := 0.05
 const SOLDIER_TURN_RATE := 10.0
-## Скорость доворота круга отделения, рад/с (π — пол-оборота за 1 с); мгновенного
-## разворота нет — бойцы поворачиваются вместе с кругом по дуге.
-const SQUAD_TURN_RATE := PI
 ## Углы локального руления (град, 0 = прямо к путевой точке) — обход углов.
 const STEER_ANGLES: Array[float] = [0.0, 12.0, -12.0, 25.0, -25.0, 40.0, -40.0, 60.0, -60.0, 80.0, -80.0, 100.0, -100.0]
 
-## Позывные для тактического знака (над верхней гранью ромба).
+## Позывные для тактического знака (над верхней гранью ромба) и плитки ростера.
 ## Случайно выбирается один при появлении отряда и закрепляется за ним.
-const CALLSIGNS := ["test_dummy"]
+const CALLSIGNS := [
+	"Asche", "Rost", "Staub", "Strahl", "Endzeit", "Wüste", "Geist", "Schatten",
+	"Rabe", "Knochen", "Grab", "Nachtmahr", "Kreuzritter", "Büßer", "Sühne",
+	"Eisenfaust", "Fegefeuer", "Tiefe", "Beton", "Blei", "Keller",
+]
 
 ## Стадия 4C: радиус расширяющегося поиска вокруг середины «отряд → цель»
 ## при поиске точки, откуда цель видна (в клетках).
@@ -185,7 +180,14 @@ var _spacing := 1.5
 var _footprint_radius := DEFAULT_FOOTPRINT_RADIUS
 
 var _anchor: Vector3 = Vector3.ZERO
-var _formation_yaw: float = 0.0
+## ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: это только СТАРТОВЫЙ разворот бойцов из карточки
+## (spawn_facing_deg). На движение он больше не влияет — слоты не поворачиваются,
+## а бойцы разворачиваются сами (см. stand_facing_yaw).
+var _spawn_facing: float = 0.0
+## Направление последнего движения (XZ, нормализованное) — куда смотрят бойцы в
+## стойке, когда назначенной цели нет. Обновляется в _step_anchor; до первого
+## приказа — стартовый разворот из карточки (spawn_facing_deg).
+var _last_move_dir: Vector3 = Vector3(0.0, 0.0, -1.0)
 var _positions: PackedVector3Array = PackedVector3Array()
 var _facings: PackedFloat32Array = PackedFloat32Array()
 
@@ -262,7 +264,9 @@ func setup(
 	var facing := facing_deg
 	if facing < 0.0:
 		facing = float(definition.get("spawn_facing_deg", 0.0))
-	_formation_yaw = deg_to_rad(facing)
+	_spawn_facing = deg_to_rad(facing)
+	# Стойка до первого приказа: бойцы смотрят туда же, куда развёрнуты стартом.
+	_last_move_dir = Vector3(-sin(_spawn_facing), 0.0, -cos(_spawn_facing))
 
 	_accent = _color_from_array(definition.get("accent_color", []), DEFAULT_ACCENT)
 	if definition.get("formation") is Dictionary:
@@ -298,7 +302,9 @@ func setup(
 	_facings.resize(_soldiers.size())
 	for index in range(_soldiers.size()):
 		_positions[index] = formation.slot_at(self, index, _anchor)
-		_facings[index] = _formation_yaw
+		# Стартовый разворот бойцов — из карточки (spawn_facing_deg); на движение
+		# он не влияет, дальше бойцы разворачиваются сами.
+		_facings[index] = _spawn_facing
 
 	visuals.build_visuals(self)
 	visuals.refresh_colors(self)
@@ -794,16 +800,10 @@ func _step_anchor(delta: float) -> void:
 	# Догон — забота бойца (множители в InfantryFormation.step_soldiers и телепорт
 	# на слот, если боец застрял вне круга дольше OUT_OF_CIRCLE_TELEPORT_S).
 
-	# Круг доворачивается к направлению отрезка с ОГРАНИЧЕННОЙ угловой скоростью
-	# (SQUAD_TURN_RATE): мгновенного разворота нет. Слоты повёрнуты вместе с
-	# кругом, поэтому при развороте бойцы переназначаются на ближние места
-	# (см. InfantryFormation._reassign_slots), а не бегут через круг на дальние.
-	# За кадр — не больше SQUAD_TURN_RATE * delta радиан; при большом delta угол
-	# не перелетает (шаг ограничен модулем расхождения, а не знаком).
-	var target_yaw := InfantryFormation.yaw_from_direction(direction)
-	var yaw_diff := angle_difference(_formation_yaw, target_yaw)
-	var max_yaw_step := SQUAD_TURN_RATE * delta
-	_formation_yaw = wrapf(_formation_yaw + clampf(yaw_diff, -max_yaw_step, max_yaw_step), -PI, PI)
+	# ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: круга доворота здесь больше нет, слоты бойцов
+	# жёстко закреплены за кругом и не поворачиваются. Запоминаем только
+	# направление движения — в него смотрят бойцы в стойке без назначенной цели.
+	_last_move_dir = direction
 
 	var allow_close := is_final_leg and distance <= _footprint_radius + _move_speed * delta
 	var next_anchor := _steer_step(direction, minf(_move_speed * delta, distance), allow_close)
@@ -914,8 +914,22 @@ func squad_anchor() -> Vector3:
 	return _anchor
 
 
+## ОТРЯД НЕ ИМЕЕТ НАПРАВЛЕНИЯ: слоты бойцов считаются без поворота (yaw = 0),
+## поэтому функция всегда возвращает 0 — оставлена для механик и совместимости.
 func formation_yaw() -> float:
-	return _formation_yaw
+	return 0.0
+
+
+## Куда смотрят бойцы в стойке без назначенной цели: центр отряда-цели приказа
+## атаки, иначе — направление последнего движения. Бойцы разворачиваются сами.
+func stand_facing_yaw() -> float:
+	var target = fire.get_target_squad()
+	if target != null and is_instance_valid(target):
+		var to_target: Vector3 = target.get_center() - _anchor
+		to_target.y = 0.0
+		if to_target.length_squared() > 0.000001:
+			return InfantryFormation.yaw_from_direction(to_target.normalized())
+	return InfantryFormation.yaw_from_direction(_last_move_dir)
 
 
 ## Позиции бойцов (ЖИВОЙ массив: механика правит его на месте).

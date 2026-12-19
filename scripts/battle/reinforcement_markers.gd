@@ -90,7 +90,9 @@ func _draw() -> void:
 			col = C_SELECTED_ENEMY if is_enemy else C_SELECTED_OWN
 		elif is_enemy:
 			col = C_ENEMY
-		if not is_sel and squad == hovered:
+		# ПОДСВЕТКА (обе стороны): наведение в ИГРЕ (hovered) и наведение на плитку
+		# панели состава (is_ui_hovered) дают ОДИН эффект — яркую рамку.
+		if not is_sel and (squad == hovered or controller.is_ui_hovered(squad)):
 			if is_enemy:
 				col = C_ENEMY_HOVER
 			else:
