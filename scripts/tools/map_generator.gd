@@ -1,21 +1,42 @@
 extends Node
 ## Генератор карты пустоши.
-## Запуск: godot --headless --path <проект> res://scenes/tools/map_generator.tscn --seed 20261215 --out res://maps/wasteland_dunes
+## Запуск: godot --headless --path <проект> res://scenes/tools/map_generator.tscn \
+##   --seed 20261219 --size 500 --wind 55 --out res://maps/wasteland_small
+##
+## Аргументы (обе формы записи: "--size 500" и "--size=500"):
+##   --seed N   сид карты (по умолчанию 20261215);
+##   --size M   сторона КВАДРАТНОЙ карты в метрах (по умолчанию 2000 — прежняя
+##              большая карта: старый запуск без --size даёт ту же карту, что и
+##              раньше). Размер уходит в map_meta.json (size_m) и во ВСЕ расчёты
+##              (generate_heightmap, bake_normal — шаг нормалей считается по нему);
+##   --wind D   направление ветра в градусах, 0…360 (по умолчанию — из сида:
+##              MapGen.wind_dir_for_seed(seed) = seed % 360). Нужен, когда автору
+##              нужен конкретный ветер, а не выведенный из сида (55° для 500×500);
+##   --out PATH каталог карты (по умолчанию res://maps/wasteland_dunes).
 
 const MAP_NAME_FALLBACK := "wasteland_dunes"
+## Разрешение карты высот (пикселей на сторону). 512 — то же, что у большой
+## карты: для 500×500 это та же детализация на метр. Конкретных размеров
+## bake_* не требуют (читают res из самой heightmap), поэтому значение одно
+## для любого --size.
+const HM_RES := MapGen.DEFAULT_RES
 
 
 func _ready() -> void:
 	var args := _parse_args(OS.get_cmdline_args() + OS.get_cmdline_user_args())
 	var map_seed := int(String(args.get("seed", "20261215")))
 	var out_dir := String(args.get("out", "res://maps/" + MAP_NAME_FALLBACK))
+	var size_m := _arg_float(args, "size", MapGen.DEFAULT_SIZE_M, 1.0)
 	var started := Time.get_ticks_msec()
 
+	# Ветер: явный --wind переопределяет направление из сида (у 20261219 сид даёт
+	# 20261219 % 360 = 59°, а автору нужен 55°).
 	var wind_deg := MapGen.wind_dir_for_seed(map_seed)
-	var heightmap := MapGen.generate_heightmap(
-		map_seed, MapGen.DEFAULT_SIZE_M, MapGen.DEFAULT_RES, wind_deg
-	)
-	var normal := MapGen.bake_normal(heightmap, MapGen.DEFAULT_SIZE_M)
+	if args.has("wind"):
+		wind_deg = fposmod(_arg_float(args, "wind", wind_deg, 0.0), 360.0)
+
+	var heightmap := MapGen.generate_heightmap(map_seed, size_m, HM_RES, wind_deg)
+	var normal := MapGen.bake_normal(heightmap, size_m)
 	var albedo := MapGen.bake_albedo(heightmap, normal)
 	var thumb := MapGen.bake_thumb(albedo, normal)
 	var bounds := _height_bounds(heightmap)
@@ -36,8 +57,8 @@ func _ready() -> void:
 	var meta := {
 		"name": out_dir.get_file(),
 		"seed": map_seed,
-		"size_m": MapGen.DEFAULT_SIZE_M,
-		"hm_res": MapGen.DEFAULT_RES,
+		"size_m": size_m,
+		"hm_res": HM_RES,
 		"height_min": bounds.x,
 		"height_max": bounds.y,
 		"wind_dir_deg": wind_deg,
@@ -47,8 +68,8 @@ func _ready() -> void:
 		save_errors.append("map_meta.json")
 
 	print(
-		"MAP_GEN out=%s seed=%d height_min=%.3f height_max=%.3f time_ms=%d"
-		% [out_dir, map_seed, bounds.x, bounds.y, elapsed_ms]
+		"MAP_GEN out=%s seed=%d size_m=%.1f wind_deg=%.1f height_min=%.3f height_max=%.3f time_ms=%d"
+		% [out_dir, map_seed, size_m, wind_deg, bounds.x, bounds.y, elapsed_ms]
 	)
 	if not save_errors.is_empty():
 		printerr("MAP_GEN_SAVE_ERRORS: ", save_errors)
@@ -58,25 +79,39 @@ func _ready() -> void:
 	get_tree().quit(0)
 
 
+## Разбор аргументов. Поддерживаются обе формы каждого ключа: "--seed 1" и
+## "--seed=1" (ключи: seed, size, wind, out). Индекс двигается в ЛЮБОЙ ветке:
+## иначе форма "--key=value" зацикливала бы разбор.
 func _parse_args(all_args: PackedStringArray) -> Dictionary:
 	var result := {}
+	var keys: Array[String] = ["seed", "out", "size", "wind"]
 	var i := 0
 	while i < all_args.size():
 		var arg := String(all_args[i])
-		if arg == "--seed" and i + 1 < all_args.size():
-			result["seed"] = String(all_args[i + 1])
-			i += 2
-			continue
-		if arg == "--out" and i + 1 < all_args.size():
-			result["out"] = String(all_args[i + 1])
-			i += 2
-			continue
-		if arg.begins_with("--seed="):
-			result["seed"] = arg.substr(7)
-		elif arg.begins_with("--out="):
-			result["out"] = arg.substr(6)
-		i += 1
+		var step := 1
+		for key in keys:
+			var flag := "--" + key
+			if arg == flag and i + 1 < all_args.size():
+				result[key] = String(all_args[i + 1])
+				step = 2
+				break
+			if arg.begins_with(flag + "="):
+				result[key] = arg.substr(flag.length() + 1)
+				break
+		i += step
 	return result
+
+
+## Числовой аргумент с минимумом: битое/отсутствующее значение — fallback.
+func _arg_float(args: Dictionary, key: String, fallback: float, minimum: float) -> float:
+	if not args.has(key):
+		return fallback
+	var value := String(args[key]).to_float()
+	if not is_finite(value) or value < minimum:
+		push_warning("map_generator: аргумент --%s='%s' неверен — беру %s"
+			% [key, args[key], str(fallback)])
+		return fallback
+	return value
 
 
 func _height_bounds(heightmap: Image) -> Vector2:

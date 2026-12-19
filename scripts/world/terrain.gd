@@ -8,14 +8,21 @@ const TEX_SIZE := 512
 var map_size: float = DEFAULT_MAP_SIZE
 var _mesh_instance: MeshInstance3D
 var _built := false
+## MAP-REBUILD: путь карты, по которой построен текущий меш земли. Нужен, чтобы
+## load_map для ДРУГОЙ карты перестроил видимую плоскость (иначе _built=true
+## блокировал _build, и на карте 500×500 оставалась плоскость 2000×2000).
+var _built_map_dir := ""
 
 func _ready() -> void:
 	load_map(DEFAULT_MAP_DIR)
 
 func load_map(map_dir: String) -> void:
 	_read_meta(map_dir)
-	if not _built:
-		_build()
+	# Повторный вызов с ТОЙ ЖЕ картой — без лишней перестройки.
+	if _built and map_dir == _built_map_dir:
+		return
+	_built_map_dir = map_dir
+	_build()
 
 func _read_meta(map_dir: String) -> void:
 	var meta_path := map_dir + "/map_meta.json"
@@ -35,6 +42,12 @@ func _read_meta(map_dir: String) -> void:
 
 func _build() -> void:
 	_built = true
+	# MAP-REBUILD: перестройка на другую карту — старый меш убираем из дерева
+	# сразу (не ждём queue_free в конце кадра), иначе на кадр остались бы две
+	# плоскости разного размера.
+	if _mesh_instance != null and is_instance_valid(_mesh_instance):
+		remove_child(_mesh_instance)
+		_mesh_instance.queue_free()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(map_size, map_size)
 	plane.subdivide_width = 0

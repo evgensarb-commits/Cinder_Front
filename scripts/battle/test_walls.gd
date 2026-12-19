@@ -1,73 +1,86 @@
 class_name TestWalls
 extends Node3D
-## Юнит-1 — три стены-заглушки на боевой карте (уровень, не баланс).
+## Стены испытательного полигона: скрипт только СТРОИТ их по описанию карты.
+##
+## Геометрия стен — данные карты (map.json в папке карты), а не константы кода:
+## центр в мире, габарит X×Z в метрах и поворот вокруг Y. Общая для всех стен
+## высота остаётся здесь (WALL_HEIGHT) — это свойство строителя, не карты.
 ##
 ## Каждая стена = узел GridObstacle (группа "grid_obstacles") с меш-боксом
 ## (MeshInstance3D), коллайдером (BoxShape3D) и разметкой сетки (stamp_grid).
-## Координаты и размеры — константы ЭТОГО файла: это геометрия уровня, а не
-## числа юнитов/оружия (те живут в данных по фракциям).
+## Стены блокируют движение и обзор, укрытий не дают.
 ##
-## Стены стоят на открытых местах недалеко от центра карты: стартовая камера
-## фокусируется на центре карты (дистанция 700 м), поэтому стены видны сразу.
+## Путь к папке карты задаёт battle.gd свойством map_dir ДО build().
+## Нет файла карты или нет поля "walls" — стен не ставим (одно предупреждение
+## на недоступный файл).
 ##
-## Юнит-2 — проверочные препятствия для обхода: стена длиной 200 м и простой
-## лабиринт из трёх поворотов (зигзаг из четырёх отрезков). Три прежние стены
-## оставлены как были.
+## Имена узлов — по порядку записей: Wall_1, Wall_2, ... Числовые id объектов в
+## сетке раздаются по порядку начиная с WALL_OBJECT_ID_BASE (11), чтобы соседние
+## стены не сливались в сетке.
 
 ## Высота стен, м (все одинаковые — читаются как одна система).
 const WALL_HEIGHT := 3.0
-## Числовой id объектов в клетках сетки (разный, чтобы не сливались).
-const WALL_OBJECT_IDS: Array[int] = [11, 12, 13]
-## Центры стен в мировых координатах (карта 2×2 км, центр — 1000, 1000).
-const WALL_CENTERS: Array[Vector3] = [
-	Vector3(970.0, 0.0, 992.0),
-	Vector3(1030.0, 0.0, 992.0),
-	Vector3(1000.0, 0.0, 1032.0),
-]
-## Габариты стен (X, Z), м.
-## Юнит-2: ограничение «не длиннее ~24 м» снято — окно поиска в GridData теперь
-## растягивается по габаритам задетых препятствий, поэтому обходится стена
-## любой длины (см. EXTRA_WALLS: стена 200 м).
-const WALL_SIZES: Array[Vector2] = [
-	Vector2(12.0, 3.0),
-	Vector2(12.0, 3.0),
-	Vector2(3.0, 12.0),
-]
-## Поворот вокруг Y, градусы.
-const WALL_ROTATIONS_DEG: Array[float] = [0.0, 0.0, 0.0]
+## Имя файла описания карты в папке карты.
+const MAP_FILE := "map.json"
+## Первый числовой id объектов в клетках сетки (дальше по порядку: 11, 12, 13...).
+const WALL_OBJECT_ID_BASE := 11
 
-## Юнит-2: проверочные препятствия (центр в мире, габарит X×Z в метрах,
-## поворот вокруг Y в градусах). Стена 200 м — по оси X южнее прежних стен;
-## лабиринт — зигзаг с тремя поворотами восточнее.
-const EXTRA_WALLS: Array[Dictionary] = [
-	# Стена длиной 200 м.
-	{"center": Vector3(1000.0, 0.0, 1090.0), "size": Vector2(200.0, 4.0), "rotation_deg": 0.0,
-		"object_id": 21},
-	# Лабиринт из трёх поворотов (зигзаг): 4 отрезка, 3 поворота.
-	{"center": Vector3(1180.0, 0.0, 980.0), "size": Vector2(80.0, 4.0), "rotation_deg": 0.0,
-		"object_id": 22},
-	{"center": Vector3(1218.0, 0.0, 1000.0), "size": Vector2(4.0, 44.0), "rotation_deg": 0.0,
-		"object_id": 23},
-	{"center": Vector3(1258.0, 0.0, 1020.0), "size": Vector2(80.0, 4.0), "rotation_deg": 0.0,
-		"object_id": 24},
-	{"center": Vector3(1296.0, 0.0, 1040.0), "size": Vector2(4.0, 44.0), "rotation_deg": 0.0,
-		"object_id": 25},
-]
+## Папка загруженной карты (res://maps/<имя>). Ставит battle.gd перед build().
+var map_dir: String = ""
 
 
 func _ready() -> void:
 	build()
 
 
-## Построить стены. Идемпотентно: повторный вызов ничего не добавляет.
-## Вызывается из _ready и (для разметки сетки до первого кадра) из battle.gd.
+## Построить стены по данным карты. Идемпотентно: повторный вызов ничего не
+## добавляет. Вызывается из _ready и (для разметки сетки до первого кадра) из
+## battle.gd.
 func build() -> void:
 	if not get_children().is_empty():
 		return
-	for index in range(WALL_CENTERS.size()):
-		_build_wall(index)
-	for index in range(EXTRA_WALLS.size()):
-		_build_extra_wall(index)
+	var walls := _load_walls()
+	for index in range(walls.size()):
+		_build_wall(index, walls[index])
+
+
+## Список стен из map.json: каждая запись — {"center": Vector3, "size": Vector2,
+## "rotation_deg": float}. Нет файла/поля/записей — пустой список.
+func _load_walls() -> Array[Dictionary]:
+	var walls: Array[Dictionary] = []
+	if map_dir.is_empty():
+		push_warning("TestWalls: не задана папка карты (map_dir) — стены не строятся")
+		return walls
+	var path := map_dir.path_join(MAP_FILE)
+	if not FileAccess.file_exists(path):
+		push_warning("TestWalls: нет описания карты '%s' — стены не строятся" % path)
+		return walls
+	var text := FileAccess.get_file_as_string(path)
+	var data = JSON.parse_string(text) if text != "" else null
+	if data == null or not (data is Dictionary):
+		push_warning("TestWalls: описание карты '%s' не читается — стены не строятся" % path)
+		return walls
+	var raw = (data as Dictionary).get("walls", null)
+	if not (raw is Array):
+		return walls
+	for entry in (raw as Array):
+		if not (entry is Dictionary):
+			continue
+		var entry_dict: Dictionary = entry
+		var center_raw = entry_dict.get("center", null)
+		var size_raw = entry_dict.get("size", null)
+		if not (center_raw is Array) or not (size_raw is Array):
+			continue
+		var c: Array = center_raw
+		var s: Array = size_raw
+		if c.size() < 3 or s.size() < 2:
+			continue
+		walls.append({
+			"center": Vector3(float(c[0]), float(c[1]), float(c[2])),
+			"size": Vector2(float(s[0]), float(s[1])),
+			"rotation_deg": float(entry_dict.get("rotation_deg", 0.0)),
+		})
+	return walls
 
 
 ## Разметить сетку по СВОИМ стенам и вернуть число размеченных объектов.
@@ -87,24 +100,13 @@ func stamp_grid(grid: GridData) -> int:
 	return stamped
 
 
-func _build_wall(index: int) -> void:
-	var size := WALL_SIZES[index]
-	var center := WALL_CENTERS[index]
-	var rotation := deg_to_rad(WALL_ROTATIONS_DEG[index])
-	_spawn_wall("TestWall_%d" % (index + 1), center, size,
-		rotation, WALL_OBJECT_IDS[index])
-
-
-## Юнит-2: проверочная стена (стена 200 м / отрезки лабиринта).
-func _build_extra_wall(index: int) -> void:
-	var entry: Dictionary = EXTRA_WALLS[index]
-	var name_prefix := "LongWall" if index == 0 else "Maze_%d" % index
+func _build_wall(index: int, entry: Dictionary) -> void:
 	_spawn_wall(
-		name_prefix,
+		"Wall_%d" % (index + 1),
 		entry.get("center", Vector3.ZERO),
 		entry.get("size", Vector2.ONE),
 		deg_to_rad(float(entry.get("rotation_deg", 0.0))),
-		int(entry.get("object_id", 0)))
+		WALL_OBJECT_ID_BASE + index)
 
 
 func _spawn_wall(
@@ -115,7 +117,7 @@ func _spawn_wall(
 	wall.object_id = object_id
 	wall.block_move = true
 	wall.block_sight = true
-	# Стены-заглушки укрытия не дают: укрытия — отдельная система.
+	# Стены полигона укрытия не дают: укрытия — отдельная система.
 	wall.cover_bonus = 0.0
 	wall.cover_margin = 0.0
 	wall.position = Vector3(center.x, WALL_HEIGHT * 0.5, center.z)

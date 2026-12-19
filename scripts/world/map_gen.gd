@@ -1,7 +1,10 @@
 class_name MapGen
 extends RefCounted
-## Чистые функции генерации пустоши с дюнами. Без сцен и нод.
+## Чистые функции генерации пустоши. Без сцен и нод.
 ## Высоты — в метрах; карта квадратная size_m x size_m, пиксель (0,0) = мир (0,0).
+## FLAT-1: рельеф и дюны УДАЛЕНЫ — карта ПЛОСКАЯ (высота 0.0 везде). Раскраска
+## земли (albedo), ветер и миниатюра остаются; ветер по-прежнему уходит в
+## map_meta.json и используется пылью/визуалом.
 
 const VERSION := 1
 const DEFAULT_SIZE_M := 2000.0
@@ -22,74 +25,40 @@ static func wind_dir_for_seed(map_seed: int) -> float:
 	return float(absi(map_seed) % 360)
 
 
+## FLAT-1: высотная карта ПЛОСКАЯ — высота 0.0 ВЕЗДЕ (решение автора: «удали на
+## всех картах рельеф и дюны — пусть будут просто плоскими»). Ни дюн, ни
+## FBM-подложки, ни мелкого шума: шумовые генераторы и их амплитуды больше не
+## участвуют. Сигнатура и структура функции прежние (ветер, размер, разрешение,
+## квадратный проход по пикселям): сид/размер/ветер по-прежнему принимаются и
+## записываются генератором в map_meta.json, но на высоту не влияют.
 static func generate_heightmap(
 	map_seed: int,
 	size_m: float = DEFAULT_SIZE_M,
 	res: int = DEFAULT_RES,
 	wind_dir_deg: float = -1.0
 ) -> Image:
-	var wind_deg := wind_dir_deg if wind_dir_deg >= 0.0 else wind_dir_for_seed(map_seed)
-	var wind_rad := deg_to_rad(wind_deg)
-	var wind := Vector2(cos(wind_rad), sin(wind_rad))
-	var across := Vector2(-wind.y, wind.x)
-
-	var base := FastNoiseLite.new()
-	base.seed = map_seed
-	base.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	base.fractal_type = FastNoiseLite.FRACTAL_FBM
-	base.fractal_octaves = 3
-	base.frequency = 1.0 / 500.0
-
-	var dunes := FastNoiseLite.new()
-	dunes.seed = map_seed + 101
-	dunes.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	dunes.fractal_type = FastNoiseLite.FRACTAL_NONE
-	dunes.frequency = 1.0 / DUNE_WAVELENGTH
-
-	var warp_x := FastNoiseLite.new()
-	warp_x.seed = map_seed + 211
-	warp_x.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	warp_x.frequency = 1.0 / 520.0
-
-	var warp_z := FastNoiseLite.new()
-	warp_z.seed = map_seed + 307
-	warp_z.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	warp_z.frequency = 1.0 / 520.0
-
-	var fine := FastNoiseLite.new()
-	fine.seed = map_seed + 409
-	fine.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	fine.fractal_type = FastNoiseLite.FRACTAL_FBM
-	fine.fractal_octaves = 2
-	fine.frequency = 1.0 / 10.0
-
 	var image := Image.create_empty(res, res, false, Image.FORMAT_RF)
 	var inv := 1.0 / float(maxi(res - 1, 1))
 	for py in res:
-		var wz := float(py) * inv * size_m
 		for px in res:
-			var wx := float(px) * inv * size_m
-			# Доменный варп: смещение координат выборки на fbm * ~20 м.
-			var wx2 := wx + warp_x.get_noise_2d(wx, wz) * WARP_AMPLITUDE
-			var wz2 := wz + warp_z.get_noise_2d(wx, wz) * WARP_AMPLITUDE
-			# FBM-подложка: 4 октавы, амплитуда ~6 м.
-			var h := base.get_noise_2d(wx2, wz2) * BASE_AMPLITUDE
-			# Дюнные гребни: анизотропные координаты + ridge-преобразование.
-			var along := (wx2 * wind.x + wz2 * wind.y) * DUNE_ALONG_SCALE
-			var cross := (wx2 * across.x + wz2 * across.y) * DUNE_ACROSS_SCALE
-			var n := clampf(dunes.get_noise_2d(along, cross) * 0.5 + 0.5, 0.0, 1.0)
-			var ridge := pow(1.0 - abs(2.0 * n - 1.0), 2.0)
-			h += ridge * DUNE_AMPLITUDE
-			# Мелкий шум ~0.4 м.
-			h += fine.get_noise_2d(wx, wz) * FINE_AMPLITUDE
-			image.set_pixel(px, py, Color(maxf(h, 0.0), 0.0, 0.0, 1.0))
+			# Координаты мира прежние (пиксель (0,0) = мир (0,0)) — оставлены для
+			# совместимости раскладки; высота обнулена.
+			var _wx := float(px) * inv * size_m
+			var _wz := float(py) * inv * size_m
+			var height := 0.0
+			image.set_pixel(px, py, Color(height, 0.0, 0.0, 1.0))
 	return image
 
 
 ## Нормали из высот (Sobel). RGB8: R=x, G=y, B=z.
+## FLAT-1: у ПЛОСКОЙ карты все высоты равны, поэтому градиенты dx=dz=0 и нормаль
+## ровно (0, 1, 0) — в RGB8 это (0.5, 1.0, 0.5). Деления на амплитуду/min-max
+## здесь нет; шаг сетки spacing защищён от нуля (size_m=0 или res=1).
 static func bake_normal(heightmap: Image, size_m: float = DEFAULT_SIZE_M) -> Image:
 	var res := heightmap.get_width()
 	var spacing := size_m / float(maxi(res - 1, 1))
+	if spacing <= 0.0:
+		spacing = 1.0
 	var image := Image.create_empty(res, res, false, Image.FORMAT_RGB8)
 	for py in res:
 		for px in res:
@@ -103,7 +72,11 @@ static func bake_normal(heightmap: Image, size_m: float = DEFAULT_SIZE_M) -> Ima
 			var h_rd := _h(heightmap, px + 1, py + 1)
 			var dx := ((h_ru + 2.0 * h_r + h_rd) - (h_lu + 2.0 * h_l + h_ld)) / (8.0 * spacing)
 			var dz := ((h_ld + 2.0 * h_d + h_rd) - (h_lu + 2.0 * h_u + h_ru)) / (8.0 * spacing)
-			var n := Vector3(-dx, 1.0, -dz).normalized()
+			# Плоский участок (dx=dz=0) — нормаль строго вверх, без нормализации
+			# вырожденного вектора.
+			var n := Vector3(0.0, 1.0, 0.0)
+			if absf(dx) > 0.000001 or absf(dz) > 0.000001:
+				n = Vector3(-dx, 1.0, -dz).normalized()
 			image.set_pixel(
 				px, py,
 				Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0)
@@ -113,6 +86,11 @@ static func bake_normal(heightmap: Image, size_m: float = DEFAULT_SIZE_M) -> Ima
 
 ## Альбедо: серо-жёлтая база, моттлинг двумя шумами ±10%, тёмные слипфейсы,
 ## лёгкое осветление гребней. Никаких плоских заливок.
+## FLAT-1: делений на амплитуду/min-max здесь нет (моттлинг — шум, высоты входят
+## только в разность h−avg). На ПЛОСКОЙ карте нормали (0,1,0), поэтому
+## «тень склонов» (steep) равна нулю и «осветление гребней» (ridge) — тоже:
+## остаётся ровный цвет по ALBEDO_BASE с моттлингом. Ветка плоского участка
+## вынесена явно, чтобы вырожденная нормаль (ny вне [-1,1]) не дала артефактов.
 static func bake_albedo(heightmap: Image, normal: Image) -> Image:
 	var res := heightmap.get_width()
 	var image := Image.create_empty(res, res, false, Image.FORMAT_RGB8)
@@ -145,17 +123,20 @@ static func bake_albedo(heightmap: Image, normal: Image) -> Image:
 			# Чуть десатурируем — держим серо-жёлтую семью.
 			var luma := c.get_luminance()
 			c = c.lerp(Color(luma, luma, luma, 1.0), 0.18)
-			# Крутые склоны (слипфейсы) темнее.
-			var steep := clampf(1.0 - ny, 0.0, 1.0)
-			var steep_f := smoothstep(0.12, 0.65, steep)
-			c = c * (1.0 - 0.38 * steep_f)
-			# Лёгкое осветление гребней (локальный максимум высоты).
-			var avg := (
-				_h(heightmap, px - 1, py) + _h(heightmap, px + 1, py)
-				+ _h(heightmap, px, py - 1) + _h(heightmap, px, py + 1)
-			) * 0.25
-			var ridge := clampf((h - avg) * 0.6, 0.0, 0.14)
-			c = c * (1.0 + ridge)
+			# FLAT-1: ровная поверхность (нормаль вверх, ny == 1) — «тень склонов»
+			# и «осветление гребней» не считаем вовсе: цвет ровный по ALBEDO_BASE.
+			if ny < 0.999999:
+				# Крутые склоны (слипфейсы) темнее.
+				var steep := clampf(1.0 - ny, 0.0, 1.0)
+				var steep_f := smoothstep(0.12, 0.65, steep)
+				c = c * (1.0 - 0.38 * steep_f)
+				# Лёгкое осветление гребней (локальный максимум высоты).
+				var avg := (
+					_h(heightmap, px - 1, py) + _h(heightmap, px + 1, py)
+					+ _h(heightmap, px, py - 1) + _h(heightmap, px, py + 1)
+				) * 0.25
+				var ridge := clampf((h - avg) * 0.6, 0.0, 0.14)
+				c = c * (1.0 + ridge)
 			image.set_pixel(
 				px, py,
 				Color(clampf(c.r, 0.0, 1.0), clampf(c.g, 0.0, 1.0), clampf(c.b, 0.0, 1.0), 1.0)
