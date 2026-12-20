@@ -1,9 +1,11 @@
 {
   "_meta": {
     "note": "Общие правила боя. Числа — из данных, в коде только формула.",
-    "armor_penetration": "Множитель урона = 1.0 + (пробитие − броня) × armor_step. Ниже armor_min_floor урон 0 (не пробито); выше armor_max_cap обрезается до armor_max_cap."
+    "armor_penetration": "Множитель урона = 1.0 + (пробитие − броня) × armor_step. Ниже armor_min_floor урон 0 (не пробито); выше armor_max_cap обрезается до armor_max_cap.",
+    "ranging": "Пристрелка бойца ЛИЧНАЯ. Обнуляется при смене отряда-цели и когда боец дольше ranging_lost_reset_s секунд ПОДРЯД не может стрелять по цели: не видит ни одного её живого бойца или его цель дальше range_max его оружия. ranging_lost_reset_s = 0 — второе правило выключено (сброс только при смене цели)."
   },
   "armor_step": 0.06,
   "armor_min_floor": 0.5,
-  "armor_max_cap": 1.2
+  "armor_max_cap": 1.2,
+  "ranging_lost_reset_s": 3.0
 }

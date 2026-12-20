@@ -164,8 +164,20 @@ var _shooter_timer := PackedFloat32Array()
 var _shooter_target := PackedInt32Array()
 var _shooter_roll_index := PackedInt32Array()
 ## ПРИСТРЕЛКА — ЛИЧНАЯ у каждого стрелка (пункт 6): число ЗАВЕРШЁННЫХ очередей
-## этого стрелка. Сбрасывается всем при смене цели-отряда (включая потерю цели).
+## этого стрелка. Сбрасывается всем при смене цели-отряда (включая потерю цели)
+## и ЛИЧНО по правилу потери цели (_tick_lost_time).
 var _shooter_bursts := PackedInt32Array()
+## Выдержка ПРАВИЛА ПОТЕРИ ЦЕЛИ, с (data/combat.json: ranging_lost_reset_s).
+## ≤ 0 — правило выключено: пристрелка сбрасывается только при смене цели-отряда.
+var _ranging_lost_reset_s := 0.0
+## ПРАВИЛО ПОТЕРИ ЦЕЛИ: сколько секунд ПОДРЯД боец не может стрелять по цели
+## (не видит ни одного её живого бойца ИЛИ его цель вне дальности его оружия),
+## по индексу бойца. Дольше _ranging_lost_reset_s — личная пристрелка в ноль.
+var _shooter_lost_time := PackedFloat32Array()
+## То же для носителя пулемёта (отдельный таймер: носитель — не стрелок в
+## цикле _tick_shooters). _mg_lost_index — индекс носителя, которому он принадлежит.
+var _mg_lost_time := 0.0
+var _mg_lost_index := -1
 ## Предброски попаданий текущей очереди (int -> PackedByteArray), по стрелку.
 var _shooter_rolls: Dictionary = {}
 ## Видимые стрелку бойцы цели (int -> PackedInt32Array), пересчёт раз в 1 с.
@@ -263,6 +275,9 @@ var _approach_failures: int = 0
 func setup(squad) -> void:
 	var weapons := DataLoader.load_weapons()
 	_weapon_cards = weapons
+	# ПРАВИЛО ПОТЕРИ ЦЕЛИ: выдержка — из общих правил боя (data/combat.json).
+	var combat: Dictionary = DataLoader.load_combat_config()
+	_ranging_lost_reset_s = maxf(float(combat.get("ranging_lost_reset_s", 0.0)), 0.0)
 	var ordinary: String = squad.ordinary_weapon()
 	_rifle = weapons.get(ordinary, {})
 	if _rifle.is_empty():
@@ -289,6 +304,11 @@ func setup(squad) -> void:
 	# 1А: счётчик завершённых очередей КАЖДОГО стрелка (личная пристрелка).
 	_shooter_bursts.resize(count)
 	_shooter_bursts.fill(0)
+	# ПРАВИЛО ПОТЕРИ ЦЕЛИ: таймеры «не могу стрелять по цели» — с нуля.
+	_shooter_lost_time.resize(count)
+	_shooter_lost_time.fill(0.0)
+	_mg_lost_time = 0.0
+	_mg_lost_index = -1
 	# ПУЛЕМЁТ: id и карточка пулемёта ОТРЯДА (первое включённое оружие с
 	# "type": "mg", которое бойцы носят основным), стартовое состояние ленты.
 	_mg_weapon_id = _resolve_mg_weapon(squad, weapons)
@@ -788,6 +808,10 @@ func _tick_shooters(squad, delta: float) -> void:
 			# (та же таблица _shooter_target, но сбрасывать её здесь нельзя).
 			_shooter_phase[index] = PHASE_NOT_ARMED
 			_shooter_rounds[index] = 0
+			# Выключенный/погибший/сменивший оружие боец цель не «теряет»: его
+			# таймер потери цели — в ноль. ПУЛЕМЁТ: у носителя таймер ОТДЕЛЬНЫЙ
+			# (_mg_lost_time), поэтому эта ветка ему не мешает.
+			_shooter_lost_time[index] = 0.0
 			if not _is_mg_carrier(squad, index):
 				_shooter_target[index] = -1
 			continue
@@ -798,6 +822,13 @@ func _tick_shooters(squad, delta: float) -> void:
 		var burst := _card_burst_rounds(card)
 		var interval := _card_burst_interval(card)
 		var phase := int(_shooter_phase[index])
+
+		# ПРАВИЛО ПОТЕРИ ЦЕЛИ: стрелок не видит ни одного врага цели ИЛИ его
+		# цель вне дальности ЕГО оружия — копим таймер; цель есть — сбрасываем.
+		# Считается ДО фазовой логики: таймер обязан копиться при любой фазе.
+		var lost: bool = (not _shooter_has_target(squad, index)) \
+			or (not _shooter_in_weapon_range(squad, index))
+		_tick_lost_time(index, lost, delta)
 
 		if phase == PHASE_NOT_ARMED:
 			# Пункт 2: все стрелки ждут ОБЩЕЕ наведение отделения разом.
@@ -846,8 +877,8 @@ func _tick_shooters(squad, delta: float) -> void:
 			continue
 
 		# ДАЛЬНОСТЬ: цель дальше range_max карточки ОРУЖИЯ СТРЕЛКА — выстрела
-		# нет, патрон НЕ тратится. Цикл и личную пристрелку не сбрасываем: цель
-		# войдёт в дальность — стрельба продолжится с той же очередью и паузой.
+		# нет, патрон НЕ тратится. Цикл не сбрасываем: пристрелка держится, пока
+		# действует выдержка ranging_lost_reset_s, дальше — правило потери цели.
 		if not _shooter_in_weapon_range(squad, index):
 			continue
 
@@ -1069,6 +1100,18 @@ func _tick_mg(squad, delta: float) -> void:
 		_mg_timer = 0.0
 		return
 
+	# ПРАВИЛО ПОТЕРИ ЦЕЛИ (как у стрелков): носитель не видит ни одного
+	# врага цели ИЛИ цель вне дальности пулемёта. Смена носителя — таймер с нуля.
+	if _mg_index != _mg_lost_index:
+		_mg_lost_index = _mg_index
+		_mg_lost_time = 0.0
+	var mg_lost: bool = (not _shooter_has_target(squad, _mg_index)) \
+		or (not _mg_in_weapon_range(squad))
+	_mg_lost_time = _mg_lost_time + delta if mg_lost else 0.0
+	if _ranging_lost_reset_s > 0.0 and _mg_lost_time >= _ranging_lost_reset_s \
+			and _mg_index < _shooter_bursts.size():
+		_shooter_bursts[_mg_index] = 0
+
 	# --- Перезарядка: таймер идёт, лента восстанавливается из запаса ---
 	if _mg_reloading:
 		_mg_reload_timer -= delta
@@ -1104,8 +1147,8 @@ func _tick_mg(squad, delta: float) -> void:
 		return
 
 	# --- ДАЛЬНОСТЬ: цель дальше range_max карточки пулемёта отряда — выстрела нет, лента не
-	# тратится. Цикл, фазу и пристрелку носителя не сбрасываем: цель войдёт в
-	# дальность — стрельба продолжится.
+	# тратится. Цикл и фазу не сбрасываем: пристрелка держится, пока действует
+	# выдержка ranging_lost_reset_s, дальше — правило потери цели.
 	if not _mg_in_weapon_range(squad):
 		return
 
@@ -1541,6 +1584,22 @@ func _shooter_ranging(index: int, card: Dictionary = {}) -> float:
 		step = maxf(float(card.get("ranging_step", 0.0)), 0.0)
 		cap = maxf(float(card.get("ranging_cap", 0.0)), 0.0)
 	return minf(float(_shooter_bursts[index]) * step, cap)
+
+
+## ПРАВИЛО ПОТЕРИ ЦЕЛИ: lost — боец СЕЙЧАС не может стрелять по цели (не видит
+## ни одного её живого бойца ИЛИ его цель вне дальности его оружия). Пока lost —
+## таймер растёт; цель появилась — обнуляется. Таймер достиг
+## _ranging_lost_reset_s — ЛИЧНАЯ пристрелка бойца (пристрелка = число
+## завершённых очередей) обнуляется. Правило выключено (≤ 0) — таймер всегда 0.
+func _tick_lost_time(index: int, lost: bool, delta: float) -> void:
+	if index < 0 or index >= _shooter_lost_time.size():
+		return
+	if not lost or _ranging_lost_reset_s <= 0.0:
+		_shooter_lost_time[index] = 0.0
+		return
+	_shooter_lost_time[index] += delta
+	if _shooter_lost_time[index] >= _ranging_lost_reset_s:
+		_shooter_bursts[index] = 0
 
 
 ## Точность стрелка в ПУНКТАХ: base_accuracy карточки ОТРЯДА (fallback 50).
