@@ -1,0 +1,45 @@
+{
+  "id": "propatria_mg",
+  "name": "Propatria LMG",
+  "type": "mg",
+  "group": "mg",
+  "enabled": true,
+  "caliber": "5,56×45 мм",
+  "tags": [
+    "mg"
+  ],
+  "damage_per_round": 3.0,
+  "muzzle_velocity": 720.0,
+  "fire_rate_rpm": 800,
+  "ap": 7,
+  "aim_time": 1.5,
+  "belt_capacity": 150,
+  "reload_time": 6.0,
+  "spare_belts": 3,
+  "ranging_step": 10.0,
+  "ranging_cap": 20.0,
+  "range_short_end": 250.0,
+  "range_medium_end": 400.0,
+  "range_max": 600.0,
+  "can_fire_on_move": true,
+  "move_penalty": -20.0,
+  "default_fire_mode": "long",
+  "fire_modes": {
+    "long": {
+      "rounds_per_packet": 38,
+      "accuracy_modifier": -20.0,
+      "burst_pause_min": 2.5,
+      "burst_pause_max": 4.0,
+      "morale_damage_on_hit": 0.5
+    },
+    "short": {
+      "rounds_per_packet": 25,
+      "accuracy_modifier": 10.0,
+      "burst_pause_min": 2.5,
+      "burst_pause_max": 4.0,
+      "morale_damage_on_hit": 0.25
+    }
+  },
+  "cover_ignore": 0.0,
+  "_belt_math": "Лента 150 в ПЕР-ВЫСТРЕЛ: short — 25×6 (6 очередей; делится нацело, остатка нет); long — очереди 38+38+38+36 (4 очереди; 38×3=114, остаток 150−114=36 достреливается последней очередью, ничего не стирается)."
+}

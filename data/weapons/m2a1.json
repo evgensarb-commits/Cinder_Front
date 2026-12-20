@@ -1,0 +1,28 @@
+{
+  "id": "m2a1",
+  "name": "M2A1",
+  "type": "rifle",
+  "group": "rifles",
+  "enabled": true,
+  "caliber": "5,56×45 мм",
+  "tags": [
+    "rifle"
+  ],
+  "fire_rate_rpm": 750,
+  "burst_rounds": 3,
+  "burst_pause_min": 0.8,
+  "burst_pause_max": 1.8,
+  "aim_time": 1.0,
+  "muzzle_velocity": 720.0,
+  "damage_per_round": 3.0,
+  "morale_damage_on_hit": 0.25,
+  "ranging_step": 2.5,
+  "ranging_cap": 20.0,
+  "ap": 7,
+  "can_fire_on_move": true,
+  "move_penalty": -10,
+  "range_short_end": 200.0,
+  "range_medium_end": 300.0,
+  "range_max": 500.0,
+  "ammo_per_soldier": 180
+}
