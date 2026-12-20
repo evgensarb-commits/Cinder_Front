@@ -25,6 +25,8 @@ var _combat_director: CombatDirector = null
 var _grid: GridData = null
 ## Юнит-1: стены-заглушки на карте (размечают сетку).
 var _test_walls: TestWalls = null
+## КРАЯ КАРТЫ: полосы своего и вражеского края на земле (только рисунок).
+var _map_edges: MapEdges = null
 ## КАМ-СТАРТ: стартовый вид камеры — ОДИН для всех карт (как на большой 2000×2000:
 ## центр карты, дистанция 700 м, наклон 18°, yaw 0°). Дистанция масштабируется
 ## внутри FreeCameraRig.place_focus (startup_distance_scale), поэтому она не
@@ -168,6 +170,17 @@ func _setup_grid_and_walls(map_size: float, map_dir: String) -> void:
 	world_viewport.add_child(_test_walls)
 	# _ready дочернего узла уже построил стены; вызов идемпотентен.
 	_test_walls.build()
+
+	# КРАЯ КАРТЫ: полосы своего (красно-чёрные) и вражеского (сине-белые) края на
+	# земле. Стороны — данные карты (own_edge_side / enemy_edge_side в map.json),
+	# размер — размер карты. Только рисунок: сетку не размечает, физики нет.
+	_map_edges = MapEdges.new()
+	_map_edges.name = "MapEdges"
+	_map_edges.map_dir = map_dir
+	_map_edges.map_size = map_size
+	world_viewport.add_child(_map_edges)
+	# _ready дочернего узла уже построил полосы; вызов идемпотентен.
+	_map_edges.build()
 
 	# Разметка по группе "grid_obstacles". Стены дополнительно
 	# размечаются напрямую: узлы созданы кодом, и на момент разметки они могут

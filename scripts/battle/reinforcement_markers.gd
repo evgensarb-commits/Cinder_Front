@@ -55,6 +55,10 @@ var controller: Node = null
 var _font: Font = null
 var _selection_active := false
 var _selection_rect := Rect2()
+## РАЗВОРОТ СТРОЯ (зажатая ПКМ): точки будущих центров отрядов на земле.
+## Пусто/active = false — превью не рисуется.
+var _deploy_points: Array = []
+var _deploy_active := false
 
 ## МОРАЛЬ: состояния отряда — те же числа, что у InfantryMorale (STATE_*):
 ## 0 норма, 1 прижат, 2 отступает. Здесь только имена для цвета рамки.
@@ -78,10 +82,20 @@ func set_selection_box(rect: Rect2, active: bool) -> void:
 	queue_redraw()
 
 
+## РАЗВОРОТ СТРОЯ: точки будущих центров отрядов (МИРОВЫЕ, XZ) при зажатой ПКМ.
+## points — точки на земле: первая — точка нажатия, далее — центры по линии строя.
+## active = false — превью убрать. Как у set_selection_box: только запоминаем и
+## просим перерисовку, вся отрисовка — в _draw.
+func set_deploy_preview(points: Array, active: bool) -> void:
+	_deploy_points = points
+	_deploy_active = active
+	queue_redraw()
+
+
 func _process(_delta: float) -> void:
 	if controller == null or DevFlags.no_logic():
 		return
-	if controller.get_squads().is_empty() and not _selection_active:
+	if controller.get_squads().is_empty() and not _selection_active and not _deploy_active:
 		return
 	queue_redraw()
 
@@ -131,6 +145,9 @@ func _draw() -> void:
 	# Рамка выделения рисуется поверх маркеров (под HUD).
 	if _selection_active:
 		_draw_selection_box(_selection_rect)
+	# РАЗВОРОТ СТРОЯ: превью будущих центров — поверх всего (видно и без отрядов).
+	if _deploy_active:
+		_draw_deploy_preview()
 
 
 ## МОРАЛЬ: состояние отряда из его данных (get_morale_state): доля, очки,
@@ -272,3 +289,30 @@ func _draw_selection_box(rect: Rect2) -> void:
 	draw_line(Vector2(x0, y1), Vector2(x0, y1 - arm), C_BOX_BORDER, 2.5)
 	draw_line(Vector2(x1, y1), Vector2(x1 - arm, y1), C_BOX_BORDER, 2.5)
 	draw_line(Vector2(x1, y1), Vector2(x1, y1 - arm), C_BOX_BORDER, 2.5)
+
+
+## РАЗВОРОТ СТРОЯ (зажатая ПКМ): кружки будущих центров отрядов по линии строя.
+## Точки — МИРОВЫЕ (XZ), в экран переводит контроллер (world_to_canvas); кружки
+## ТОНКИЕ, БЕЗ ЗАЛИВКИ — как кружки превью постановки отряда. Первая точка —
+## точка нажатия: рисуется ярче, остальные — тем же цветом мягче.
+func _draw_deploy_preview() -> void:
+	if _deploy_points.is_empty():
+		return
+	for index in range(_deploy_points.size()):
+		var point: Vector3 = _deploy_points[index]
+		var c: Vector2 = controller.world_to_canvas(point)
+		if c == Vector2.INF:
+			continue
+		# Радиус кружка — по проекции реального радиуса круга отряда, но не
+		# меньше читаемого минимума (на дальнем зуме круг — пара пикселей).
+		var radius := 5.0
+		var edge: Vector2 = controller.world_to_canvas(point + Vector3(1.0, 0.0, 0.0))
+		if edge != Vector2.INF:
+			radius = clampf((edge - c).length(), 5.0, 60.0)
+		var col := C_FRAME if index == 0 else Color(C_FRAME.r, C_FRAME.g, C_FRAME.b, 0.7)
+		draw_arc(c, radius, 0.0, TAU, 32, col, 1.0, true)
+		# Точка нажатия — перекрестие, чтобы центр строя читался однозначно.
+		if index == 0:
+			var tick := radius * 0.6
+			draw_line(c - Vector2(tick, 0.0), c + Vector2(tick, 0.0), col, 1.0)
+			draw_line(c - Vector2(0.0, tick), c + Vector2(0.0, tick), col, 1.0)

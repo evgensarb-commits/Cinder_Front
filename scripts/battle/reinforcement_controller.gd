@@ -76,6 +76,10 @@ var _camera: Camera3D = null
 var _world_viewport: SubViewport = null
 var _hud: BattleHUD = null
 var _map_size := 2000.0
+## КРАЯ КАРТЫ: узел полос краёв (MapEdges, группа "map_edges"). Поле публичное —
+## узел создаётся в battle.gd и кладётся в WorldViewport; контроллер его НЕ
+## ищет по дереву сам, а берёт через own_edge_point() по группе.
+var map_edges: Node = null
 
 var _squad_def: Dictionary = {}
 var _footprint_radius := InfantrySquad.DEFAULT_FOOTPRINT_RADIUS
@@ -127,6 +131,41 @@ var _last_right_click_pos := Vector2.ZERO
 var _last_right_click_squad: InfantrySquad = null
 ## Стадия 4A: третий курсор — тревожно-красные «уголки» над врагом.
 var _hover_enemy_cursor: ImageTexture = null
+
+## РАЗВОРОТ СТРОЯ И ПЛОТНОСТЬ (зажатая ПКМ по земле при выделении ≥2 своих):
+## пока ПКМ зажата, приказ НЕ отдаётся — мышь задаёт угол строя и шаг ряда.
+var _rmb_active := false
+## Точка нажатия ПКМ (canvas HUD) — начало отсчёта угла и расстояния.
+var _rmb_press_pos := Vector2.ZERO
+## Мировая точка нажатия (XZ): угол считается от неё, приказ — в неё.
+var _rmb_press_world := Vector3.ZERO
+## Читается ли земля под точкой нажатия (иначе угол/шаг не трогаем).
+var _rmb_has_world := false
+## Очередь приказов (Shift при нажатии).
+var _rmb_queue := false
+## Режим плотности (Ctrl ЗАЖАТ прямо сейчас): шаг ряда вместо угла. Пересчитывается
+## на каждом обновлении тяги по фактическому состоянию клавиши, поэтому Ctrl можно
+## нажать/отпустить посреди тяги — режим переключится сразу.
+var _rmb_density_mode := false
+## Угол поворота строя, рад: 0 — ряд перпендикулярен направлению движения.
+var _rmb_angle := 0.0
+## Шаг ряда между центрами отрядов, м.
+var _rmb_spacing := 0.0
+## Время нажатия ПКМ (мс) — короткий клик отдаёт приказ как раньше.
+var _rmb_press_ms := 0
+
+## РАЗВОРОТ СТРОЯ: порог «мышь не отходила» (px) и время короткого клика, с.
+## Те же числа, что у рамки выделения (DRAG_THRESHOLD) и двойного ПКМ.
+const RMB_CLICK_MS := 300
+## Предел шага ряда между центрами, м: минимум — плотное построение (круги
+## вплотную = 2 × радиус), максимум — из ТЗ.
+const RMB_SPACING_MAX := 100.0
+## Полкруга — предел нормализации угла строя, рад.
+const RMB_HALF_TURN := PI
+## РАЗВОРОТ СТРОЯ: допуск сравнения при ЯВНО заданном шаге ряда. Точки ряда
+## стоят РОВНО на шаг друг от друга, и строгое «<» из-за округления отвергало бы
+## соседнюю позицию — шаг молча удваивался бы.
+const SEPARATION_EPSILON := 0.001
 
 
 func _ready() -> void:
@@ -196,6 +235,16 @@ func _process(_delta: float) -> void:
 	# PROCESS_MODE_ALWAYS, значит страховка срабатывает и на паузе.
 	if _pressing and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_end_drag(_mouse_canvas)
+	# РАЗВОРОТ СТРОЯ: та же страховка для ПКМ. Событие «отпущена ПКМ» может не
+	# дойти (его съедает панель HUD/оверлей, при потере фокуса окна его нет) —
+	# тогда тяга закрылась бы навсегда. Сверяемся с фактическим состоянием кнопки.
+	if _rmb_active and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		# На паузе приказ не отдаём (то же правило, что у ветки ПКМ) — только
+		# закрываем тягу и убираем превью.
+		if get_tree().paused:
+			cancel_formation_drag()
+		else:
+			_finish_formation_drag(_mouse_canvas)
 	# UI-5: курсор следует за камерой/мышью и вне движения мыши (камера едет
 	# W/колесом — наведённый отряд меняется). В режиме вызова и на паузе
 	# (меню/журнал) состояние курсора не трогаем.
@@ -226,6 +275,8 @@ func _set_hovered(squad: InfantrySquad) -> void:
 
 
 ## Стадия 2: удалить с поля отряды, в которых не осталось живых бойцов.
+## ЭВАКУАЦИЯ: тем же путём уходит отряд, завершивший стоянку у своего края
+## (InfantrySquad.evacuation_finished) — бойцы живы, но отряд покинул поле.
 ## Возвращает число удалённых за вызов. Порядок для каждого отряда:
 ## (1) снять выделение и закрыть панель HUD, убрать из списка выделенных;
 ## (2) сбросить наведение; (3) снять с учёта директора; (4) queue_free узла;
@@ -238,7 +289,8 @@ func process_wiped_squads() -> int:
 		if squad == null or not is_instance_valid(squad):
 			_squads.remove_at(index)
 			continue
-		if squad.has_alive_soldiers():
+		var evacuated := squad.evacuation_finished()
+		if squad.has_alive_soldiers() and not evacuated:
 			continue
 		# (1) выделение и панель
 		var was_selected := squad == _selected
@@ -271,7 +323,10 @@ func process_wiped_squads() -> int:
 			_hud.unwatch_squad(squad)
 		# (4) узел отряда и (5) список
 		_squads.remove_at(index)
-		print("[СТАДИЯ 2] отряд '%s' уничтожен — удалён с поля" % squad.squad_id)
+		if evacuated:
+			print("[МОРАЛЬ] отряд '%s' эвакуирован — удалён с поля" % squad.squad_id)
+		else:
+			print("[СТАДИЯ 2] отряд '%s' уничтожен — удалён с поля" % squad.squad_id)
 		squad.queue_free()
 		removed += 1
 	return removed
@@ -508,6 +563,58 @@ func map_size() -> float:
 	return _map_size
 
 
+## ЭВАКУАЦИЯ: мировая точка СЕРЕДИНЫ СВОЕГО края карты (та же сторона, что
+## рисуется полосой своего края) — цель ухода с поля. Сторону и координату знает
+## узел краёв (MapEdges.own_edge_point, сторона из own_edge_side карты). Узел
+## ищется ТОЛЬКО по группе "map_edges" (в _ready MapEdges её ставит) — по дереву
+## контроллер ничего не обходит. Узла нет или точка не определена — Vector3.INF:
+## вызывающий берёт запасной вариант.
+func own_edge_point() -> Vector3:
+	if map_edges == null or not is_instance_valid(map_edges):
+		var tree := get_tree()
+		if tree != null:
+			map_edges = tree.get_first_node_in_group("map_edges")
+	if map_edges == null or not is_instance_valid(map_edges):
+		return Vector3.INF
+	if not map_edges.has_method("own_edge_point"):
+		return Vector3.INF
+	return map_edges.own_edge_point()
+
+
+## ЭВАКУАЦИЯ / ОТСТУПЛЕНИЕ: точка кромки СВОЕЙ СТОРОНЫ карты, ближайшая к точке
+## point: enemy = false — свой край (own_edge_side карты), true — вражеский
+## (enemy_edge_side). inset — отступ от кромки ВНУТРЬ карты, м (0 — точка ровно на
+## линии полосы). Сторону и геометрию кромки знает узел краёв
+## (MapEdges.nearest_edge_point); узел ищется ТОЛЬКО по группе "map_edges".
+## Vector3.INF — узла краёв нет или точка не определена: вызывающий берёт
+## запасной вариант.
+func edge_point_for(point: Vector3, enemy: bool, inset: float = 0.0) -> Vector3:
+	if map_edges == null or not is_instance_valid(map_edges):
+		var tree := get_tree()
+		if tree != null:
+			map_edges = tree.get_first_node_in_group("map_edges")
+	if map_edges == null or not is_instance_valid(map_edges):
+		return Vector3.INF
+	if not map_edges.has_method("nearest_edge_point"):
+		return Vector3.INF
+	return map_edges.nearest_edge_point(point, enemy, inset)
+
+
+## ЭВАКУАЦИЯ / ОТСТУПЛЕНИЕ: ближайшая к ОТРЯДУ точка кромки ЕГО СТОРОНЫ карты.
+## Признак стороны — team отряда: "player" → свой край (own_edge_side карты),
+## "enemy" → вражеский (enemy_edge_side). Отряду точку отдают отряд и механика
+## морали, поэтому сторону края выбирает ЗДЕСЬ контроллер — захардкоженных
+## направлений краёв у них нет. inset — отступ от кромки внутрь карты, м.
+## Vector3.INF — узла краёв нет/точка не определена (вызывающий берёт запасной
+## вариант).
+func squad_edge_point(squad, inset: float = 0.0) -> Vector3:
+	if squad == null or not is_instance_valid(squad):
+		return Vector3.INF
+	if not squad.has_method("get_center"):
+		return Vector3.INF
+	return edge_point_for(squad.get_center(), String(squad.team) == "enemy", inset)
+
+
 func get_selected_squad() -> InfantrySquad:
 	return _selected
 
@@ -603,6 +710,8 @@ func begin_placement() -> bool:
 		return false
 	clear_selection()
 	_reset_drag()
+	# РАЗВОРОТ СТРОЯ: начало постановки отряда отменяет тягу ПКМ.
+	cancel_formation_drag()
 	_placing = true
 	_set_hovered(null)
 	_paused_by_placement = true
@@ -651,6 +760,9 @@ func select_squad(squad: InfantrySquad) -> void:
 ## UI-5: выделить группу отрядов (рамка ЛКМ). primary — главный для нижней
 ## полосы; остальные тоже подсвечиваются (Selected).
 func select_squads(squads: Array, primary: InfantrySquad = null) -> void:
+	# РАЗВОРОТ СТРОЯ: смена выделения (в т.ч. ЛКМ во время тяги ПКМ) отменяет
+	# тягу — состав группы мог измениться, строй пересчитывать не по чему.
+	cancel_formation_drag()
 	var clean: Array = []
 	for squad in squads:
 		if squad != null and is_instance_valid(squad) and not clean.has(squad):
@@ -730,6 +842,21 @@ func sprint_selected() -> bool:
 	var applied := false
 	for squad in _player_selected_squads():
 		if squad.start_sprint():
+			applied = true
+	if applied:
+		refresh_selected_ui()
+	return applied
+
+
+## ЭВАКУАЦИЯ: ЭВАК выделенных отрядов (кнопка HUD «ЭВАК»).
+## ГРУППОВОЕ действие: эвакуацию получает КАЖДЫЙ выделенный отряд СВОЕЙ стороны.
+## Цель — ближайшая точка СВОЕГО края карты: её считает сам отряд
+## (InfantrySquad.start_evacuation), здесь только раздача приказа. true —
+## эвакуация началась хотя бы у одного отряда.
+func start_evacuation_selected() -> bool:
+	var applied := false
+	for squad in _player_selected_squads():
+		if squad.start_evacuation():
 			applied = true
 	if applied:
 		refresh_selected_ui()
@@ -818,6 +945,12 @@ func handle_input(event: InputEvent) -> bool:
 		if _placing:
 			_update_preview(_mouse_canvas)
 			return true
+		# РАЗВОРОТ СТРОЯ: пока ПКМ зажата — мышь задаёт угол строя (без Ctrl)
+		# либо шаг ряда (с Ctrl). Режим читается по ФАКТИЧЕСКОМУ состоянию Ctrl
+		# внутри _update_formation_drag. Приказ ещё не отдан.
+		if _rmb_active:
+			_update_formation_drag(motion.position)
+			return true
 		if _pressing:
 			# UI-5: зажатая ЛКМ → рамка выделения после порога.
 			if not _dragging and motion.position.distance_to(_press_pos) > DRAG_THRESHOLD:
@@ -867,7 +1000,18 @@ func handle_input(event: InputEvent) -> bool:
 			if enemy != null:
 				return _issue_attack_order(enemy, mb.position, mb.shift_pressed,
 					mb.double_click)
+			# РАЗВОРОТ СТРОЯ: ПКМ по земле при выделении ≥2 своих отрядов —
+			# приказ НЕ отдаём, начинаем тягу (угол строя / плотность).
+			# Выделен один отряд — приказ сразу, как раньше.
+			if _begin_formation_drag(mb.position, mb.shift_pressed):
+				return true
 			return _issue_move_order(mb.position, mb.shift_pressed)
+		if mb.button_index == MOUSE_BUTTON_RIGHT and not mb.pressed:
+			# РАЗВОРОТ СТРОЯ: отпускание ПКМ — отдать отложенный приказ.
+			if _rmb_active:
+				_mouse_canvas = mb.position
+				return _finish_formation_drag(mb.position)
+			return false
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
 				_mouse_canvas = mb.position
@@ -881,6 +1025,16 @@ func handle_input(event: InputEvent) -> bool:
 
 	if event is InputEventKey:
 		var key := event as InputEventKey
+		# РАЗВОРОТ СТРОЯ: Ctrl нажат/отпущен ПОСРЕДИ тяги ПКМ — режим меняется
+		# сразу, без движения мыши: пересчитываем тягу по текущей позиции курсора
+		# (режим внутри читается из Input.is_key_pressed(KEY_CTRL)).
+		if _rmb_active and key.keycode == KEY_CTRL:
+			_update_formation_drag(get_viewport().get_mouse_position())
+			return true
+		# РАЗВОРОТ СТРОЯ: Esc отменяет тягу ПКМ (превью убрать, приказ не отдавать).
+		if key.pressed and not key.echo and key.keycode == KEY_ESCAPE and _rmb_active:
+			cancel_formation_drag()
+			return true
 		if _placing and key.pressed and not key.echo and key.keycode == KEY_ESCAPE:
 			cancel_placement()
 			return true
@@ -905,6 +1059,147 @@ func handle_input(event: InputEvent) -> bool:
 	return false
 
 
+## РАЗВОРОТ СТРОЯ И ПЛОТНОСТЬ (зажатая ПКМ по земле, выделено ≥2 своих отрядов):
+## приказ НЕ отдаётся, пока ПКМ зажата. Мышь задаёт:
+##   • без Ctrl — УГОЛ строя (ряд поворачивается относительно направления
+##     «отряд → точка нажатия»);
+##   • с Ctrl  — ШАГ ряда (плотность): расстояние от точки нажатия до мыши в
+##     метрах, кламп [2 × радиус круга отряда … RMB_SPACING_MAX].
+## РЕЖИМ НЕ ФИКСИРУЕТСЯ ЗДЕСЬ: он читается на каждом обновлении тяги по
+## фактическому состоянию клавиши Ctrl (_update_formation_drag), поэтому Ctrl
+## можно нажать/отпустить посреди тяги. Начальный угол 0, шаг не задан.
+## true — тяга начата (выделенных своих ≥2, земля под курсором читается).
+func _begin_formation_drag(mouse_canvas: Vector2, queue: bool) -> bool:
+	var own := _player_selected_squads()
+	if own.size() < 2:
+		return false
+	var point: Variant = _ground_point_at(mouse_canvas, 0.0)
+	if point == null:
+		# Земля не читается — не начинаем: приказ уйдёт как раньше, при отпускании.
+		return false
+	_rmb_active = true
+	_rmb_press_pos = mouse_canvas
+	var pressed_world: Vector3 = point
+	_rmb_press_world = pressed_world
+	_rmb_has_world = true
+	_rmb_queue = queue
+	_rmb_angle = 0.0
+	# Шаг НЕ задаём: -1 = обычный шаг ряда (_spread_move_points). Явное значение
+	# появится только в режиме плотности (Ctrl) — иначе короткий клик и тяга без
+	# Ctrl дали бы разный шаг при одном и том же намерении игрока.
+	_rmb_spacing = -1.0
+	_rmb_press_ms = Time.get_ticks_msec()
+	_sync_deploy_preview()
+	return true
+
+
+## РАЗВОРОТ СТРОЯ: мышь движется при зажатой ПКМ (и Ctrl нажат/отпущен посреди
+## тяги — обработчик клавиши зовёт сюда же, с текущей позицией мыши).
+## РЕЖИМ ЧИТАЕТСЯ ЗДЕСЬ по ФАКТИЧЕСКОМУ состоянию клавиши Ctrl
+## (Input.is_key_pressed), а не по состоянию на момент нажатия ПКМ: игрок может
+## переключаться посреди тяги.
+##   • без Ctrl — угол строя: вектор «точка нажатия → мышь» в мире, повёрнутый
+##     относительно направления «отряд → точка нажатия». Заданный ранее шаг при
+##     этом СОХРАНЯЕТСЯ (поворот шаг не трогает);
+##   • с Ctrl  — шаг ряда по расстоянию в метрах (кламп [2 × радиус …
+##     RMB_SPACING_MAX]). Строй при этом НЕ поворачивается: _rmb_angle не меняем.
+## Земля под мышью не читается — угол/шаг НЕ меняем (прежнее значение).
+func _update_formation_drag(mouse_canvas: Vector2) -> void:
+	if not _rmb_active or not _rmb_has_world:
+		return
+	var point: Variant = _ground_point_at(mouse_canvas, 0.0)
+	if point == null:
+		return
+	var world: Vector3 = point
+	var own := _player_selected_squads()
+	if own.is_empty():
+		return
+	var from: Vector3 = own[0].get_center()
+	var radius: float = own[0].get_footprint_radius()
+	_rmb_density_mode = Input.is_key_pressed(KEY_CTRL)
+	if _rmb_density_mode:
+		# Плотность: расстояние от точки нажатия до мыши в метрах. Минимум —
+		# круги вплотную (2 × радиус), максимум — RMB_SPACING_MAX.
+		var distance := Vector2(world.x - _rmb_press_world.x,
+			world.z - _rmb_press_world.z).length()
+		_rmb_spacing = clampf(distance, radius * 2.0, RMB_SPACING_MAX)
+	else:
+		# Угол: направление «точка нажатия → мышь» относительно направления
+		# «отряд → точка нажатия». Оба вектора — в плоскости XZ, угол берём в
+		# соглашении Vector2(x, z).angle() = atan2(z, x).
+		var drag := Vector2(world.x - _rmb_press_world.x, world.z - _rmb_press_world.z)
+		var forward := Vector2(_rmb_press_world.x - from.x, _rmb_press_world.z - from.z)
+		if drag.length_squared() > 0.000001 and forward.length_squared() > 0.000001:
+			# Знак: в этом соглашении поворот на +Δφ в плоскости XZ соответствует
+			# повороту вокруг +Y на −Δφ, поэтому берём разность «forward − drag» —
+			# тогда _rmb_angle сразу равен повороту вокруг нормали земли и строй
+			# следует за мышью, а не против неё.
+			_rmb_angle = wrapf(forward.angle() - drag.angle(),
+				-RMB_HALF_TURN, RMB_HALF_TURN)
+	_sync_deploy_preview()
+
+
+## РАЗВОРОТ СТРОЯ: отпущена ПКМ — отдать отложенный приказ с углом и шагом.
+## Точка приказа — МИРОВАЯ ТОЧКА НАЖАТИЯ (не отпускания): строй поворачивается
+## ВОКРУГ неё, отряд идёт туда, где игрок нажал. Короткий клик (мышь не отходила
+## и время меньше RMB_CLICK_MS) — приказ как раньше: угол 0, обычный шаг.
+## Превью убирается в любом случае.
+func _finish_formation_drag(mouse_canvas: Vector2) -> bool:
+	var queue := _rmb_queue
+	var angle := _rmb_angle
+	var spacing := _rmb_spacing
+	var target := _rmb_press_world
+	var short_click := (
+		mouse_canvas.distance_to(_rmb_press_pos) <= DRAG_THRESHOLD
+		and Time.get_ticks_msec() - _rmb_press_ms < RMB_CLICK_MS)
+	_rmb_active = false
+	_rmb_has_world = false
+	_clear_deploy_preview()
+	if short_click:
+		angle = 0.0
+		spacing = -1.0
+	return _issue_move_order_at(target, queue, angle, spacing)
+
+
+## РАЗВОРОТ СТРОЯ: отмена тяги (Esc, режим постановки отряда, выделение ушло):
+## превью убрать, приказ не отдавать.
+func cancel_formation_drag() -> void:
+	if not _rmb_active:
+		return
+	_rmb_active = false
+	_rmb_has_world = false
+	_clear_deploy_preview()
+
+
+## РАЗВОРОТ СТРОЯ: превью будущих центров отрядов — точки по линии строя вокруг
+## ТОЧКИ НАЖАТИЯ. Считаются ТЕМ ЖЕ кодом, что и настоящий приказ
+## (_spread_move_points), поэтому кружки совпадают с тем, куда отряды пойдут.
+func _sync_deploy_preview() -> void:
+	if _markers == null or not is_instance_valid(_markers):
+		return
+	if not _rmb_active or not _rmb_has_world:
+		_markers.set_deploy_preview([], false)
+		return
+	var own := _player_selected_squads()
+	if own.size() < 2:
+		_markers.set_deploy_preview([], false)
+		return
+	var points: Array = _spread_move_points(
+		own, _rmb_press_world, _rmb_angle, _rmb_spacing)
+	var preview: Array = []
+	for candidate in points:
+		if candidate == null:
+			continue
+		var flat: Vector3 = candidate
+		preview.append(Vector3(flat.x, 0.0, flat.z))
+	_markers.set_deploy_preview(preview, not preview.is_empty())
+
+
+func _clear_deploy_preview() -> void:
+	if _markers != null and is_instance_valid(_markers):
+		_markers.set_deploy_preview([], false)
+
+
 ## Юнит-1: приказ движения по точке под курсором. Shift — в очередь.
 ## Земля ищется математическим пересечением луча камеры с плоскостью y=0
 ## (_ground_point_at), физический raycast НЕ используется.
@@ -914,6 +1209,19 @@ func handle_input(event: InputEvent) -> bool:
 ## _spread_move_points) — первый отряд идёт в точку клика, остальные получают
 ## точки перпендикулярно направлению движения.
 func _issue_move_order(mouse_canvas: Vector2, queue: bool) -> bool:
+	var point: Variant = _ground_point_at(mouse_canvas, 0.0)
+	if point == null:
+		return false
+	var target: Vector3 = point
+	return _issue_move_order_at(target, queue, 0.0, -1.0)
+
+
+## РАЗВОРОТ СТРОЯ: приказ движения в ГОТОВУЮ мировую точку с углом строя и шагом
+## ряда. angle_rad — поворот ряда от перпендикуляра к направлению движения;
+## spacing < 0 — обычный шаг (1.5 × диаметр круга отряда). Остальное — как у
+## _issue_move_order: приказ получает каждый выделенный свой отряд.
+func _issue_move_order_at(target: Vector3, queue: bool, angle_rad: float,
+		spacing: float) -> bool:
 	var own: Array = []
 	for squad in _selected_list:
 		if _is_player_squad(squad):
@@ -923,11 +1231,7 @@ func _issue_move_order(mouse_canvas: Vector2, queue: bool) -> bool:
 			print("[ЮНИТ-1] приказ движения отклонён: выделен враг")
 			return true
 		return false
-	var point: Variant = _ground_point_at(mouse_canvas, 0.0)
-	if point == null:
-		return false
-	var target: Vector3 = point
-	var points: Array = _spread_move_points(own, target)
+	var points: Array = _spread_move_points(own, target, angle_rad, spacing)
 	var issued := 0
 	# Отклонённые отряды с причиной: печатаем сводкой после раздачи приказов.
 	var rejected: Array[String] = []
@@ -959,31 +1263,43 @@ func _issue_move_order(mouse_canvas: Vector2, queue: bool) -> bool:
 	return true
 
 
-## Точки приказа для ГРУППЫ отрядов: первый идёт в точку клика, остальные — рядом,
-## РЯДОМ ПЕРПЕНДИКУЛЯРНО направлению движения (от текущего центра первого отряда
-## к точке клика; нулевой вектор — ось X мира). Шаг = 1.5 × диаметр круга отряда
-## (get_footprint_radius() * 2.0). Порядок — поочерёдно в обе стороны от центра:
-## 0, +1, −1, +2, −2… (индекс отряда в выделении).
+## Точки приказа для ГРУППЫ отрядов: ряд перпендикулярно направлению движения
+## (от текущего центра первого отряда к точке клика; нулевой вектор — ось X мира).
+## Шаг = 1.5 × диаметр круга отряда (get_footprint_radius() * 2.0 * 1.5). Порядок —
+## поочерёдно в обе стороны от точки приказа: 0, +1, −1, +2, −2… — отряд берёт
+## СВОЮ позицию ряда СТРОГО ПО ИНДЕКСУ в выделении (индекс 0 — точка приказа).
+## Перебора «первой свободной позиции по ряду» НЕТ: иначе отряды менялись бы
+## местами в строю при малейшем движении мыши.
 ##
-## ЗАНЯТОСТЬ (фикс «приказ доходит только до одного отряда»): точка годится не
-## только когда клетка свободна по сетке, но и когда она не занята ДРУГИМ отрядом.
-## Занятые центры — центры ВСЕХ отрядов на поле (_squads, не только выделенных)
-## плюс точки, УЖЕ назначенные в этом приказе. Точка занята, если расстояние от неё
-## до занятого центра меньше 1.5 × диаметр круга отряда (радиус × 3.0). Поэтому
-## назначенные точки попарно разнесены не меньше чем на 1.5 × диаметр и не
-## дублируются: у каждого отряда своя точка.
+## ЗАНЯТОСТЬ: точка годится не только когда клетка свободна по сетке, но и когда
+## она не занята ДРУГИМ отрядом. Занятые центры — центры НЕВЫДЕЛЕННЫХ отрядов
+## поля (выделенные сами уйдут с текущих мест, их центры в занятость не входят:
+## иначе при повороте ряд проходил бы через позиции выделенных и точки «скакали»)
+## плюс точки, УЖЕ назначенные в этом приказе. Точка занята, если расстояние от
+## неё до занятого центра меньше 1.5 × диаметр круга отряда (радиус × 3.0) с
+## допуском SEPARATION_EPSILON. Поэтому назначенные точки попарно разнесены не
+## меньше чем на 1.5 × диаметр и не дублируются: у каждого отряда своя точка.
 ##
-## Подбор точки для отряда: перебор позиций по ряду (offset 0, +1, −1, +2, −2…
-## до ±(число отрядов в приказе + 4)) и ПЕРВАЯ позиция, которая (1) свободна по
-## сетке (not is_block_move, is_clearance_free) и (2) не занята. Если в ряду такой
-## нет — ближайшая клиренс-свободная и не занятая клетка от исходной точки
-## (nearest_clearance_free_cell, затем кольца). null в результате — свободного
-## места рядом нет, отряд остаётся на месте. Проверки — только по сетке GridData
-## и математике, без рейкастов и PhysicsServer.
-func _spread_move_points(squads: Array, target: Vector3) -> Array:
+## Если СВОЯ точка отряда не годится (blockMove, круг не влезает по клиренсу,
+## занята невыделенным отрядом или уже назначенной точкой) — сдвигается ТОЛЬКО
+## эта точка: сначала ближайшая клиренс-свободная клетка от неё, затем, если та
+## занята, поиск по расширяющимся кольцам вокруг НЕЁ (_nearest_free_move_point
+## от точки ЭТОГО отряда, не от точки приказа). Соседние точки ряда не трогаются.
+## null в результате — свободного места рядом с точкой отряда нет, отряд остаётся
+## на месте. Проверки — только по сетке GridData и математике, без рейкастов и
+## PhysicsServer.
+##
+## РАЗВОРОТ СТРОЯ: angle_rad — поворот ряда вокруг нормали земли, рад (0 — ряд
+## перпендикулярен направлению движения, как было). spacing > 0 — шаг между
+## центрами в ряду, м (зажатая ПКМ с Ctrl); spacing < 0 — обычный шаг
+## (1.5 × диаметр круга отряда).
+func _spread_move_points(squads: Array, target: Vector3, angle_rad: float = 0.0,
+		spacing: float = -1.0) -> Array:
 	var result: Array = []
 	var first: InfantrySquad = squads[0]
 	var step := first.get_footprint_radius() * 2.0 * 1.5
+	if spacing > 0.0:
+		step = spacing
 	var origin: Vector3 = first.get_center()
 	var direction := Vector3(target.x - origin.x, 0.0, target.z - origin.z)
 	if direction.length_squared() < 0.000001:
@@ -991,39 +1307,48 @@ func _spread_move_points(squads: Array, target: Vector3) -> Array:
 	direction = direction.normalized()
 	# Перпендикуляр к направлению движения: +side — вправо от курса, −side — влево.
 	var side := Vector3(-direction.z, 0.0, direction.x)
-	# Занятые центры: центры ВСЕХ отрядов поля + назначенные в этом приказе точки.
-	var occupied: Array = _occupied_centers()
-	# Предел перебора по ряду: ±(число отрядов в приказе + 4) позиций.
-	var limit := squads.size() + 4
+	# РАЗВОРОТ СТРОЯ: ряд поворачивается на angle_rad вокруг нормали земли.
+	if not is_zero_approx(angle_rad):
+		side = side.rotated(Vector3.UP, angle_rad)
+	# Занятые центры: центры НЕВЫДЕЛЕННЫХ отрядов поля + назначенные в этом приказе.
+	var occupied: Array = _occupied_centers(squads)
+	# Мера занятости — шаг ряда: обычный (1.5 × диаметр) или явный (плотность).
+	# Допуск SEPARATION_EPSILON применяется всегда (_is_occupied), иначе соседние
+	# точки ряда на расстоянии ровно в шаг браковались бы из-за округления.
 	for index in range(squads.size()):
 		var squad: InfantrySquad = squads[index]
-		var assigned: Variant = null
-		for probe in range(limit + 1):
-			var offset := 0.0
-			if probe > 0:
-				var ring := float((probe + 1) / 2)
-				offset = ring if probe % 2 == 1 else -ring
-			var candidate: Variant = _free_move_point(
-				target + side * (offset * step), squad, occupied)
-			if candidate != null:
-				assigned = candidate
-				break
+		# СВОЯ позиция ряда строго по индексу отряда в выделении.
+		var point := target + side * (_row_offset(index) * step)
+		var assigned: Variant = _free_move_point(point, squad, occupied, step)
 		if assigned == null:
-			# В ряду свободного места нет — ближайшая свободная клетка от точки клика.
-			assigned = _nearest_free_move_point(target, squad, occupied)
+			# Точка не годится — сдвигаем ТОЛЬКО её: ближайшая клиренс-свободная
+			# клетка от неё, затем кольца вокруг неё же. Ряд не трогаем.
+			assigned = _nearest_free_move_point(point, squad, occupied, step)
 		if assigned != null:
 			occupied.append(assigned)
 		result.append(assigned)
 	return result
 
 
+## Позиция отряда в ряду по его индексу в выделении: 0, +1, −1, +2, −2… (шаг —
+## step). Нулевой индекс — точка приказа (первый отряд идёт в точку клика).
+static func _row_offset(index: int) -> float:
+	if index <= 0:
+		return 0.0
+	var ring := float((index + 1) / 2)
+	return ring if index % 2 == 1 else -ring
+
+
 ## Точка приказа для отряда: годится, если её клетка не blockMove, круг радиуса
 ## отряда влезает в неё (is_clearance_free) и точка не занята другим отрядом или
 ## уже назначенной точкой (см. _is_occupied). null — точка не годится, вызывающий
-## код берёт следующую позицию ряда либо ближайшую свободную клетку.
-func _free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array) -> Variant:
+## сдвигает ТОЛЬКО эту точку (см. _nearest_free_move_point).
+## separation — минимальное расстояние между центрами (шаг ряда: обычный или
+## плотный); меньше нуля — обычная мера (радиус × 3.0).
+func _free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array,
+		separation: float = -1.0) -> Variant:
 	var flat := Vector3(point.x, 0.0, point.z)
-	if _is_occupied(flat, squad, occupied):
+	if _is_occupied(flat, squad, occupied, separation):
 		return null
 	if _grid == null:
 		return flat
@@ -1034,20 +1359,23 @@ func _free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array) -> 
 	return null
 
 
-## Ближайшая к точке приказа клетка, где круг отряда влезает (клиренс) и которая
-## не занята другим отрядом/назначенной точкой. Сначала — как раньше,
-## nearest_clearance_free_cell от исходной клетки; если она занята, ищем по
-## расширяющимся кольцам клеток вокруг исходной. null — рядом такой клетки нет.
-func _nearest_free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array) -> Variant:
+## Ближайшая к точке ОТРЯДА клетка, где круг отряда влезает (клиренс) и которая
+## не занята другим отрядом/назначенной точкой. Зовётся, когда СВОЯ позиция ряда
+## не годится: сдвигается только эта точка, соседние точки ряда не трогаются.
+## Сначала — как раньше, nearest_clearance_free_cell от исходной клетки; если она
+## занята, ищем по расширяющимся кольцам клеток вокруг исходной. null — рядом
+## такой клетки нет.
+func _nearest_free_move_point(point: Vector3, squad: InfantrySquad, occupied: Array,
+		separation: float = -1.0) -> Variant:
 	var flat := Vector3(point.x, 0.0, point.z)
 	if _grid == null:
-		return null if _is_occupied(flat, squad, occupied) else flat
+		return null if _is_occupied(flat, squad, occupied, separation) else flat
 	var radius: float = squad.get_footprint_radius()
 	var cell: Vector2i = _grid.world_to_cell(flat)
 	var adjusted: Vector2i = _grid.nearest_clearance_free_cell(cell, radius)
 	if adjusted != GridData.NO_CELL:
 		var candidate: Vector3 = _grid.cell_center(adjusted)
-		if not _is_occupied(candidate, squad, occupied):
+		if not _is_occupied(candidate, squad, occupied, separation):
 			return candidate
 	# Клетка занята отрядом/назначенной точкой — ищем по кольцам вокруг исходной.
 	for ring in range(1, NEAREST_FREE_RINGS + 1):
@@ -1063,7 +1391,7 @@ func _nearest_free_move_point(point: Vector3, squad: InfantrySquad, occupied: Ar
 				if not _grid.is_clearance_free(probe, radius):
 					continue
 				var probe_point: Vector3 = _grid.cell_center(probe)
-				if _is_occupied(probe_point, squad, occupied):
+				if _is_occupied(probe_point, squad, occupied, separation):
 					continue
 				var distance := probe_point.distance_squared_to(flat)
 				if distance < best_distance:
@@ -1074,12 +1402,17 @@ func _nearest_free_move_point(point: Vector3, squad: InfantrySquad, occupied: Ar
 	return null
 
 
-## Занятые центры: центры ВСЕХ отрядов на поле (не только выделенных), плоские
-## (y = 0) — расстояния считаются в плоскости XZ.
-func _occupied_centers() -> Array:
+## Занятые центры: центры НЕВЫДЕЛЕННЫХ отрядов поля, плоские (y = 0) — расстояния
+## считаются в плоскости XZ. Отряды из текущего выделения (selected, те же, кому
+## сейчас раскладываются точки) в занятость НЕ входят: они сами уйдут с этих мест.
+## Иначе при повороте строя ряд проходил бы через позиции выделенных отрядов,
+## точки браковались бы, и отряды получали бы другие места — превью «скакало».
+func _occupied_centers(selected: Array = []) -> Array:
 	var centers: Array = []
 	for squad in _squads:
 		if squad == null or not is_instance_valid(squad):
+			continue
+		if selected.has(squad):
 			continue
 		var center: Vector3 = squad.get_center()
 		centers.append(Vector3(center.x, 0.0, center.z))
@@ -1088,14 +1421,21 @@ func _occupied_centers() -> Array:
 
 ## Занята ли точка: ближе 1.5 × диаметр круга отряда (радиус × 3.0) к занятому
 ## центру. Диаметр = get_footprint_radius() * 2.0 — та же мера, что шаг ряда.
-func _is_occupied(point: Vector3, squad: InfantrySquad, occupied: Array) -> bool:
+## separation > 0 задаёт эту меру явно (шаг ряда: обычный или плотный строй).
+## Сравнение идёт с допуском SEPARATION_EPSILON ВСЕГДА: точки ряда стоят РОВНО на
+## шаг друг от друга, и строгое «<» из-за округления (радиус × 3.0 против
+## радиус × 2 × 1.5) отвергало бы соседнюю позицию ряда — шаг молча удваивался бы.
+func _is_occupied(point: Vector3, squad: InfantrySquad, occupied: Array,
+		separation: float = -1.0) -> bool:
 	if squad == null:
 		return false
-	var min_separation: float = squad.get_footprint_radius() * 3.0
+	var min_separation: float = (
+		separation if separation > 0.0 else squad.get_footprint_radius() * 3.0)
+	var tolerance: float = SEPARATION_EPSILON
 	var flat := Vector3(point.x, 0.0, point.z)
 	for center in occupied:
 		var other: Vector3 = center
-		if flat.distance_to(other) < min_separation:
+		if flat.distance_to(other) < min_separation - tolerance:
 			return true
 	return false
 
@@ -1412,9 +1752,6 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 	_spawn_count += 1
 	squad.name = "Squad_%d" % _spawn_count
 	_squads_root.add_child(squad)
-	# Путь карточки оружия: у тестовой фракции своя копия weapons.json.
-	if _side == SIDE_ENEMY:
-		squad.weapons_path = ENEMY_DATA_DIR + "/weapons.json"
 	squad.setup(definition, center)
 	squad.grid = _grid
 	# МОРАЛЬ: отряду нужен список отрядов и размер карты для выбора цели
