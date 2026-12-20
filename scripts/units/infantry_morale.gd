@@ -43,11 +43,14 @@ extends RefCounted
 ##   1) ближайший офицер — ЗАГЛУШКА НА БУДУЩЕЕ (офицеров в игре нет, всегда
 ##      переходим к п. 2);
 ##   2) ближайший союзный отряд в радиусе видимости отступающего;
-##   3) ближайший край карты, КРОМЕ краёв, путь к которым приближает к
-##      противнику (противник — ближайший вражеский отряд). Край считается
-##      приближающим, если расстояние от его точки до противника меньше текущего
-##      расстояния отступающего до противника. Если все края приближают —
-##      берётся ближайший.
+##   3) КРАЙ СВОЕЙ СТОРОНЫ карты: точку ближайшей к отряду кромки своего края
+##      (у отряда игрока — own_edge_side карты, у вражеского — enemy_edge_side)
+##      отдаёт контроллер отрядов; зашитых направлений краёв в механике нет.
+##      Запасной вариант, когда контроллера/краёв нет: прежний выбор из четырёх
+##      сторон карты, КРОМЕ краёв, путь к которым приближает к противнику
+##      (противник — ближайший вражеский отряд). Край считается приближающим,
+##      если расстояние от его точки до противника меньше текущего расстояния
+##      отступающего до противника. Если все края приближают — берётся ближайший.
 ##   Отряд идёт к цели своим ходом с учётом штрафов pinned; придя раньше
 ##   восстановления — стоит и ждёт, игроку не подчиняется. Отступление не
 ##   прерывается приказами игрока. Видимость и путь — только сетка GridData и
@@ -67,12 +70,18 @@ extends RefCounted
 const STATE_NORMAL := 0
 const STATE_PINNED := 1
 const STATE_ROUTED := 2
+## ДОБРОВОЛЬНАЯ ЭВАКУАЦИЯ (приказ игрока, кнопка «ЭВАК»): отряд бежит к СВОЕМУ
+## краю карты. Отдельное состояние — внешний вид и движение как у отступающего по
+## морали, но ПРИЧИНА другая (приказ игрока, а не мораль), и по прибытии отряд
+## удаляется с поля. Отступление по морали (STATE_ROUTED) при этом не меняется.
+const STATE_EVACUATING := 3
 
 ## Короткие подписи состояний для панели и рамки на поле.
 const STATE_LABELS := {
 	STATE_NORMAL: "НОРМА",
 	STATE_PINNED: "ПРИЖАТ",
 	STATE_ROUTED: "ОТСТУПАЕТ",
+	STATE_EVACUATING: "ЭВАКУАЦИЯ",
 }
 
 ## Пороги состояний — ДОЛИ от максимума отряда (структурные числа: это границы
@@ -100,6 +109,16 @@ const RETREAT_ARRIVAL_EPSILON := 1.0
 ## истечения задержки по-прежнему берётся из карточки (morale_regen_per_sec).
 const MORALE_REGEN_DELAY := 5.0
 
+## ВРЕМЯ СТОЯНКИ У КРАЯ после добровольной эвакуации, с: отряд дошёл до своего
+## края, стоит у него это время и затем удаляется с поля (структурное число
+## механики, одно для всех отрядов — как MORALE_REGEN_DELAY).
+const EVACUATION_WAIT_S := 5.0
+## Допуск «круг коснулся кромки», м: прибытием считается расстояние от центра
+## отряда до кромки не больше радиуса круга плюс этот допуск. Нужен потому, что
+## последние сантиметры добора центра к кромке гасит клиренс сетки (клетка цели и
+## запас бойца у стены), и строгое «ровно радиус» не сработало бы никогда.
+const EVAC_EDGE_TOLERANCE := 0.3
+
 var _squad = null
 var _current := 0.0
 var _maximum := 0.0
@@ -121,6 +140,22 @@ var _retreat_target := Vector3.ZERO
 var _retreat_has_target := false
 var _retreat_arrived := false
 var _retreat_retry := 0.0
+## ДОБРОВОЛЬНАЯ ЭВАКУАЦИЯ (приказ игрока): флаг, цель (свой край карты), флаг
+## прибытия и остаток стоянки у края до удаления отряда.
+var _evacuating := false
+var _evac_target := Vector3.ZERO
+var _evac_has_target := false
+var _evac_arrived := false
+var _evac_wait_left := 0.0
+## Стоянка у края истекла — отряд удаляется с поля контроллером отрядов тем же
+## путём, что и уничтоженный (process_wiped_squads).
+var _evac_finished := false
+## Пауза между попытками поставить путь к своему краю (как у отступления).
+var _evac_retry := 0.0
+## Путь к краю УЖЕ поставлен (признак для лога/состояния). Прибытие считается НЕ
+## по нему, а по расстоянию до кромки (_step_evacuation): прежнее правило
+## «путь поставлен и отряд не идёт» давало ложное прибытие, когда путь не доходил.
+var _evac_path_issued := false
 var _initialized := false
 
 
@@ -152,6 +187,14 @@ func setup(squad) -> void:
 	_retreat_has_target = false
 	_retreat_arrived = false
 	_retreat_retry = 0.0
+	_evacuating = false
+	_evac_target = Vector3.ZERO
+	_evac_has_target = false
+	_evac_arrived = false
+	_evac_wait_left = 0.0
+	_evac_finished = false
+	_evac_retry = 0.0
+	_evac_path_issued = false
 	_initialized = true
 
 
@@ -181,6 +224,14 @@ func tick(squad, delta: float) -> void:
 		# Отступление заканчивается ТОЛЬКО при восстановлении до 0.80.
 		if _routed and _fraction() >= THRESHOLD_NORMAL:
 			_end_rout(squad)
+	# ДОБРОВОЛЬНАЯ ЭВАКУАЦИЯ (приказ игрока): состояние и шаг — свои. Отступление
+	# по морали при этом не заводится: отряд уже уходит с поля по приказу, и его
+	# удалит контроллер. Пометка «по отряду стреляли» и восстановление морали
+	# выше отработали как обычно.
+	if _evacuating:
+		_state = STATE_EVACUATING
+		_step_evacuation(squad, delta)
+		return
 	# Состояние пересчитывается КАЖДЫЙ тик: мораль падает от попаданий в этом же
 	# кадре, и отряд должен стать прижатым/отступающим сразу.
 	_refresh_state(squad)
@@ -429,7 +480,25 @@ func _pick_retreat_point(squad) -> Variant:
 	if best_allied != null:
 		return _flat(best_allied.get_center())
 
-	# 3) Ближайший край карты, кроме краёв, приближающих к противнику.
+	# 3) Край карты: СТОРОНУ края выбирает КОНТРОЛЛЕР по стороне отряда (свой край
+	# для "player" — own_edge_side карты, вражеский для "enemy" — enemy_edge_side),
+	# а точка — БЛИЖАЙШАЯ к отряду точка этой кромки. Зашитых направлений краёв в
+	# механике морали нет: сторону и геометрию кромки знает только узел краёв.
+	# Отступ от кромки внутрь — радиус круга, но не меньше клетки сетки (как у
+	# эвакуации): точка кромки лежит на границе сетки, и её клетка для северного/
+	# восточного края оказалась бы ВНЕ сетки — приказ был бы отклонён как blockMove,
+	# и отряд не пошёл бы вовсе.
+	if controller != null and is_instance_valid(controller) \
+			and controller.has_method("squad_edge_point"):
+		var grid: GridData = squad.grid_data()
+		var inset: float = squad.get_footprint_radius()
+		if grid != null:
+			inset = maxf(inset, grid.cell_size)
+		var own_edge: Vector3 = controller.squad_edge_point(squad, inset)
+		if own_edge != Vector3.INF:
+			return _flat(own_edge)
+	# Запасной вариант (контроллера или краёв нет): прежний выбор из четырёх
+	# сторон карты, кроме краёв, приближающих к противнику.
 	var enemy = null
 	var enemy_distance := INF
 	for other in squads:
@@ -467,9 +536,10 @@ func _pick_retreat_point(squad) -> Variant:
 	return fallback
 
 
-## Точки краёв карты: середины четырёх сторон. Размер карты — от контроллера
-## отрядов, иначе из сетки (клетки × шаг). Совсем без данных о карте — четыре
-## точки на радиусе видимости отряда (математика, без рейкастов).
+## ЗАПАСНОЙ выбор края (когда контроллер или узел краёв недоступны): точки краёв
+## карты — середины четырёх сторон. Размер карты — от контроллера отрядов, иначе
+## из сетки (клетки × шаг). Совсем без данных о карте — четыре точки на радиусе
+## видимости отряда (математика, без рейкастов).
 func _edge_points(squad, map_size: float) -> Array[Vector3]:
 	var result: Array[Vector3] = []
 	var side := map_size
@@ -517,6 +587,131 @@ func _step_retreat(squad, delta: float) -> void:
 
 func _flat(point: Vector3) -> Vector3:
 	return Vector3(point.x, 0.0, point.z)
+
+
+# ==========================================================================
+# ДОБРОВОЛЬНАЯ ЭВАКУАЦИЯ (ПРИКАЗ ИГРОКА, кнопка «ЭВАК»)
+# ==========================================================================
+
+## Начать эвакуацию: отряд идёт к СВОЕМУ краю карты и по прибытии удаляется с
+## поля. Цель передаёт отряд (InfantrySquad.start_evacuation) — точка кромки своего
+## края, ближайшая к отряду, сдвинутая внутрь карты так, чтобы круг отряда дошёл до
+## кромки вплотную; здесь цель только запоминается. false — эвакуация уже идёт или
+## отряд отступает по морали (приказов игрока он не выполняет).
+func start_evacuation(squad, target: Vector3) -> bool:
+	if not _initialized or _evacuating:
+		return false
+	if not squad.is_player_controllable():
+		print("[МОРАЛЬ] '%s': эвакуация отклонена — отряд отступает" % squad.squad_id)
+		return false
+	_evacuating = true
+	# Состояние ставим СРАЗУ (как _begin_rout): иначе панель HUD и рамка на поле
+	# показали бы «НОРМА» до первого тика, хотя отряд уже уходит с поля.
+	_state = STATE_EVACUATING
+	_evac_finished = false
+	_evac_target = _flat(target)
+	_evac_has_target = true
+	_evac_arrived = false
+	_evac_wait_left = 0.0
+	_evac_path_issued = false
+	_evac_retry = 0.0
+	# Приказы игрока отряду больше не нужны: он уходит с поля. Чистим путь,
+	# очередь и приказ атаки тем же входом, что и отступление по морали.
+	squad.cancel_orders_for_rout()
+	print("[МОРАЛЬ] '%s': эвакуация — отряд уходит к своему краю (%.1f, %.1f)" % [
+		squad.callsign, _evac_target.x, _evac_target.z])
+	_issue_evac_path(squad)
+	return true
+
+
+## Снять эвакуацию по приказу игрока (движение/атака/СТОП/спринт/очередь):
+## отряд остаётся на поле и снова подчиняется игроку. Состояние пересчитает
+## ближайший тик (_refresh_state).
+func cancel_evacuation(squad) -> void:
+	if not _evacuating:
+		return
+	_evacuating = false
+	_evac_has_target = false
+	_evac_arrived = false
+	_evac_wait_left = 0.0
+	_evac_finished = false
+	_evac_path_issued = false
+	_evac_retry = 0.0
+	if squad != null and is_instance_valid(squad):
+		print("[МОРАЛЬ] '%s': эвакуация снята приказом игрока" % squad.callsign)
+
+
+## Поставить путь к своему краю. Путь ставит ОТДЕЛЬНЫЙ вход (order_retreat_move):
+## обычный приказ движения отряд-эвакуант отклонил бы, а идти к краю он обязан.
+## true — путь встал.
+func _issue_evac_path(squad) -> bool:
+	_evac_retry = RETREAT_RETRY_INTERVAL
+	if not _evac_has_target:
+		return false
+	if squad.order_retreat_move(_evac_target):
+		_evac_path_issued = true
+		return true
+	return false
+
+
+## Шаг эвакуации: идём к своему краю (движение ведёт обычный шаг якоря), по
+## прибытии стоим EVACUATION_WAIT_S, затем помечаем отряд ушедшим — удаляет его
+## с поля контроллер отрядов (тем же путём, что и уничтоженный). Путь не встал
+## (круг не пролезет) — повторяем попытку не чаще RETREAT_RETRY_INTERVAL.
+## ПРИБЫТИЕ считается ПО РАССТОЯНИЮ до кромки: круг отряда коснулся кромки, если
+## расстояние от центра отряда до кромки не больше радиуса круга плюс
+## EVAC_EDGE_TOLERANCE. Прежняя проверка «путь был поставлен и отряд не идёт»
+## давала ложное прибытие, когда путь не доходил (отряд застревал вдали от края);
+## здесь она не используется.
+func _step_evacuation(squad, delta: float) -> void:
+	if _evac_arrived:
+		_evac_wait_left = maxf(_evac_wait_left - delta, 0.0)
+		if _evac_wait_left <= 0.0 and not _evac_finished:
+			_evac_finished = true
+			print("[МОРАЛЬ] '%s': эвакуация завершена — отряд покидает поле" % squad.callsign)
+		return
+	# Круг коснулся кромки — отсчёт стоянки. Стоящий у края отряд НЕ получает
+	# нового пути и не считается «застрявшим»: ожидание не сбрасываем.
+	if _evac_edge_distance(squad) <= squad.get_footprint_radius() + EVAC_EDGE_TOLERANCE:
+		_evac_arrived = true
+		_evac_wait_left = EVACUATION_WAIT_S
+		print("[МОРАЛЬ] '%s': отряд у своего края — стоянка %.0f с" % [
+			squad.callsign, EVACUATION_WAIT_S])
+		return
+	# Идём к краю: путь поставлен, поиск не нужен, таймер повтора не тратится.
+	if squad.is_moving():
+		return
+	# Отряд стоит не у кромки — значит путь не встал: повторяем попытку.
+	_evac_retry -= delta
+	if _evac_retry > 0.0:
+		return
+	_issue_evac_path(squad)
+
+
+## Расстояние от центра отряда до БЛИЖАЙШЕЙ точки кромки ЕГО стороны (плоскость
+## XZ, м). Кромку отдаёт контроллер отрядов (squad_edge_point: свой край для
+## "player", вражеский для "enemy"); контроллера нет — берём цель эвакуации, она
+## уже посчитана от кромки. INF — кромка неизвестна (прибытием не считаем).
+func _evac_edge_distance(squad) -> float:
+	var controller = squad.squad_controller
+	if controller != null and is_instance_valid(controller) \
+			and controller.has_method("squad_edge_point"):
+		var edge: Vector3 = controller.squad_edge_point(squad, 0.0)
+		if edge != Vector3.INF:
+			return squad.flat_distance(squad.get_center(), edge)
+	if _evac_has_target:
+		return squad.flat_distance(squad.get_center(), _evac_target)
+	return INF
+
+
+func is_evacuating() -> bool:
+	return _evacuating
+
+
+## Стоянка у края истекла — отряд должен уйти с поля. Читает контроллер отрядов
+## в process_wiped_squads: удаление — тот же путь, что у уничтоженного отряда.
+func evacuation_finished() -> bool:
+	return _evac_finished
 
 
 # ==========================================================================

@@ -21,10 +21,13 @@ extends Control
 ## assets/ui/icons/ нет, поэтому новая не рисуется — берётся существующая
 ## icon_stop и подписывается текстом «СПРИНТ» (текст рисуется поверх иконки в
 ## _draw). Тултип показывает остаток спринта или паузы.
+##
+## ЭВАКУАЦИЯ: кнопка «ЭВАК» (Kind.EVAC) сделана ТЕМ ЖЕ способом, что спринт —
+## иконки эвакуации в проекте нет, берётся icon_stop и подписывается «ЭВАК».
 
 signal pressed
 
-enum Kind { FIRE, STOP, MG, DIG, SPRINT }
+enum Kind { FIRE, STOP, MG, DIG, SPRINT, EVAC }
 
 const ICON_DIR := "res://assets/ui/icons/"
 const ICON_RES := 64
@@ -255,6 +258,8 @@ func _refresh_tooltip() -> void:
 				tooltip_text = "СПРИНТ: осталось %.1f с." % sprint_seconds
 			else:
 				tooltip_text = "СПРИНТ: ускорить отряд по текущему пути (Z)."
+		Kind.EVAC:
+			tooltip_text = "ЭВАК: отряд уходит к своему краю карты и покидает поле."
 
 
 ## МОРАЛЬ: причина недоступности спринта и остаток паузы (для подсказки).
