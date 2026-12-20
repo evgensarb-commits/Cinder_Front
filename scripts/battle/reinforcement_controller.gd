@@ -483,10 +483,12 @@ func _enemy_soldier_count() -> int:
 
 ## R1: вкл/выкл бойца выбранного отряда (клик по плитке ростера).
 ## Возвращает true, если состояние изменено.
-## Команды — только своей стороне: клик по плитке вражеского ростера ничего не
-## меняет (false), врага можно выделить лишь для просмотра состава.
+## ТЕСТОВОЕ ПРАВИЛО (на время испытаний): действие работает для ВЫБРАННОГО отряда
+## ЛЮБОЙ стороны — игрок может выключать бойцов и врагу. Приказы (движение, СТОП,
+## спринт, эвакуация, режим огня) по-прежнему только своей стороне.
+## false — отряд не выбран (или ссылка на него недействительна).
 func set_selected_soldier_enabled(index: int, value: bool) -> bool:
-	if not _is_player_squad(_selected):
+	if _selected == null or not is_instance_valid(_selected):
 		return false
 	_selected.set_soldier_enabled(index, value)
 	refresh_selected_ui()
@@ -494,11 +496,14 @@ func set_selected_soldier_enabled(index: int, value: bool) -> bool:
 
 
 ## R1: вкл/выкл ТИП ОРУЖИЯ выбранного отряда (клик по плитке оружия в HUD).
-## true — состояние изменено. false — отряд не выбран, он чужой или состояние
-## не изменилось (повторный клик с тем же значением).
-## Команды — только своей стороне (как set_selected_soldier_enabled).
+## true — состояние изменено. false — отряд не выбран (или ссылка на него
+## недействительна) либо состояние не изменилось (повторный клик с тем же
+## значением).
+## ТЕСТОВОЕ ПРАВИЛО (на время испытаний): действие работает для ВЫБРАННОГО отряда
+## ЛЮБОЙ стороны — игрок может выключать оружие и врагу. Приказы по-прежнему
+## только своей стороне (как set_selected_soldier_enabled).
 func set_selected_weapon_enabled(weapon_id: String, value: bool) -> bool:
-	if not _is_player_squad(_selected):
+	if _selected == null or not is_instance_valid(_selected):
 		return false
 	if not _selected.set_weapon_enabled(weapon_id, value):
 		return false
