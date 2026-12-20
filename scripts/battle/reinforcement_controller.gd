@@ -1758,7 +1758,7 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 	_spawn_count += 1
 	squad.name = "Squad_%d" % _spawn_count
 	_squads_root.add_child(squad)
-	squad.setup(definition, center)
+	squad.setup(definition, center, -1.0, _used_callsigns(), _reserve_callsigns(definition))
 	squad.grid = _grid
 	# МОРАЛЬ: отряду нужен список отрядов и размер карты для выбора цели
 	# ОТСТУПЛЕНИЯ (союзники в радиусе видимости, края карты).
@@ -1772,6 +1772,45 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 	print("[ЮНИТ-1] создан отряд '%s' (%d бойцов, team=%s) в (%.1f, %.1f)" % [
 		squad.squad_id, squad.get_soldier_count(), squad.team, x, z])
 	return squad
+
+
+## Занятые позывные отрядов на поле (без повторов): позывной каждого
+## валидного узла в _squads, пустые строки пропускаются. Отряд уничтожен или
+## эвакуирован — он удаляется из _squads (process_wiped_squads), и его позывной
+## освобождается. Новый отряд на момент setup() в _squads ещё не добавлен.
+func _used_callsigns() -> Array:
+	var used: Array = []
+	for squad in _squads:
+		if squad == null or not is_instance_valid(squad):
+			continue
+		var callsign := String(squad.callsign)
+		if callsign.is_empty() or used.has(callsign):
+			continue
+		used.append(callsign)
+	return used
+
+
+## Запас свободных позывных из ДРУГИХ карточек отрядов: нужен отряду, когда все
+## имена его собственной карточки заняты, — иначе на поле не останется
+## свободных имён. Имена берутся ТОЛЬКО из карточек (игрока и врага), без
+## служебных заглушек; имена карточки definition из запаса исключены, чтобы
+## отряд всегда предпочитал имена своей карточки. Порядок: карточка игрока,
+## затем карточка врага.
+func _reserve_callsigns(definition: Dictionary) -> Array:
+	var own: Array = definition.get("callsigns", []) if definition.get("callsigns", []) is Array else []
+	var reserve: Array = []
+	for card in [_squad_def, _enemy_squad_def]:
+		if not (card is Dictionary):
+			continue
+		var raw: Variant = (card as Dictionary).get("callsigns", [])
+		if typeof(raw) != TYPE_ARRAY:
+			continue
+		for entry in (raw as Array):
+			var candidate := String(entry)
+			if candidate.is_empty() or own.has(candidate) or reserve.has(candidate):
+				continue
+			reserve.append(candidate)
+	return reserve
 
 
 ## Юнит-1: отряд сообщил об изменении состояния — обновить панель, если он
