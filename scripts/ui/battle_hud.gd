@@ -201,7 +201,8 @@ var _dialogue: DialogueOverlay = null
 ## UI-4: верх-право (кнопка вызова подкреплений) и контроллер вызова.
 var _top_right: Panel = null
 var _reinforce_btn: Button = null
-## R1: вторая кнопка — вызов вражеского отряда (test_dummy, team=enemy).
+## R1: вторая кнопка — вызов вражеского пехотного отделения Пропатрии
+## (propatria_rifle_squad, team=enemy из карточки).
 var _enemy_btn: Button = null
 var _hint_label: Label = null
 var _reinforcements: ReinforcementController = null
@@ -517,10 +518,10 @@ func _build_top_right() -> void:
 	_top_right.add_child(_reinforce_btn)
 
 	# R1: вторая кнопка — вызов ВРАГА (тот же круг-превью/пауза/ЛКМ-спавн, но
-	# отдельный def тестовой фракции из data/test/infantry/rifle_squad/).
+	# отдельный def Пропатрии из data/propatria/infantry/).
 	_enemy_btn = _make_button(
 		"ВЫЗОВ ВРАГА",
-		"Тестовый ВРАЖЕСКИЙ отряд (test_dummy, team=enemy): пауза, круг под курсором; ЛКМ — поставить, ПКМ / Esc — отмена.",
+		"Вражеское пехотное отделение Пропатрии: пауза, круг под курсором; ЛКМ — поставить, ПКМ / Esc — отмена.",
 		24.0
 	)
 	_enemy_btn.name = "EnemyButton"

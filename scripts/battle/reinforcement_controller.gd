@@ -47,10 +47,11 @@ extends Node
 signal hovered_squad_changed(squad)
 
 const SQUAD_DEF_ID := "squad_nsr_rifle"
-## R1 — ВТОРАЯ КНОПКА: вражеский отряд. Отдельная карточка тестовой фракции
-## (data/test/infantry/rifle_squad/test_dummy.json), team="enemy" из данных.
-const ENEMY_SQUAD_DEF_ID := "test_dummy"
-const ENEMY_DATA_DIR := "res://data/test/infantry/rifle_squad"
+## R1 — ВТОРАЯ КНОПКА: вражеский отряд — пехотное отделение Пропатрии
+## (карточка data/propatria/infantry/rifle_squad.json), team="enemy" приходит
+## из def.team карточки.
+const ENEMY_SQUAD_DEF_ID := "propatria_rifle_squad"
+const ENEMY_DATA_DIR := "res://data/propatria/infantry"
 ## Кто ставится следующей кнопкой вызова.
 const SIDE_PLAYER := 0
 const SIDE_ENEMY := 1
@@ -84,7 +85,7 @@ var map_edges: Node = null
 var _squad_def: Dictionary = {}
 var _footprint_radius := InfantrySquad.DEFAULT_FOOTPRINT_RADIUS
 
-## R1: карточка вражеского отряда (data/test/.../test_dummy.json).
+## R1: карточка вражеского отряда (data/propatria/infantry/rifle_squad.json).
 var _enemy_squad_def: Dictionary = {}
 ## Какая сторона ставится сейчас (SIDE_PLAYER/SIDE_ENEMY) — переключает кнопка.
 var _side := SIDE_PLAYER
@@ -198,7 +199,7 @@ func setup(
 		_footprint_radius = InfantrySquad.compute_footprint_radius(
 			_squad_def, _soldier_count())
 
-	# R1: вражеский отряд — СВОИ файлы тестовой фракции (DataLoader.load_squads()
+	# R1: вражеский отряд — СВОИ файлы Пропатрии (DataLoader.load_squads()
 	# принимает папку). team="enemy" приходит из def.team внутри InfantrySquad.
 	_enemy_squad_def = DataLoader.load_squads(ENEMY_DATA_DIR).get(ENEMY_SQUAD_DEF_ID, {})
 	if _enemy_squad_def.is_empty():
@@ -1731,8 +1732,8 @@ func _finish_placement_at(point: Vector3) -> void:
 
 ## Юнит-1: спавн боевого отделения. Отряд получает СЕТКУ карты — по ней он
 ## строит путь с клиренсом своего круга.
-## R1: сторона берётся из _side — у врага своя карточка отряда из тестовой
-## фракции; team определяется в setup через def.team ("enemy").
+## R1: сторона берётся из _side — у врага своя карточка отряда Пропатрии;
+## team определяется в setup через def.team ("enemy").
 func _spawn_squad(point: Vector3) -> InfantrySquad:
 	var definition := _enemy_squad_def if _side == SIDE_ENEMY else _squad_def
 	if definition.is_empty():

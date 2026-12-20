@@ -9,7 +9,7 @@
   },
   "id": "propatria_rifle_squad",
   "type": "infantry_rifle",
-  "team": "player",
+  "team": "enemy",
   "commander_id": "sold_01",
   "unit_kind": "infantry",
   "soldier_hp": 100,
