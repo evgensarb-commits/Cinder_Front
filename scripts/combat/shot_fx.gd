@@ -48,6 +48,8 @@ extends Node3D
 ##   • mg71 — ВЕЕР по площади отряда-цели: точка конца разбрасывается вбок на
 ##     ширину отряда (target_radius) и по дальности от ближнего до дальнего края;
 ##     попадание гаснет внутри круга цели, промах уходит шире и дальше.
+##     ВЕЕР выбирается по ТИПУ оружия ("type": "mg" в карточке), поэтому он
+##     работает и для другого пулемёта (propatria_mg).
 ##
 ## Случайность — randf() визуала (НЕ RNG отряда): детерминизм симуляции и расчёт
 ## боя не затрагиваются.
@@ -89,8 +91,9 @@ const MG_MISS_MIN_EXTRA_RADIUS := 0.1
 ## Предел полёта промаха, м: если луч почти горизонтален и земли не встречает —
 ## конец на этой дальности.
 const MAX_FLIGHT_RANGE := 400.0
-## id пулемёта (идентификатор, НЕ число баланса): по нему визуал выбирает веер.
-const MG_WEAPON_ID := "mg71"
+## Тип оружия-пулемёта (идентификатор типа, НЕ число баланса): по нему визуал
+## выбирает веер вместо прямого трассера. Сам id пулемёта — из карточки оружия.
+const MG_WEAPON_TYPE := "mg"
 
 # ==========================================================================
 # ВСПЫШКА ВЫСТРЕЛА (огневая «ромашка» у ствола)
@@ -211,6 +214,8 @@ var _wind_dir_xz: Vector2 = Vector2.RIGHT
 var _wind_loaded: bool = false
 ## Скорость пули по id оружия (muzzle_velocity из карточки), кэш на бой.
 var _velocity_cache: Dictionary = {}
+## «Это пулемёт» по id оружия (type == "mg" в карточке), кэш на бой.
+var _mg_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -524,10 +529,22 @@ func _shot_end_point(shot: Dictionary) -> Vector3:
 ## всё остальное (винтовка, нет данных о цели) — прямой трассер.
 func _flight_end(start: Vector3, to_point: Vector3, hit: bool, weapon_id: String,
 		target_center: Vector3, target_radius: float) -> Vector3:
-	if weapon_id == MG_WEAPON_ID and target_radius > 0.0 \
+	if _is_mg_weapon(weapon_id) and target_radius > 0.0 \
 			and not target_center.is_zero_approx():
 		return _mg_flight_end(start, to_point, hit, target_center, target_radius)
 	return _rifle_flight_end(start, to_point, hit)
+
+
+## Пулемёт ли оружие (тип из карточки, кэш на бой). Нет карточки — не пулемёт.
+func _is_mg_weapon(weapon_id: String) -> bool:
+	if weapon_id.is_empty():
+		return false
+	if _mg_cache.has(weapon_id):
+		return bool(_mg_cache[weapon_id])
+	var card: Dictionary = DataLoader.load_weapons().get(weapon_id, {})
+	var is_mg := String(card.get("type", "")).to_lower() == MG_WEAPON_TYPE
+	_mg_cache[weapon_id] = is_mg
+	return is_mg
 
 
 ## Винтовка: попадание — ровно точка цели; промах — луч с малым случайным

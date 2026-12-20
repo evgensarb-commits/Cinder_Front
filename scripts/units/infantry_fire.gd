@@ -37,9 +37,16 @@ extends RefCounted
 ##     пересчитывается раз в 1 c. Стрелок ДЕРЖИТ выбранного, пока тот жив и
 ##     виден; перевыбор — когда погиб/стал невидим.
 ##  6) ШАНС — ОДИН раз на очередь, чистое сложение в ПУНКТАХ процента:
-##     percent = base + ranging + band + move (кламп 0..100), затем
+##     percent = base + ranging + бонус за дистанцию + move (кламп 0..100), затем
 ##     burst_rounds НЕЗАВИСИМЫХ бросков. Все броски — через _rng отряда.
-##     base — base_accuracy карточки ОТРЯДА. ПРИСТРЕЛКА (ranging) — ЛИЧНАЯ у
+##     base — base_accuracy карточки ОТРЯДА. БОНУС ЗА ДИСТАНЦИЮ — по границам
+##     карточки оружия, записанным ТРЕМЯ числами (range_short_end / range_medium_end /
+##     range_max; последняя — максимальная дальность):
+##     +10 в короткой зоне, 0 в средней, −10 за каждые начатые 100 м сверх средней;
+##     ближе close_bonus_disabled_below бонуса нет (отдельное НЕОБЯЗАТЕЛЬНОЕ поле
+##     карточки — спецправило встроенной оптики; нет поля — бонус с нуля метров).
+##     Дальше range_max оружия цель не
+##     обстреливается (патрон не тратится). ПРИСТРЕЛКА (ranging) — ЛИЧНАЯ у
 ##     каждого стрелка: min(его завершённых очередей × ranging_step, ranging_cap),
 ##     то есть кап достигается за 8 его собственных очередей. Сброс пристрелки —
 ##     у ВСЕХ стрелков при смене цели-отряда (включая потерю цели). Смена
@@ -105,9 +112,22 @@ const MOVING_TARGET_PENALTY := -10.0
 ## штрафе штраф за движение цели НЕ применяется. В карточки оружия не пишется.
 const PINNED_TARGET_PENALTY := -10.0
 
-## ПУЛЕМЁТ MG: id оружия носителя (идентификатор, НЕ число баланса). Все числа
-## пулемёта — только в карточке mg71 (data/*/weapons.json).
-const MG_WEAPON_ID := "mg71"
+## БОНУС ЗА КОРОТКУЮ ДИСТАНЦИЮ, пункты процента: дистанция от
+## close_bonus_disabled_below (необязательное поле карточки; нет поля — от 0 м) до
+## range_short_end — +10. Число структурное (одно на все
+## стволы), границы — из карточки оружия.
+const RANGE_SHORT_BONUS := 10.0
+## ШТРАФ ЗА ДАЛЬНЮЮ ДИСТАНЦИЮ, пункты процента за каждые НАЧАТЫЕ
+## RANGE_PENALTY_STEP_M метров СВЕРХ range_medium_end. Числа структурные
+## (одни на все стволы), границы — из карточки оружия.
+const RANGE_PENALTY_POINTS := -10.0
+const RANGE_PENALTY_STEP_M := 100.0
+
+## ПУЛЕМЁТ MG: id оружия носителя ищется В ДАННЫХ — первое включённое оружие с
+## "type": "mg" (data/weapons/), которое есть у бойцов отряда основным оружием.
+## Здесь только ТИП, а не id: у каждого отряда свой пулемёт (mg71/propatria_mg).
+## Числа пулемёта — только в его карточке (data/weapons/).
+const MG_WEAPON_TYPE := "mg"
 ## Фазы цикла пулемёта: пауза между очередями / идёт очередь.
 const MG_PHASE_PAUSE := 0
 const MG_PHASE_FIRING := 1
@@ -116,6 +136,15 @@ const MG_PHASE_FIRING := 1
 var _fire_policy: int = FirePolicy.Mode.FIRE_AT_WILL
 ## Карточка винтовки sg71 (числа — из data/weapons.json).
 var _rifle: Dictionary = {}
+## ВСЕ карточки папки data/weapons/ (id -> карточка): запоминаются в setup из уже
+## загруженного словаря. Нужны оружию с ЛИЧНЫМ БК — его носитель стреляет по СВОЕЙ
+## карточке, а не по карточке обычного оружия отряда.
+var _weapon_cards: Dictionary = {}
+## ЛИЧНЫЙ БК оружия: id оружия -> остаток патронов у ОТРЯДА. Оружие с полем
+## own_ammo стреляет из своего счётчика, а не из общего пула _ammo_pool.
+var _own_ammo: Dictionary = {}
+## Стартовые максимумы личных БК (id -> own_ammo × число носителей) для HUD.
+var _own_ammo_max: Dictionary = {}
 var _fire_initialized := false
 ## БК — ОДИН пул на отряд.
 var _ammo_pool := 0
@@ -146,7 +175,9 @@ var _combat_time := 0.0
 var _shooter_first_burst := PackedFloat32Array()
 
 # --- ПУЛЕМЁТ MG (пер-выстрел, как винтовка) ---
-## Карточка mg71 (числа — из data/*/weapons.json).
+## id пулемёта ЭТОГО отряда из данных; "" — пулемёта в отряде нет.
+var _mg_weapon_id := ""
+## Карточка пулемёта отряда (числа — из data/weapons/).
 var _mg_card: Dictionary = {}
 ## Лента и запас (патроны). Лента стартует полной, запас — belt_capacity × spare_belts.
 var _mg_belt := 0
@@ -164,7 +195,7 @@ var _mg_phase := MG_PHASE_PAUSE
 var _mg_timer := 0.0
 ## Патронов осталось в ТЕКУЩЕЙ очереди.
 var _mg_rounds_left := 0
-## Индекс носителя (боец с weapon == mg71), -1 — носителя нет. Ищется каждый тик.
+## Индекс носителя (боец с weapon == _mg_weapon_id), -1 — носителя нет. Ищется каждый тик.
 var _mg_index := -1
 ## Предброски попаданий текущей очереди (считаются ОДИН раз на очередь).
 var _mg_rolls := PackedByteArray()
@@ -204,9 +235,9 @@ var _attack_move := false
 ## Сбрасывается при новом приказе, при снятии приказа и при возобновлении
 ## движения: каждое прибытие перестраивает отряд ровно один раз.
 var _reformed := false
-## Ближний предел первой полосы самого короткобойного оружия отряда, м (кэш на
-## время приказа «максимальная мощь»; 0.0 — сближение не требуется).
-var _closest_band := 0.0
+## Максимальная дальность самого короткобойного оружия отряда, м (кэш на время
+## приказа «максимальная мощь»; 0.0 — сближение не требуется).
+var _closest_range_max := 0.0
 ## Пауза между попытками построить путь attack-move, с. Поиск пути имеет бюджет
 ## времени (GridData.SEARCH_TIME_BUDGET_MS) и под нагрузкой может не успеть —
 ## тогда попытку ПОВТОРЯЕМ, а приказ НЕ снимаем (цель жива, просто нет пути).
@@ -230,17 +261,18 @@ var _approach_failures: int = 0
 
 ## Разложить карточку sg71 в поля огня и инициализировать состояние стрелков.
 func setup(squad) -> void:
-	var weapons_path: String = squad.weapons_path
-	var weapons := DataLoader.load_weapons(weapons_path)
-	var ordinary: String = squad.ORDINARY_WEAPON
+	var weapons := DataLoader.load_weapons()
+	_weapon_cards = weapons
+	var ordinary: String = squad.ordinary_weapon()
 	_rifle = weapons.get(ordinary, {})
 	if _rifle.is_empty():
 		push_warning("InfantrySquad '%s': нет карточки оружия '%s' в %s" % [
-			squad.squad_id, ordinary, weapons_path])
+			squad.squad_id, ordinary, DataLoader.WEAPONS_DIR])
 	_aim_time = maxf(float(_rifle.get("aim_time", 1.0)), 0.0)
-	# ЧИСТКА ДАННЫХ: пул БК винтовок — НА ОТРЯД, из карточки ОТРЯДА
-	# (<id оружия>_ammo_pool). У карточки оружия поля ammo_pool больше нет.
-	_ammo_pool = maxi(int(squad.squad_def.get(ordinary + "_ammo_pool", 0)), 0)
+	# ЧИСТКА ДАННЫХ: пул БК винтовок — НА ОТРЯД, но норма — у ОРУЖИЯ
+	# (ammo_per_soldier карточки оружия × число носителей). Расчёт сделан один
+	# раз при инициализации отряда; здесь только берём готовое число.
+	_ammo_pool = maxi(int(squad.get_ammo_max()), 0)
 	var count: int = squad.get_soldier_count()
 	_shooter_phase.resize(count)
 	_shooter_phase.fill(PHASE_NOT_ARMED)
@@ -257,8 +289,10 @@ func setup(squad) -> void:
 	# 1А: счётчик завершённых очередей КАЖДОГО стрелка (личная пристрелка).
 	_shooter_bursts.resize(count)
 	_shooter_bursts.fill(0)
-	# ПУЛЕМЁТ: карточка mg71 и стартовое состояние ленты/режима (числа — из карточки).
-	_mg_card = weapons.get(MG_WEAPON_ID, {})
+	# ПУЛЕМЁТ: id и карточка пулемёта ОТРЯДА (первое включённое оружие с
+	# "type": "mg", которое бойцы носят основным), стартовое состояние ленты.
+	_mg_weapon_id = _resolve_mg_weapon(squad, weapons)
+	_mg_card = weapons.get(_mg_weapon_id, {})
 	_mg_belt = maxi(int(_mg_card.get("belt_capacity", 0)), 0)
 	_mg_spare = _mg_belt * maxi(int(_mg_card.get("spare_belts", 0)), 0)
 	_mg_mode = String(_mg_card.get("default_fire_mode", ""))
@@ -273,6 +307,24 @@ func setup(squad) -> void:
 	_mg_rolls = PackedByteArray()
 	_mg_roll_index = 0
 	_mg_started = false
+	# ЛИЧНЫЙ БК: максимум = own_ammo карточки оружия × число бойцов, у которых
+	# оно ОСНОВНОЕ (поле weapon). Носители стреляют из своего счётчика, а не из
+	# общего пула винтовок. Счётчики — на id оружия: подобрал это оружие другой
+	# боец — стреляет он, остаток общий.
+	_own_ammo.clear()
+	_own_ammo_max.clear()
+	var roster: Array[Dictionary] = squad.soldiers_data()
+	for soldier in roster:
+		var id := str(soldier.get("weapon", ""))
+		if id.is_empty():
+			continue
+		var card: Dictionary = weapons.get(id, {})
+		if int(card.get("own_ammo", 0)) <= 0:
+			continue
+		if not bool(card.get("enabled", true)):
+			continue
+		_own_ammo[id] = int(_own_ammo.get(id, 0)) + int(card.get("own_ammo", 0))
+	_own_ammo_max = _own_ammo.duplicate()
 	_fire_initialized = true
 
 
@@ -356,9 +408,10 @@ func set_attack_order(squad, target, attack_move: bool) -> void:
 	_los_timer = 0.0
 	_approach_failures = 0
 	_reformed = false
-	# Ближний предел полосы считается ОДИН раз на приказ: чтение карточек оружия
-	# (файл JSON) в каждом кадре недопустимо на слабом GPU/CPU.
-	_closest_band = closest_weapon_band(squad) if attack_move else 0.0
+	# Предел дальности самого короткобойного оружия считается ОДИН раз на приказ:
+	# чтение карточек оружия (файл JSON) в каждом кадре недопустимо на слабом
+	# GPU/CPU.
+	_closest_range_max = closest_weapon_range_max(squad) if attack_move else 0.0
 	_set_order_target(squad, target)
 
 
@@ -367,7 +420,7 @@ func clear_attack_order() -> void:
 	_ordered_target = null
 	_attack_move = false
 	_reformed = false
-	_closest_band = 0.0
+	_closest_range_max = 0.0
 
 
 ## true — цель видна ИЗ ЗАДАННОЙ ТОЧКИ (центр отряда, если точка не задана):
@@ -434,9 +487,9 @@ func get_target_squad():
 
 ## Тик приказа атаки: потеря цели снимает приказ. «МАКСИМАЛЬНАЯ МОЩЬ» (двойной
 ## ПКМ): (б) цель не видна — идём к точке, откуда она видна (приоритет); (а) цель
-## видна, но дистанция центр-центр больше ближнего предела первой полосы самого
-## короткобойного оружия отряда — сближаемся; (в) по прибытии (отряд стоит, цель
-## видна и мы в ближней полосе) — одно перестроение по видимости.
+## видна, но дистанция центр-центр БОЛЬШЕ range_max самого короткобойного оружия
+## отряда — сближаемся; (в) по прибытии (отряд стоит, цель видна и мы в её
+## дальности) — одно перестроение по видимости.
 ## Поиск точки видимости ограничен бюджетом; проверка видимости — 4 раза в секунду.
 func _tick_attack_order(squad, delta: float) -> void:
 	if _attack_move_cooldown > 0.0:
@@ -453,19 +506,19 @@ func _tick_attack_order(squad, delta: float) -> void:
 	if _los_timer <= 0.0:
 		_los_timer = LOS_CHECK_INTERVAL
 		_los_visible = _has_visible_soldier(squad, _ordered_target)
-	var in_band := _in_closest_band(squad)
+	var in_range := _in_weapon_range(squad)
 	if not squad.is_stopped():
-		# Отряд ИДЁТ: цель видна И мы уже в ближней полосе — движение снимаем,
+		# Отряд ИДЁТ: цель видна И мы уже в её дальности — движение снимаем,
 		# приказ атаки и очередь приказов остаются (стрельба в _tick_shooters).
 		# Перестроение по видимости делается ОДИН раз на следующем тике, когда
 		# отряд уже стоит.
-		if _los_visible and in_band:
-			squad.halt_movement("цель видна в ближней полосе")
+		if _los_visible and in_range:
+			squad.halt_movement("цель видна в дальности оружия")
 			_attack_move_cooldown = 0.0
 			_approach_failures = 0
 		return
-	# Отряд СТОИТ: цель видна и мы в ближней полосе — перестроение и стрельба.
-	if _los_visible and in_band:
+	# Отряд СТОИТ: цель видна и мы в дальности — перестроение и стрельба.
+	if _los_visible and in_range:
 		_reform(squad)
 		_approach_failures = 0
 		return
@@ -481,8 +534,8 @@ func _tick_attack_order(squad, delta: float) -> void:
 		if not moved:
 			moved = squad.order_attack_approach(_ordered_target)
 	else:
-		# (а) ЦЕЛЬ ВИДНА, НО ДАЛЕКО — сближаемся к цели, пока не окажемся ближе
-		# ближнего предела первой полосы самого короткобойного оружия.
+		# (а) ЦЕЛЬ ВИДНА, НО ДАЛЬШЕ range_max самого короткобойного оружия —
+		# сближаемся к цели, пока не войдём в его дальность.
 		moved = squad.order_attack_approach(_ordered_target)
 		if not moved:
 			# Подойти ближе нечем (пути нет, круг не пролезет) — считаем, что
@@ -510,35 +563,37 @@ func _reform(squad) -> void:
 	squad.reform_by_visibility(_ordered_target)
 
 
-## Ближний предел ПЕРВОЙ полосы самого короткобойного оружия отряда, м: минимум
-## первых элементов dist_bands среди ВКЛЮЧЁННЫХ карточек оружия отряда (у
-## выключенных РПГ/подствольника enabled=false — они пропускаются). Полос нет —
-## 0.0: сближение не требуется. Числа — из data/*.json, в коде только выбор.
-func closest_weapon_band(squad) -> float:
-	var weapons := DataLoader.load_weapons(squad.weapons_path)
+## Ближняя граница максимальной дальности самого короткобойного оружия отряда, м:
+## минимум range_max среди ВКЛЮЧЁННЫХ карточек оружия отряда (у выключенных
+## РПГ/подствольника enabled=false — они пропускаются). Цель ДАЛЬШЕ этого предела
+## не обстреливается самым короткобойным стволом — по приказу максимальной мощи
+## отряд сближается. Предела нет (range_max = 0) — 0.0: сближение не требуется.
+## Числа — из data/*.json, в коде только выбор.
+func closest_weapon_range_max(squad) -> float:
+	var weapons := DataLoader.load_weapons()
 	var best := INF
 	for id in weapons:
 		var card: Dictionary = weapons[id]
 		if not bool(card.get("enabled", false)):
 			continue
-		var bands: Variant = card.get("dist_bands", [])
-		if typeof(bands) != TYPE_ARRAY or (bands as Array).is_empty():
+		var limit := weapon_range_max(card)
+		if limit <= 0.0:
 			continue
-		best = minf(best, float((bands as Array)[0]))
+		best = minf(best, limit)
 	return 0.0 if best == INF else best
 
 
-## Дошёл ли отряд до ближней полосы: дистанция ЦЕНТР-ЦЕНТР до цели не больше
-## ближнего предела первой полосы самого короткобойного оружия (_closest_band,
-## посчитан при постановке приказа).
-func _in_closest_band(squad) -> bool:
+## Вошёл ли отряд в дальность самого короткобойного оружия: дистанция ЦЕНТР-ЦЕНТР
+## до цели не больше его range_max (_closest_range_max — посчитан при постановке
+## приказа). false — цель дальше, нужно сближаться.
+func _in_weapon_range(squad) -> bool:
 	if _ordered_target == null or not is_instance_valid(_ordered_target):
 		return true
-	if _closest_band <= 0.0:
+	if _closest_range_max <= 0.0:
 		return true
 	var distance: float = squad.flat_distance(
 		squad.get_center(), _ordered_target.get_center())
-	return distance <= _closest_band
+	return distance <= _closest_range_max
 
 
 ## Потеря назначенной цели: приказ снимается, при максимальной мощи отряд
@@ -548,7 +603,7 @@ func _lose_ordered_target(squad) -> void:
 	_ordered_target = null
 	_attack_move = false
 	_reformed = false
-	_closest_band = 0.0
+	_closest_range_max = 0.0
 	_set_order_target(squad, null)
 	if was_move:
 		squad.stop_all_orders()
@@ -686,13 +741,13 @@ func _refresh_visibility(squad) -> void:
 # ЛИЧНЫЙ ЦИКЛ СТРЕЛКОВ
 # ==========================================================================
 
-## Стрелок: жив, включён, weapon == sg71 (подобравший спецоружие уже не стрелок).
-## ГЕЙТ ТИПА ОРУЖИЯ: если игрок выключил тип "sg71" у отряда, стрелков нет —
+## Стрелок: жив, включён, weapon == обычное оружие отряда ИЛИ оружие с ЛИЧНЫМ БК
+## (own_ammo карточки — носитель стреляет по своей карточке). Подобравший
+## спецоружие без личного БК стрелком уже не является.
+## ГЕЙТ ТИПА ОРУЖИЯ: если игрок выключил оружие бойца у отряда, стрелков нет —
 ## существующая ветка сброса личного цикла в _tick_shooters отработает сама
 ## (пристрелка _shooter_bursts при этом НЕ сбрасывается).
 func _is_shooter(squad, index: int) -> bool:
-	if not squad.is_weapon_enabled(squad.ORDINARY_WEAPON):
-		return false
 	var soldiers: Array[Dictionary] = squad.soldiers_data()
 	if index < 0 or index >= soldiers.size():
 		return false
@@ -700,12 +755,32 @@ func _is_shooter(squad, index: int) -> bool:
 		return false
 	if not bool(soldiers[index].get("enabled", true)):
 		return false
-	return str(soldiers[index].get("weapon", "")) == squad.ORDINARY_WEAPON
+	var weapon := _soldier_weapon_id(squad, index)
+	if not squad.is_weapon_enabled(weapon):
+		return false
+	return weapon == squad.ordinary_weapon() or _own_ammo.has(weapon)
+
+
+## id оружия бойца (поле weapon; "" — бойца/поля нет).
+func _soldier_weapon_id(squad, index: int) -> String:
+	var soldiers: Array[Dictionary] = squad.soldiers_data()
+	if index < 0 or index >= soldiers.size():
+		return ""
+	return str(soldiers[index].get("weapon", ""))
+
+
+## Карточка ОРУЖИЯ СТРЕЛКА: оружие с личным БК — его собственная карточка, всё
+## остальное (обычное оружие, нет карточки) — карточка обычного оружия отряда.
+func _shooter_card(squad, index: int) -> Dictionary:
+	var id := _soldier_weapon_id(squad, index)
+	if _own_ammo.has(id):
+		var card: Dictionary = _weapon_cards.get(id, {})
+		if not card.is_empty():
+			return card
+	return _rifle
 
 
 func _tick_shooters(squad, delta: float) -> void:
-	var burst := _burst_rounds()
-	var interval := _burst_interval()
 	for index in range(squad.get_soldier_count()):
 		if not _is_shooter(squad, index):
 			# Сменил оружие / погиб / отключён — личный цикл сбрасывается.
@@ -717,6 +792,11 @@ func _tick_shooters(squad, delta: float) -> void:
 				_shooter_target[index] = -1
 			continue
 
+		# ЧИСЛА ЦИКЛА — из карточки ОРУЖИЯ ЭТОГО СТРЕЛКА: у оружия с личным БК
+		# (own_ammo) своя очередь, свой интервал и своя пауза.
+		var card := _shooter_card(squad, index)
+		var burst := _card_burst_rounds(card)
+		var interval := _card_burst_interval(card)
 		var phase := int(_shooter_phase[index])
 
 		if phase == PHASE_NOT_ARMED:
@@ -726,8 +806,14 @@ func _tick_shooters(squad, delta: float) -> void:
 			# Пункт 3: личная стартовая задержка против одновременного залпа.
 			# 1Б: граница задержки — ИЗ КАРТОЧКИ ОРУЖИЯ (burst_pause_max −
 			# burst_pause_min); ≤ 0 → задержки нет. Числа баланса в коде нет.
+			# ОРУЖИЕ С ЛИЧНЫМ БК: вместо случайной задержки — aim_time ЕГО карточки
+			# (снайпер начинает после своего наведения).
 			_shooter_phase[index] = PHASE_FIRST_DELAY
-			_shooter_timer[index] = squad.rng().randf_range(0.0, _first_burst_delay_max())
+			if _own_ammo.has(_soldier_weapon_id(squad, index)):
+				_shooter_timer[index] = maxf(float(card.get("aim_time", 0.0)), 0.0)
+			else:
+				_shooter_timer[index] = squad.rng().randf_range(
+					0.0, _first_burst_delay_max())
 			phase = PHASE_FIRST_DELAY
 
 		if phase == PHASE_PAUSE:
@@ -756,7 +842,19 @@ func _tick_shooters(squad, delta: float) -> void:
 			if _shooter_rounds[index] > 0 or _shooter_phase[index] != PHASE_PAUSE:
 				_shooter_rounds[index] = 0
 				_shooter_phase[index] = PHASE_PAUSE
-				_shooter_timer[index] = _roll_burst_pause(squad)
+				_shooter_timer[index] = _roll_card_burst_pause(squad, card)
+			continue
+
+		# ДАЛЬНОСТЬ: цель дальше range_max карточки ОРУЖИЯ СТРЕЛКА — выстрела
+		# нет, патрон НЕ тратится. Цикл и личную пристрелку не сбрасываем: цель
+		# войдёт в дальность — стрельба продолжится с той же очередью и паузой.
+		if not _shooter_in_weapon_range(squad, index):
+			continue
+
+		# ДВИЖЕНИЕ: оружие с can_fire_on_move = false в движении не стреляет —
+		# патрон не тратится, цикл и пристрелка НЕ сбрасываются (отряд встанет —
+		# стрельба продолжится).
+		if squad.is_moving() and not bool(card.get("can_fire_on_move", true)):
 			continue
 
 		_shooter_timer[index] -= delta
@@ -764,8 +862,10 @@ func _tick_shooters(squad, delta: float) -> void:
 			continue
 
 		if _shooter_rounds[index] <= 0:
-			# Пункт 6: шанс считается ОДИН раз на очередь — броски сразу все.
-			_shooter_rolls[index] = _roll_burst(squad, _burst_chance(squad, index))
+			# Пункт 6: шанс считается ОДИН раз на очередь — броски сразу все
+			# (число бросков — очередь ОРУЖИЯ этого стрелка).
+			_shooter_rolls[index] = _roll_burst(squad, _burst_chance(squad, index),
+				burst)
 			_shooter_roll_index[index] = 0
 		_shooter_timer[index] += interval
 
@@ -779,7 +879,7 @@ func _tick_shooters(squad, delta: float) -> void:
 			# Очередь ЭТОГО стрелка ЗАВЕРШЕНА: растёт ЕГО личная пристрелка.
 			_shooter_rounds[index] = 0
 			_shooter_phase[index] = PHASE_PAUSE
-			_shooter_timer[index] = _roll_burst_pause(squad)
+			_shooter_timer[index] = _roll_card_burst_pause(squad, card)
 			_shooter_bursts[index] += 1
 
 
@@ -794,13 +894,46 @@ func _shooter_has_target(squad, index: int) -> bool:
 	return victim >= 0 and _target_squad.soldier_alive(victim)
 
 
+## ДАЛЬНОСТЬ ВЫСТРЕКА стрелка: дистанция боец → его цель не больше range_max
+## карточки ЕГО оружия (оружие с личным БК — своя дальность). false — цель
+## дальше дальности оружия: выстрела нет, патрон не тратится, цикл и пристрелка
+## не сбрасываются.
+func _shooter_in_weapon_range(squad, index: int) -> bool:
+	var victim := _shooter_target[index]
+	if victim < 0:
+		return false
+	var distance: float = squad.flat_distance(
+		squad.soldier_position(index), _target_squad.soldier_position(victim))
+	return in_weapon_range(distance, _shooter_card(squad, index))
+
+
+## ДАЛЬНОСТЬ ВЫСТРЕЛА пулемётчика: дистанция носитель → его цель не больше
+## range_max карточки пулемёта отряда. false — выстрела нет, патрон не тратится.
+func _mg_in_weapon_range(squad) -> bool:
+	var victim := _shooter_target[_mg_index]
+	if victim < 0:
+		return false
+	var distance: float = squad.flat_distance(
+		squad.soldier_position(_mg_index), _target_squad.soldier_position(victim))
+	return in_weapon_range(distance, _mg_card)
+
+
 ## Один выстрел стрелка: расход патрона (попал/промах), сигнал визуалу, урон.
 ## tracer — рисовать ли ВИДИМЫЙ отрезок (каждый третий патрон очереди); вспышка
 ## и пыль от промаха есть на каждом выстреле, их решает визуал по этому флагу.
 func _fire_round(squad, shooter_index: int, hit: bool, tracer: bool = true) -> void:
+	var weapon_id := _soldier_weapon_id(squad, shooter_index)
+	var own_ammo := _own_ammo.has(weapon_id)
+	var card := _shooter_card(squad, shooter_index)
 	# Пункт 8: пул пуст — стрельбы нет (патрон не тратится и не «сгорает»).
-	if _ammo_pool <= 0:
-		return
+	# ОРУЖИЕ С ЛИЧНЫМ БК: патроны — из СВОЕГО счётчика (id оружия), общий пул не
+	# трогается; остаток ≤ 0 — стрельбы нет.
+	if own_ammo:
+		if int(_own_ammo[weapon_id]) <= 0:
+			return
+	else:
+		if _ammo_pool <= 0:
+			return
 	var victim := _shooter_target[shooter_index]
 	if _target_squad == null or not is_instance_valid(_target_squad):
 		return
@@ -813,31 +946,37 @@ func _fire_round(squad, shooter_index: int, hit: bool, tracer: bool = true) -> v
 	# МОРАЛЬ: попадание снижает мораль цели на morale_damage_on_hit оружия
 	# стрелявшего, промах — на половину этого значения. Считается ДО выхода
 	# (промах тоже снижает мораль).
-	var morale_damage := _rifle_morale_damage()
+	var morale_damage := maxf(float(card.get("morale_damage_on_hit", 0.0)), 0.0)
 	if hit:
 		_target_squad.note_morale_hit(morale_damage)
 	else:
 		_target_squad.note_morale_miss(morale_damage)
 
-	_ammo_pool -= 1
+	if own_ammo:
+		_own_ammo[weapon_id] = int(_own_ammo[weapon_id]) - 1
+	else:
+		_ammo_pool -= 1
 	_rounds_fired += 1
 	if _shooter_first_burst[shooter_index] < 0.0:
 		_shooter_first_burst[shooter_index] = _combat_time
 	squad.ammo_changed.emit()
 	var positions: PackedVector3Array = squad.squad_positions()
-	# Визуалу — тип оружия, площадь отряда-цели (веер/промах) и трассерный ли
-	# патрон; расчёт боя тот же.
+	# Визуалу — id оружия стрелка (у оружия с личным БК — своё), площадь
+	# отряда-цели (веер/промах) и трассерный ли патрон; расчёт боя тот же.
+	var signal_weapon: String = weapon_id if own_ammo else squad.ordinary_weapon()
 	squad.round_fired.emit(
 		positions[shooter_index], _target_squad.soldier_position(victim), hit,
-		squad.ORDINARY_WEAPON, _target_squad.get_center(),
+		signal_weapon, _target_squad.get_center(),
 		_target_squad.get_footprint_radius(), tracer)
 	if not hit:
 		return
 	_hits += 1
 	# Пункт 7: урон целиком одному случайному живому бойцу врага (жертву
 	# выбирает сам apply_damage — подбор оружия и роли уже реализованы там).
-	var damage := _damage_per_round() * CombatMath.ap_multiplier(
-		_rifle_ap(), float(_target_squad.squad_def.get("armor", 0.0)))
+	var damage := maxf(float(card.get("damage_per_round", 0.0)), 0.0) \
+		* CombatMath.ap_multiplier(
+			float(card.get("ap", 0.0)),
+			float(_target_squad.squad_def.get("armor", 0.0)))
 	if damage <= 0.0:
 		return
 	_damage_dealt += damage
@@ -850,9 +989,9 @@ func _fire_round(squad, shooter_index: int, hit: bool, tracer: bool = true) -> v
 # ПУЛЕМЁТ MG — пер-выстрел, по образцу личного цикла стрелков
 # ==========================================================================
 ##
-## Носитель — живой включённый боец с weapon == mg71 (ПЕРВЫЙ такой в списке
-## бойцов), ищется КАЖДЫЙ тик: после подбора оружия погибшего пулемётчика
-## стреляет уже подобравший (у него weapon становится mg71).
+## Носитель — живой включённый боец с weapon == _mg_weapon_id (ПЕРВЫЙ такой в
+## списке бойцов), ищется КАЖДЫЙ тик: после подбора оружия погибшего пулемётчика
+## стреляет уже подобравший (у него weapon становится id пулемёта отряда).
 ##
 ## Своё наведение: aim_time карточки MG, сброс при смене цели-отряда/потере цели.
 ## Цель бойца — как у стрелков: _shooter_target[носитель] (случайный видимый).
@@ -866,12 +1005,12 @@ func _fire_round(squad, shooter_index: int, hit: bool, tracer: bool = true) -> v
 ## Лента: 0 → перезарядка reload_time → spare −1, лента полная. Запас 0 и лента
 ## пуста — тишина до конца боя. Гейты FirePolicy/приказа атаки — общие (tick_fire).
 
-## Носитель пулемёта: жив, включён, weapon == mg71.
-## ГЕЙТ ТИПА ОРУЖИЯ: если игрок выключил тип "mg71" у отряда, носителя нет —
+## Носитель пулемёта: жив, включён, weapon == _mg_weapon_id.
+## ГЕЙТ ТИПА ОРУЖИЯ: если игрок выключил тип пулемёта отряда, носителя нет —
 ## _tick_mg уходит в существующую ветку «носителя нет» (очередь стоит, патроны
 ## не тратятся), пристрелка _shooter_bursts при этом НЕ сбрасывается.
 func _is_mg_carrier(squad, index: int) -> bool:
-	if not squad.is_weapon_enabled(MG_WEAPON_ID):
+	if _mg_weapon_id.is_empty() or not squad.is_weapon_enabled(_mg_weapon_id):
 		return false
 	var soldiers: Array[Dictionary] = squad.soldiers_data()
 	if index < 0 or index >= soldiers.size():
@@ -880,10 +1019,10 @@ func _is_mg_carrier(squad, index: int) -> bool:
 		return false
 	if not bool(soldiers[index].get("enabled", true)):
 		return false
-	return str(soldiers[index].get("weapon", "")) == MG_WEAPON_ID
+	return str(soldiers[index].get("weapon", "")) == _mg_weapon_id
 
 
-## Индекс ПЕРВОГО живого включённого носителя mg71; -1 — носителя нет.
+## Индекс ПЕРВОГО живого включённого носителя пулемёта отряда; -1 — носителя нет.
 func _find_mg_carrier(squad) -> int:
 	for index in range(squad.get_soldier_count()):
 		if _is_mg_carrier(squad, index):
@@ -891,9 +1030,31 @@ func _find_mg_carrier(squad) -> int:
 	return -1
 
 
-## Есть ли у отряда карточка mg71 (иначе пулемётной механики у отряда нет).
+## Пулемёт отряда: первое включённое оружие с "type": "mg" (data/weapons/),
+## которое бойцы отряда носят ОСНОВНЫМ (поле weapon). Сначала ищем у ЖИВЫХ
+## бойцов, затем — у любых: после подбора оружия пулемёт может быть у другого
+## бойца. "" — пулемёта в отряде нет.
+func _resolve_mg_weapon(squad, weapons: Dictionary) -> String:
+	for want_alive in [true, false]:
+		var soldiers: Array[Dictionary] = squad.soldiers_data()
+		for soldier in soldiers:
+			if want_alive and not bool(soldier.get("alive", true)):
+				continue
+			var id := str(soldier.get("weapon", ""))
+			if id.is_empty():
+				continue
+			var card: Dictionary = weapons.get(id, {})
+			if String(card.get("type", "")).to_lower() != MG_WEAPON_TYPE:
+				continue
+			if not bool(card.get("enabled", true)):
+				continue
+			return id
+	return ""
+
+
+## Есть ли у отряда пулемёт (иначе пулемётной механики у отряда нет).
 func has_mg() -> bool:
-	return not _mg_card.is_empty()
+	return not _mg_weapon_id.is_empty()
 
 
 ## Тик пулемёта: поиск носителя, перезарядка, наведение, цикл пауза/очередь.
@@ -940,6 +1101,12 @@ func _tick_mg(squad, delta: float) -> void:
 		_mg_rounds_left = 0
 		_mg_phase = MG_PHASE_PAUSE
 		_mg_timer = 0.0
+		return
+
+	# --- ДАЛЬНОСТЬ: цель дальше range_max карточки пулемёта отряда — выстрела нет, лента не
+	# тратится. Цикл, фазу и пристрелку носителя не сбрасываем: цель войдёт в
+	# дальность — стрельба продолжится.
+	if not _mg_in_weapon_range(squad):
 		return
 
 	# --- Первая очередь после наведения — сразу, без случайной паузы ---
@@ -1050,7 +1217,7 @@ func _fire_mg_round(squad, hit: bool, tracer: bool = true) -> void:
 	var from_point: Vector3 = squad.soldier_position(_mg_index)
 	# Визуалу — id пулемёта, площадь отряда-цели (веер) и трассерный ли патрон.
 	squad.round_fired.emit(from_point, _target_squad.soldier_position(victim), hit,
-		MG_WEAPON_ID, _target_squad.get_center(),
+		_mg_weapon_id, _target_squad.get_center(),
 		_target_squad.get_footprint_radius(), tracer)
 	if not hit:
 		return
@@ -1065,7 +1232,8 @@ func _fire_mg_round(squad, hit: bool, tracer: bool = true) -> void:
 
 
 ## Шанс попадания НА ОЧЕРЕДЬ (пункты): base_accuracy отряда + пристрелка носителя
-## + band по карточке MG + accuracy_modifier РЕЖИМА + move_penalty, кламп 0..100.
+## + бонус за дистанцию по карточке MG + accuracy_modifier РЕЖИМА + move_penalty,
+## кламп 0..100.
 func _mg_burst_chance(squad) -> float:
 	if _target_squad == null or not is_instance_valid(_target_squad):
 		return 0.0
@@ -1079,17 +1247,15 @@ func _mg_burst_chance(squad) -> float:
 
 func _mg_accuracy_percent(squad, distance: float) -> float:
 	var percent := _shooter_accuracy(squad) + _mg_ranging()
-	percent += CombatMath.distance_bonus(
-		distance,
-		_mg_card.get("dist_bands", []),
-		_mg_card.get("band_bonus", []),
-		float(_mg_card.get("fixed_magnification_min", 0.0))
-	)
+	# БОНУС/ШТРАФ ЗА ДИСТАНЦИЮ по границам карточки пулемёта отряда (общая формула
+	# range_bonus_points): +10 в короткой зоне, 0 в средней, −10 за каждые
+	# начатые 100 м сверх средней. Ближе close_bonus_disabled_below бонуса нет.
+	percent += range_bonus_points(distance, _mg_card)
 	percent += _mg_mode_modifier(_mg_mode)
 	if squad.is_moving():
 		percent += float(_mg_card.get("move_penalty", 0.0))
 	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов (та же константа, что у
-	# винтовки): в карточку mg71 он не прописан. МОРАЛЬ: по прижатому или
+	# винтовки): в карточку пулемёта он не прописан. МОРАЛЬ: по прижатому или
 	# отступающему отряду штраф за движение НЕ применяется — вместо него −10.
 	percent += _target_penalty()
 	# МОРАЛЬ: дебаф точности от низкой морали СТРЕЛЯЮЩЕГО — множитель к итоговым
@@ -1118,7 +1284,7 @@ func _mg_round_hits() -> bool:
 	return hit
 
 
-# --- ЧИСЛА ПУЛЕМЁТА — только из карточки mg71 (никаких чисел баланса в коде) ---
+# --- ЧИСЛА ПУЛЕМЁТА — только из карточки пулемёта отряда (никаких чисел баланса в коде) ---
 
 func _mg_aim_time() -> float:
 	return maxf(float(_mg_card.get("aim_time", 0.0)), 0.0)
@@ -1188,17 +1354,31 @@ func _mg_ranging() -> float:
 # ==========================================================================
 
 func _burst_rounds() -> int:
-	return maxi(int(_rifle.get("burst_rounds", 1)), 1)
+	return _card_burst_rounds(_rifle)
 
 
 func _burst_interval() -> float:
-	var rpm := maxf(float(_rifle.get("fire_rate_rpm", 0.0)), 0.001)
-	return 60.0 / rpm
+	return _card_burst_interval(_rifle)
 
 
 func _roll_burst_pause(squad) -> float:
-	var low := float(_rifle.get("burst_pause_min", 0.0))
-	var high := maxf(float(_rifle.get("burst_pause_max", low)), low)
+	return _roll_card_burst_pause(squad, _rifle)
+
+
+## Числа очереди — ИЗ КАРТОЧКИ КОНКРЕТНОГО СТВОЛА (у оружия с личным БК своя
+## очередь, свой темп и своя пауза; у стрелков — карточка обычного оружия).
+func _card_burst_rounds(card: Dictionary) -> int:
+	return maxi(int(card.get("burst_rounds", 1)), 1)
+
+
+func _card_burst_interval(card: Dictionary) -> float:
+	var rpm := maxf(float(card.get("fire_rate_rpm", 0.0)), 0.001)
+	return 60.0 / rpm
+
+
+func _roll_card_burst_pause(squad, card: Dictionary) -> float:
+	var low := float(card.get("burst_pause_min", 0.0))
+	var high := maxf(float(card.get("burst_pause_max", low)), low)
 	# МОРАЛЬ: дебаф паузы от низкой морали — множитель к случайной паузе между
 	# очередями (1 + 3·t; действует и во время спринта).
 	return squad.rng().randf_range(low, high) * squad.morale_pause_multiplier()
@@ -1241,8 +1421,8 @@ func _ranging_cap() -> float:
 	return maxf(float(_rifle.get("ranging_cap", 0.0)), 0.0)
 
 
-## Пункт 6: percent = base + ranging + band + move, кламп 0..100, затем /100.
-## Считается ОДИН раз на очередь, для конкретного СТРЕЛКА и его цели.
+## Пункт 6: percent = base + ranging + бонус за дистанцию + move, кламп 0..100,
+## затем /100. Считается ОДИН раз на очередь, для конкретного СТРЕЛКА и его цели.
 func _burst_chance(squad, shooter_index: int) -> float:
 	if _target_squad == null or not is_instance_valid(_target_squad):
 		return 0.0
@@ -1253,7 +1433,8 @@ func _burst_chance(squad, shooter_index: int) -> float:
 	var distance: float = squad.flat_distance(
 		positions[shooter_index], _target_squad.soldier_position(victim))
 	return clampf(
-		_accuracy_percent(squad, _shooter_accuracy(squad), distance, shooter_index),
+		_accuracy_percent(squad, _shooter_accuracy(squad), distance, shooter_index,
+			_shooter_card(squad, shooter_index)),
 		0.0, 100.0) / 100.0
 
 
@@ -1263,21 +1444,20 @@ static func _is_tracer_round(round_index: int) -> bool:
 	return round_index >= 0 and round_index % TRACER_EVERY_ROUNDS == 0
 
 
-## Пункт 6: percent = base + ranging(CТРЕЛКА) + band + move, кламп 0..100.
-## Дополнительно: штраф за ДВИЖУЩУЮСЯ цель (MOVING_TARGET_PENALTY) — общий для
-## всех стволов, складывается со штрафом за собственное движение.
+## Пункт 6: percent = base + ranging(СТРЕЛКА) + бонус за дистанцию + move,
+## кламп 0..100. Бонус за дистанцию и move_penalty — по границам ПЕРЕДАННОЙ
+## карточки (оружие с личным БК — своя карточка); пустая card → карточка обычного
+## оружия отряда (обратная совместимость существующих вызовов). Дополнительно:
+## штраф за ДВИЖУЩУЮСЯ цель (MOVING_TARGET_PENALTY) — общий для всех стволов,
+## складывается со штрафом за собственное движение.
 func _accuracy_percent(squad, base_points: float, distance: float,
-		shooter_index: int) -> float:
+		shooter_index: int, card: Dictionary = {}) -> float:
+	var shooter_card: Dictionary = _rifle if card.is_empty() else card
 	var percent := base_points + _shooter_ranging(shooter_index)
-	percent += CombatMath.distance_bonus(
-		distance,
-		_rifle.get("dist_bands", []),
-		_rifle.get("band_bonus", []),
-		float(_rifle.get("fixed_magnification_min", 0.0))
-	)
+	percent += range_bonus_points(distance, shooter_card)
 	# Пункт 6: move = move_penalty, если отряд движется.
 	if squad.is_moving():
-		percent += float(_rifle.get("move_penalty", 0.0))
+		percent += float(shooter_card.get("move_penalty", 0.0))
 	# Штраф за движущуюся ЦЕЛЬ — общий для всех стволов. МОРАЛЬ: по прижатому
 	# или отступающему отряду штраф за движение НЕ применяется — вместо него −10.
 	percent += _target_penalty()
@@ -1285,6 +1465,48 @@ func _accuracy_percent(squad, base_points: float, distance: float,
 	# пунктам процента (1 − 0.5·t; действует и во время спринта).
 	percent *= squad.morale_accuracy_multiplier()
 	return percent
+
+
+## БОНУС/ШТРАФ ЗА ДИСТАНЦИЮ, пункты процента — ОБЩАЯ формула для ВСЕХ стволов
+## (винтовка и пулемёт). Границы дальности — из карточки оружия, ТРЕМЯ числами
+## (последнее — максимальная дальность, дальше оружие не стреляет):
+##   • close_bonus_disabled_below … range_short_end — бонус короткой дистанции:
+##     range_short_bonus карточки (НЕОБЯЗАТЕЛЬНОЕ поле; нет его — +10);
+##   • range_short_end … range_medium_end — 0;
+##   • дальше range_medium_end — RANGE_PENALTY_POINTS (−10) за каждые НАЧАТЫЕ
+##     RANGE_PENALTY_STEP_M метров сверх средней границы (350 при 300 → −10,
+##     400 → −20, 401 → −30);
+##   • ближе close_bonus_disabled_below — 0: спецправило встроенной оптики, ближе
+##     этой границы бонус за короткую дистанцию не даётся. Поле НЕОБЯЗАТЕЛЬНОЕ:
+##     нет его в карточке — бонус короткой дистанции действует с нуля метров.
+## Полос dist_bands/band_bonus больше нет; CombatMath.distance_bonus не зовётся.
+static func range_bonus_points(distance: float, card: Dictionary) -> float:
+	var close_from := float(card.get("close_bonus_disabled_below", 0.0))
+	var short_end := float(card.get("range_short_end", 0.0))
+	var medium_end := float(card.get("range_medium_end", 0.0))
+	if distance < close_from:
+		return 0.0
+	if distance <= short_end:
+		return float(card.get("range_short_bonus", RANGE_SHORT_BONUS))
+	if distance <= medium_end:
+		return 0.0
+	var steps := ceili((distance - medium_end) / RANGE_PENALTY_STEP_M)
+	return RANGE_PENALTY_POINTS * float(steps)
+
+
+## Максимальная дальность оружия из карточки (range_max, м). 0 — не задана:
+## ограничения по дальности нет (стрельба не блокируется).
+static func weapon_range_max(card: Dictionary) -> float:
+	return maxf(float(card.get("range_max", 0.0)), 0.0)
+
+
+## Может ли ствол стрелять по цели на этой дистанции: цель дальше range_max
+## оружия — выстрела нет (патрон не тратится). Предел не задан — стрельба есть.
+static func in_weapon_range(distance: float, card: Dictionary) -> bool:
+	var limit := weapon_range_max(card)
+	if limit <= 0.0:
+		return true
+	return distance <= limit
 
 
 ## МОРАЛЬ: штраф по отряду-цели, пункты процента. Прижатый/отступающий отряд —
@@ -1318,13 +1540,14 @@ func _shooter_accuracy(squad) -> float:
 	return float(squad.squad_def.get("base_accuracy", 50.0))
 
 
-## Все burst_rounds бросков очереди разом (детерминизм: _rng отряда).
-func _roll_burst(squad, chance: float) -> PackedByteArray:
+## Все броски очереди разом (детерминизм: _rng отряда). Размер — очередь ОРУЖИЯ
+## СТРЕЛКА: count < 0 → burst_rounds обычного оружия (существующий вызов).
+func _roll_burst(squad, chance: float, count: int = -1) -> PackedByteArray:
 	var rolls := PackedByteArray()
-	var count := _burst_rounds()
-	rolls.resize(count)
+	var size: int = _burst_rounds() if count < 0 else maxi(count, 0)
+	rolls.resize(size)
 	var rng: RandomNumberGenerator = squad.rng()
-	for index in range(count):
+	for index in range(size):
 		rolls[index] = 1 if rng.randf() < chance else 0
 	return rolls
 
@@ -1393,14 +1616,38 @@ func get_ammo_pool() -> int:
 	return _ammo_pool
 
 
+# --- ЛИЧНЫЙ БК ОРУЖИЯ: публичный API (HUD / отряд) ---
+## Счётчики — на id ОРУЖИЯ, не на бойца: погиб носитель, другой боец подобрал это
+## оружие (поле weapon сменилось) — стреляет он, остаток общий.
+
+## Есть ли у оружия личный БК в этом отряде (поле own_ammo его карточки).
+func has_own_ammo(id: String) -> bool:
+	return _own_ammo.has(id)
+
+
+## Остаток личного БК оружия; 0 — у оружия личного БК нет.
+func get_own_ammo(id: String) -> int:
+	return int(_own_ammo.get(id, 0))
+
+
+## Стартовый максимум личного БК оружия; 0 — у оружия личного БК нет.
+func get_own_ammo_max(id: String) -> int:
+	return int(_own_ammo_max.get(id, 0))
+
+
+## id оружия отряда с личным БК (для HUD/отладки).
+func own_ammo_weapons() -> Array:
+	return _own_ammo.keys()
+
+
 # --- ПУЛЕМЁТ: публичный API (HUD / контроллер / тест) ---
 
-## Текущий режим пулемёта отряда ("long"/"short"); "" — карточки mg71 нет.
+## Текущий режим пулемёта отряда ("long"/"short"); "" — пулемёта у отряда нет.
 func get_mg_fire_mode() -> String:
 	return _mg_mode
 
 
-## Переключить режим пулемёта. false — у отряда нет карточки mg71 или такого
+## Переключить режим пулемёта. false — у отряда нет пулемёта или такого
 ## режима. Режим применяется на старте СЛЕДУЮЩЕЙ очереди (читается там).
 func set_mg_fire_mode(mode: String) -> bool:
 	if not has_mg():

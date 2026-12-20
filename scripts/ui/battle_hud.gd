@@ -95,7 +95,8 @@ const MOCK_SQUAD := {
 	"xp": 0.37,
 	# R1: режим огня для синхронизации индикатора (2 = «ОГОНЬ БЕЗ ПРИКАЗА»).
 	"fire_mode": 2,
-	# БК: винтовка — общий пул отряда (sg71_ammo_pool карточки отряда), MG —
+	# БК: винтовка — общий пул отряда (норма ammo_per_soldier карточки оружия ×
+	# число бойцов с этим оружием основным), MG —
 	# «в ленте / в запасе» + режим. MG: лента 250, запас 2 ленты × 250 = 500
 	# (belt_capacity=250, spare_belts=2 в data/weapons.json) → счётчик «250/500»,
 	# заливка 250 из 500 = 50% (ТЗ §5.3).
@@ -159,6 +160,8 @@ var _mg_mode_btn: IconButton = null
 ## МОРАЛЬ: кнопка СПРИНТА в панели действий (иконка СТОП + подпись «СПРИНТ»);
 ## клавиша Z обрабатывается контроллером отрядов.
 var _sprint_icon: IconButton = null
+## ЭВАКУАЦИЯ: кнопка «ЭВАК» в панели действий (иконка СТОП + подпись «ЭВАК»).
+var _evac_icon: IconButton = null
 var _fire_mode_index := 2  # 0 не стрелять (HOLD), 1 ответный (RETURN), 2 без приказа (FREE)
 ## v14: режим нижнего UI и текстовые плитки Modern.
 var _ui_mode := Settings.UI_MODE_MODERN
@@ -167,6 +170,8 @@ var _modern_mg_btn: Button = null
 var _modern_dig_btn: Button = null
 ## МОРАЛЬ: текстовая плитка СПРИНТА в Modern-режиме нижней полосы.
 var _modern_sprint_btn: Button = null
+## ЭВАКУАЦИЯ: текстовая плитка «ЭВАК» в Modern-режиме нижней полосы.
+var _modern_evac_btn: Button = null
 var _modern_grid: GridContainer = null
 var _modern_plate: Panel = null
 var _modern_scan: Control = null
@@ -935,7 +940,20 @@ func _build_actions_grid(body: VBoxContainer) -> void:
 	_sprint_icon.pressed.connect(_on_sprint)
 	_socket_grid.add_item(_sprint_icon, 4, 2)
 
-	_icon_buttons = [_fire_icon, _stop_icon, _mg_mode_btn, _dig_icon, _sprint_icon]
+	# ЭВАКУАЦИЯ: кнопка «ЭВАК» (4,4) — тот же способ, что у спринта. Ячейки
+	# (5,1)/(5,2) для кнопки 2×2 не годятся: в сетке 6 колонок ячейка 5 —
+	# последняя, и 2×2 из неё вылезает за правый край. Свободная 2×2 ниже
+	# спринта — (4,4); там же остаются пустые сокеты-резерв (0,4) и (2,4).
+	_evac_icon = IconButton.new()
+	_evac_icon.name = "EvacIcon"
+	_evac_icon.kind = IconButton.Kind.EVAC
+	_evac_icon.icon_name = "stop"
+	_evac_icon.caption = "ЭВАК"
+	_evac_icon.pressed.connect(_on_evac)
+	_socket_grid.add_item(_evac_icon, 4, 4)
+
+	_icon_buttons = [_fire_icon, _stop_icon, _mg_mode_btn, _dig_icon, _sprint_icon,
+		_evac_icon]
 
 
 func _fire_icon_name(index: int) -> String:
@@ -1017,6 +1035,7 @@ func _rebuild_bottom_ui() -> void:
 	_modern_mg_btn = null
 	_modern_dig_btn = null
 	_modern_sprint_btn = null
+	_modern_evac_btn = null
 	_modern_plate = null
 	_modern_scan = null
 	_modern_callsign_label = null
@@ -1289,6 +1308,14 @@ func _build_modern_actions(body: VBoxContainer) -> void:
 	_modern_sprint_btn.pressed.connect(_on_sprint)
 	_modern_grid.add_child(_modern_sprint_btn)
 
+	# ЭВАКУАЦИЯ: текстовая плитка «ЭВАК» — место есть (сетка 2×N расширяется
+	# строкой), поэтому в Modern-режиме кнопка есть, как и в legacy-сетке.
+	_modern_evac_btn = _make_modern_button("ЭВАК")
+	_modern_evac_btn.name = "EvacTile"
+	_modern_evac_btn.tooltip_text = "Эвак: отряд уходит к своему краю карты и покидает поле."
+	_modern_evac_btn.pressed.connect(_on_evac)
+	_modern_grid.add_child(_modern_evac_btn)
+
 	for i in 2:
 		var wip := _make_modern_button("В РАЗРАБОТКЕ")
 		wip.name = "WipTile%d" % i
@@ -1496,6 +1523,9 @@ func _rebuild_squad_content() -> void:
 	# МОРАЛЬ: кнопка/плитка спринта сносится вместе с панелью действий.
 	_sprint_icon = null
 	_modern_sprint_btn = null
+	# ЭВАКУАЦИЯ: кнопка/плитка «ЭВАК» — там же.
+	_evac_icon = null
+	_modern_evac_btn = null
 
 	_build_commander_content(_left_body, _ui_mode != Settings.UI_MODE_MODERN)
 	# Оружие строим до действий: сетке нужен список оружия для слота МГ.
@@ -1746,7 +1776,12 @@ func _tick_ammo_refresh(delta: float) -> void:
 	for w in _weapon_tiles:
 		if String(w.get("kind", "")) == WeaponDisplay.MG_KIND:
 			continue
-		w["ammo_total"] = pool
+		# ОРУЖИЕ С ЛИЧНЫМ БК: у плитки свой счётчик — остаток берётся у отряда
+		# по id оружия; остальным не-MG плиткам — общий пул, как раньше.
+		if bool(w.get("own_ammo", false)):
+			w["ammo_total"] = squad.get_own_ammo(String(w.get("id", "")))
+		else:
+			w["ammo_total"] = pool
 	if _weapons_strip != null and is_instance_valid(_weapons_strip):
 		_weapons_strip.refresh()
 
@@ -1904,6 +1939,10 @@ func _build_weapons_row() -> void:
 			"mode": "",
 			"reloading": false,
 			"reload_progress": 0.0,
+			# ОРУЖИЕ С ЛИЧНЫМ БК (own_ammo карточки): своя плитка со своим
+			# счётчиком — при обновлении БК берём остаток у ОТРЯДА по id оружия,
+			# а не общий пул винтовок.
+			"own_ammo": bool(st.get("own_ammo", false)),
 		}
 		if data["kind"] == WeaponDisplay.MG_KIND:
 			var belt := int(entry["belt_capacity"])
@@ -1918,8 +1957,8 @@ func _build_weapons_row() -> void:
 				data["mode"] = "long"
 		else:
 			# ЧИСТКА ДАННЫХ: у НЕ-MG вида и максимум, и остаток БК приходят из
-			# данных отряда (get_ui_data: ammo_max = <id>_ammo_pool карточки
-			# отряда, ammo = живой остаток пула). Поля ammo_pool в карточке
+			# данных отряда (get_ui_data: ammo_max — расчёт отряда из карточки
+			# оружия, ammo = живой остаток пула). Поля ammo_pool в карточке
 			# оружия больше нет.
 			data["ammo_max"] = int(st.get("ammo_max", 0))
 			data["ammo_total"] = int(st.get("ammo", 0))
@@ -2274,6 +2313,15 @@ func _on_sprint() -> void:
 		print("[МОРАЛЬ] СПРИНТ недоступен: нет выделенного своего отряда с путём")
 		return
 	print("[МОРАЛЬ] СПРИНТ отдан выделенным отрядам")
+
+
+## ЭВАКУАЦИЯ: ЭВАК — уход ВСЕЙ выделенной группы своих отрядов к своему краю
+## карты (как СТОП и СПРИНТ). Нет выделенного своего отряда — сообщение в лог.
+func _on_evac() -> void:
+	if _reinforcements == null or not _reinforcements.start_evacuation_selected():
+		print("[МОРАЛЬ] ЭВАК: нет выделенного своего отряда — эвакуировать некого")
+		return
+	print("[МОРАЛЬ] ЭВАК отдан выделенным отрядам")
 
 
 ## МОРАЛЬ: раз в ~4 Гц обновить доступность кнопок/плиток спринта и остаток в

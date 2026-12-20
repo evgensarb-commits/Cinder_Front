@@ -70,7 +70,7 @@ extends Node3D
 signal state_changed
 ## R1: выстрел стрелка. Визуал (ShotFx) подключает CombatDirector; симуляция от
 ## визуала НЕ зависит — сигнал можно вообще не слушать (headless-тест).
-## weapon_id — из чего стреляли (sg71/mg71), target_center/target_radius — центр и
+## weapon_id — из чего стреляли (id оружия отряда), target_center/target_radius — центр и
 ## радиус отряда-цели (веер пулемёта), tracer — рисовать ли ВИДИМЫЙ отрезок
 ## (каждый третий патрон очереди; вспышка и пыль есть на КАЖДОМ выстреле).
 ## Единственный слушатель — CombatDirector (grep round_fired): значения по
@@ -152,14 +152,6 @@ const SOLDIER_TURN_RATE := 10.0
 ## Углы локального руления (град, 0 = прямо к путевой точке) — обход углов.
 const STEER_ANGLES: Array[float] = [0.0, 12.0, -12.0, 25.0, -25.0, 40.0, -40.0, 60.0, -60.0, 80.0, -80.0, 100.0, -100.0]
 
-## Позывные для тактического знака (над верхней гранью ромба) и плитки ростера.
-## Случайно выбирается один при появлении отряда и закрепляется за ним.
-const CALLSIGNS := [
-	"Asche", "Rost", "Staub", "Strahl", "Endzeit", "Wüste", "Geist", "Schatten",
-	"Rabe", "Knochen", "Grab", "Nachtmahr", "Kreuzritter", "Büßer", "Sühne",
-	"Eisenfaust", "Fegefeuer", "Tiefe", "Beton", "Blei", "Keller",
-]
-
 ## Стадия 4C: радиус расширяющегося поиска вокруг середины «отряд → цель»
 ## при поиске точки, откуда цель видна (в клетках).
 const VISIBLE_POINT_SEARCH_RINGS := 20
@@ -171,7 +163,8 @@ const VISIBLE_POINT_BUDGET_USEC := 3000
 # --- Состояние отряда ---
 var squad_id := ""
 var squad_type := ""
-## Позывной отряда (для тактического знака и ростера), выбирается из CALLSIGNS.
+## Позывной отряда (для тактического знака и ростера), выбирается из списка
+## callsigns карточки отряда (data/*.json).
 var callsign := ""
 var squad_def: Dictionary = {}
 var team := "player"
@@ -231,8 +224,16 @@ var _initialized: bool = false
 ## Детерминированный RNG отряда (какой боец получает урон, броски огня).
 var _rng := RandomNumberGenerator.new()
 
-## Ссылка загрузки карточки оружия (data/*.json; фракции — по своим копиям).
-var weapons_path: String = DataLoader.WEAPONS_PATH
+## ОБЫЧНОЕ (винтовочное) оружие ЭТОГО отделения: id из карточки оружия с нормой
+## БК на бойца (ammo_per_soldier). Считается в setup из данных отряда и папки
+## data/weapons/; пусто — константа ORDINARY_WEAPON.
+var _ordinary_weapon: String = ""
+## Максимум БК обычного оружия отряда (ammo_per_soldier × носители) — считается
+## при инициализации отряда из data/weapons/*.json.
+var _ammo_max: int = 0
+## Карточки оружия (id -> карточка) из data/weapons/ — читаются ОДИН раз в setup.
+## Нужны подбору: передаётся только оружие, ВКЛЮЧЁННОЕ в данных (enabled: true).
+var _weapon_cards: Dictionary = {}
 
 # --- МЕХАНИКИ (RefCounted, без узлов; ссылку на отряд передают вызовом) ---
 var fire: InfantryFire = InfantryFire.new()
@@ -284,6 +285,8 @@ func setup(
 	squad_def = definition
 	squad_id = str(definition.get("id", "squad"))
 	squad_type = str(definition.get("type", ""))
+	# RNG отряда нужен уже здесь: позывной выбирается его броском.
+	_rng.seed = _make_seed(squad_id)
 	callsign = _roll_callsign()
 	team = str(definition.get("team", team))
 	_anchor = Vector3(center.x, 0.0, center.z)
@@ -320,7 +323,12 @@ func setup(
 			_soldiers.append(_make_soldier(soldier_def, soldier_hp))
 
 	_build_loss_order(definition)
-	_rng.seed = _make_seed(squad_id)
+	# Обычное оружие отряда — ИЗ ДАННЫХ (карточка оружия с нормой БК на бойца).
+	# Читается один раз на отряд: дальше и огонь, и подбор, и HUD берут готовый id.
+	var weapon_cards := DataLoader.load_weapons()
+	_weapon_cards = weapon_cards
+	_ordinary_weapon = _resolve_ordinary_weapon(weapon_cards)
+	_ammo_max = _compute_ammo_max(weapon_cards)
 
 	_footprint_radius = compute_footprint_radius(definition, _soldiers.size())
 	# Паттерн строится ДО расстановки: он зависит от радиуса круга.
@@ -346,6 +354,7 @@ func setup(
 
 ## Боец из карточки отряда: только роль, оружие, имя и ранг. HP — squad_def.soldier_hp,
 ## weapon — ПРОИЗВОДНОЕ поле (weapons[0], вычисляется кодом, в данных его нет).
+## key_role — ОБЩАЯ роль бойца (если задана в карточке): нужна правилу потерь.
 func _make_soldier(definition: Dictionary, max_hp: float) -> Dictionary:
 	var weapons: Array = []
 	var raw: Variant = definition.get("weapons", [])
@@ -358,6 +367,9 @@ func _make_soldier(definition: Dictionary, max_hp: float) -> Dictionary:
 		"id": str(definition.get("id", "")),
 		"name": str(definition.get("name", "")),
 		"role": str(definition.get("role", "")),
+		# ОБЩАЯ роль бойца (правило потерь): в карточке отряда у пулемётчиков и
+		# ПТ-стрелков она одна на несколько номерных ролей (mg_gunner / lat).
+		"key_role": str(definition.get("key_role", "")),
 		"weapons": weapons,
 		"weapon": str(weapons[0]),
 		"hp": max_hp,
@@ -366,6 +378,82 @@ func _make_soldier(definition: Dictionary, max_hp: float) -> Dictionary:
 		"enabled": true,
 		"reloading": false,
 	}
+
+
+## Обычное (винтовочное) оружие отделения: id ПЕРВИЧНОГО оружия бойцов, у карточки
+## которого есть норма БК на бойца (ammo_per_soldier в data/weapons/). Карточек с
+## нормой несколько — берём ту, что стоит основным у БОЛЬШЕГО числа бойцов
+## (равенство — раньше по ростеру). Таких карточек нет — константа ORDINARY_WEAPON.
+## Числа — только в data/weapons/; в коде — выбор.
+func _resolve_ordinary_weapon(weapons: Dictionary) -> String:
+	var counts: Dictionary = {}
+	var order: Array[String] = []
+	for soldier in _soldiers:
+		var id := str(soldier.get("weapon", ""))
+		var card: Dictionary = weapons.get(id, {})
+		if int(card.get("ammo_per_soldier", 0)) <= 0:
+			continue
+		if not counts.has(id):
+			counts[id] = 0
+			order.append(id)
+		counts[id] = int(counts[id]) + 1
+	var best := ""
+	var best_count := 0
+	for id in order:
+		if int(counts[id]) > best_count:
+			best_count = int(counts[id])
+			best = id
+	return best if best != "" else ORDINARY_WEAPON
+
+
+## Обычное оружие отряда для механик и HUD (никогда не пустое).
+func ordinary_weapon() -> String:
+	return _ordinary_weapon if _ordinary_weapon != "" else ORDINARY_WEAPON
+
+
+## Максимум БК обычного оружия отряда: ammo_per_soldier карточки оружия × число
+## бойцов, у которых это оружие ОСНОВНОЕ (поле weapon бойца). Считается ОДИН раз
+## при инициализации отряда; числа — только в data/weapons/*.json.
+func _compute_ammo_max(weapons: Dictionary) -> int:
+	var card: Dictionary = weapons.get(ordinary_weapon(), {})
+	var per_soldier := maxi(int(card.get("ammo_per_soldier", 0)), 0)
+	if per_soldier <= 0:
+		return 0
+	var carriers := 0
+	for soldier in _soldiers:
+		if str(soldier.get("weapon", "")) == ordinary_weapon():
+			carriers += 1
+	return per_soldier * carriers
+
+
+## Максимум БК обычного оружия отряда (HUD: ammo_max строки оружия).
+func get_ammo_max() -> int:
+	return _ammo_max
+
+
+## Ключевые роли отряда из карточки (key_roles): порядок = приоритет при
+## РАВЕНСТВЕ численности ролей в правиле потерь (infantry_pickup._pick_victim).
+## Пусто — у отряда прежний случайный выбор жертвы.
+func key_roles() -> Array:
+	var raw: Variant = squad_def.get("key_roles", [])
+	if typeof(raw) != TYPE_ARRAY:
+		return []
+	var list: Array = raw
+	return list
+
+
+## Карточка оружия по id из data/weapons/ (пусто — карточки нет).
+func weapon_card(weapon_id: String) -> Dictionary:
+	return _weapon_cards.get(String(weapon_id), {})
+
+
+## Включено ли оружие В ДАННЫХ (enabled карточки; нет карточки — true).
+## Выключенное оружие (плейсхолдеры с нереализованным огнём) в подбор не идёт.
+func is_weapon_card_enabled(weapon_id: String) -> bool:
+	var card := weapon_card(weapon_id)
+	if card.is_empty():
+		return true
+	return bool(card.get("enabled", true))
 
 
 ## Порядок гибели/передачи ролей: роли -> индексы бойцов построения.
@@ -398,11 +486,14 @@ func _make_seed(id: String) -> int:
 	return value
 
 
-## Случайный позывной из CALLSIGNS; закрепляется за отрядом до его удаления.
-static func _roll_callsign() -> String:
-	if CALLSIGNS.is_empty():
-		return ""
-	return String(CALLSIGNS[randi() % CALLSIGNS.size()])
+## Случайный позывной из списка callsigns КАРТОЧКИ ОТРЯДА; закрепляется за отрядом
+## до его удаления. Список пуст — запасное значение "test_dummy".
+func _roll_callsign() -> String:
+	var raw: Variant = squad_def.get("callsigns", [])
+	var list: Array = raw if typeof(raw) == TYPE_ARRAY else []
+	if list.is_empty():
+		return "test_dummy"
+	return String(list[_rng.randi() % list.size()])
 
 
 # ==========================================================================
@@ -451,6 +542,8 @@ func tick_movement_if_needed(delta: float) -> bool:
 func order_move_to(point: Vector3) -> bool:
 	if not _initialized:
 		return false
+	# ЭВАКУАЦИЯ: приказ игрока отменяет уход с поля.
+	_cancel_evacuation_on_order()
 	# МОРАЛЬ: отступающий (routed) отряд приказов игрока не выполняет.
 	if not is_player_controllable():
 		print("[МОРАЛЬ] '%s': приказ движения отклонён — отряд отступает" % squad_id)
@@ -469,6 +562,8 @@ func order_move_to(point: Vector3) -> bool:
 func order_attack(target, attack_move: bool = false) -> bool:
 	if not _initialized:
 		return false
+	# ЭВАКУАЦИЯ: приказ игрока отменяет уход с поля.
+	_cancel_evacuation_on_order()
 	# МОРАЛЬ: отступающий отряд приказов игрока не выполняет.
 	if not is_player_controllable():
 		print("[МОРАЛЬ] '%s': приказ атаки отклонён — отряд отступает" % squad_id)
@@ -672,6 +767,8 @@ func _find_visible_point(target) -> Variant:
 ## Стадия 4D: элемент {"kind": "attack", "target": <отряд>} выполняется после
 ## текущего приказа; недействительная цель при выполнении пропускается.
 func queue_order(order: Dictionary) -> void:
+	# ЭВАКУАЦИЯ: приказ игрока (в т.ч. в очередь) отменяет уход с поля.
+	_cancel_evacuation_on_order()
 	# МОРАЛЬ: отступающий отряд очередь не принимает — приказы игрока для него
 	# недействительны до восстановления морали до 0.80.
 	if not is_player_controllable():
@@ -712,6 +809,8 @@ func _execute_next_queued_order() -> bool:
 
 ## СТОП (F / кнопка HUD): сброс пути, очереди, забега за оружием и приказа атаки.
 func stop_all_orders() -> void:
+	# ЭВАКУАЦИЯ: СТОП — приказ игрока, он снимает уход с поля.
+	_cancel_evacuation_on_order()
 	# МОРАЛЬ: СТОП не прерывает отступление (отступающий отряд не подчиняется
 	# игроку, он сам идёт к цели отступления до восстановления морали).
 	if not is_player_controllable():
@@ -803,6 +902,15 @@ func cancel_orders_for_rout() -> void:
 # МОРАЛЬ (расчёт — infantry_morale.gd; здесь тонкие обёртки и гейты приказов)
 # ==========================================================================
 
+## ЭВАКУАЦИЯ: любой приказ игрока (движение/атака/СТОП/спринт/очередь) снимает
+## уход с поля — отряд остаётся в бою и снова подчиняется игроку. Зовётся в
+## НАЧАЛЕ гейтов приказов, ДО проверки управляемости: снятие эвакуации не должно
+## зависеть от того, примет ли отряд сам приказ.
+func _cancel_evacuation_on_order() -> void:
+	if morale.is_evacuating():
+		morale.cancel_evacuation(self)
+
+
 ## Подчиняется ли отряд приказам игрока. МОРАЛЬ: отступающий (routed) отряд —
 ## нет, пока мораль не восстановится до 0.80 от максимума.
 func is_player_controllable() -> bool:
@@ -837,8 +945,60 @@ func sprint_available() -> bool:
 
 
 ## МОРАЛЬ: запустить спринт отряда. true — спринт начался (строка в лог).
+## ЭВАКУАЦИЯ: спринт — приказ игрока, он снимает уход с поля (отряд остаётся в
+## бою и ускоряется по текущему пути).
 func start_sprint() -> bool:
+	_cancel_evacuation_on_order()
 	return morale.start_sprint(self)
+
+
+## ЭВАКУАЦИЯ (кнопка «ЭВАК»): отряд уходит к СВОЕМУ краю карты и по прибытии
+## покидает поле. Цель — БЛИЖАЙШАЯ к отряду точка кромки СВОЕЙ стороны: сторону
+## края выбирает контроллер отрядов по стороне отряда (squad_edge_point: у отряда
+## игрока — own_edge_side карты, у вражеского — enemy_edge_side), а геометрию
+## кромки знает узел краёв. Зашитых направлений краёв в отряде нет.
+## Цель отодвигается ВНУТРЬ карты ровно настолько, чтобы ЦЕНТР круга довёл круг до
+## кромки вплотную: отступ от кромки = радиус круга (запаса +1.0 нет — иначе
+## отряд встал бы, не коснувшись кромки). Клетка цели при этом остаётся ВНУТРИ
+## сетки: отступ меньше одной клетки берём как одну клетку (клетка ровно на краю —
+## вне сетки, is_block_move счёл бы её непроходимой, и путь не встал бы никогда).
+## Размер карты — от контроллера (map_size). Если контроллер точки не дал —
+## ЗАПАСНОЙ вариант как был: точка у юга карты на расстоянии радиуса + 1.0.
+## true — эвакуация началась (отряд принял приказ и уходит к краю).
+func start_evacuation() -> bool:
+	var side := 0.0
+	if squad_controller != null and is_instance_valid(squad_controller) \
+			and squad_controller.has_method("map_size"):
+		side = float(squad_controller.map_size())
+	if side <= 0.0 and grid != null:
+		side = maxf(float(grid.width), float(grid.height)) * grid.cell_size
+	# Отступ внутрь карты: радиус круга, но не меньше клетки сетки (см. выше).
+	var cell := grid.cell_size if grid != null else 0.0
+	var margin := maxf(_footprint_radius, cell)
+	var target := Vector3(_anchor.x, 0.0, maxf(side - (_footprint_radius + 1.0), 0.0))
+	if squad_controller != null and is_instance_valid(squad_controller) \
+			and squad_controller.has_method("squad_edge_point"):
+		var edge: Vector3 = squad_controller.squad_edge_point(self, margin)
+		if edge != Vector3.INF:
+			target = Vector3(edge.x, 0.0, edge.z)
+	return morale.start_evacuation(self, target)
+
+
+## ЭВАКУАЦИЯ: снять приказ эвакуации (любой приказ игрока отменяет уход с поля).
+func cancel_evacuation() -> void:
+	morale.cancel_evacuation(self)
+
+
+## ЭВАКУАЦИЯ: идёт ли уход с поля по приказу игрока.
+func is_evacuating() -> bool:
+	return morale.is_evacuating()
+
+
+## ЭВАКУАЦИЯ: стоянка у края истекла — отряд пора удалить с поля. Прибытием
+## считается КАСАНИЕ кромки кругом отряда (механика морали считает расстояние до
+## кромки), а не «путь поставлен и отряд не идёт».
+func evacuation_finished() -> bool:
+	return morale.evacuation_finished()
 
 
 ## МОРАЛЬ: множитель точности от низкой морали (1.0 — эффектов нет).
@@ -1233,7 +1393,7 @@ func set_fire_policy(mode: FirePolicy.Mode) -> void:
 	print("[ОГОНЬ R1] '%s': режим → %s" % [squad_id, FirePolicy.label(mode)])
 
 
-## Вкл/выкл ТИП ОРУЖИЯ отряда по id ("sg71"/"mg71") — клик по плитке оружия.
+## Вкл/выкл ТИП ОРУЖИЯ отряда по id (любое оружие отряда) — клик по плитке оружия.
 ## Состояние: набор ВЫКЛЮЧЕННЫХ типов (словарь id -> true), начально пуст.
 ## true — состояние изменилось (и испущен state_changed).
 func set_weapon_enabled(weapon_id: String, value: bool) -> bool:
@@ -1280,12 +1440,18 @@ func get_ammo_pool() -> int:
 	return fire.get_ammo_pool()
 
 
-## ПУЛЕМЁТ: текущий режим отряда ("long"/"short"); "" — карточки mg71 нет.
+## Остаток ЛИЧНОГО БК оружия отряда (оружие с полем own_ammo в карточке); 0 —
+## у оружия личного БК нет. Счётчик на id оружия, не на бойца.
+func get_own_ammo(id: String) -> int:
+	return fire.get_own_ammo(id)
+
+
+## ПУЛЕМЁТ: текущий режим отряда ("long"/"short"); "" — пулемёта у отряда нет.
 func get_mg_fire_mode() -> String:
 	return fire.get_mg_fire_mode()
 
 
-## ПУЛЕМЁТ: переключить режим. false — у отряда нет карточки mg71 или такого режима.
+## ПУЛЕМЁТ: переключить режим. false — у отряда нет пулемёта или такого режима.
 func set_mg_fire_mode(mode: String) -> bool:
 	var changed: bool = fire.set_mg_fire_mode(mode)
 	if changed:
@@ -1293,7 +1459,7 @@ func set_mg_fire_mode(mode: String) -> bool:
 	return changed
 
 
-## ПУЛЕМЁТ: состояние ленты/запаса/перезарядки для HUD.
+## ПУЛЕМЁТ: состояние ленты/запаса/перезарядки пулемёта ОТРЯДА для HUD.
 func get_mg_state() -> Dictionary:
 	return fire.get_mg_state()
 
@@ -1441,10 +1607,14 @@ func get_soldier_states() -> Array:
 		var soldier: Dictionary = _soldiers[index]
 		var role_id := str(soldier.get("role", ""))
 		result.append({
-			"role": pickup.role_label(role_id),
+			"role": pickup.role_label(role_id, self),
 			"role_id": role_id,
 			"name": str(soldier.get("name", "")),
 			"weapon": pickup.primary_weapon_id(soldier),
+			# ОБЩАЯ роль бойца (key_role из карточки бойца; пусто — роль как есть):
+			# нужна правилу потерь, чтобы mg_gunner_1 и mg_gunner_2 считались одной
+			# ролью "mg_gunner" (как lat_1..lat_3 — ролью "lat").
+			"key_role": str(soldier.get("key_role", "")),
 			"hp": int(round(float(soldier.get("hp", 0.0)))),
 			"max_hp": int(round(float(soldier.get("max_hp", 0.0)))),
 			"alive": bool(soldier.get("alive", true)),
@@ -1498,10 +1668,18 @@ func get_ui_data() -> Dictionary:
 				state["mode"] = mode if mode != "" else "long"
 		else:
 			# R1: винтовочный БК — РЕАЛЬНЫЙ остаток общего пула отряда.
-			state["ammo"] = fire.get_ammo_pool()
-			# ЧИСТКА ДАННЫХ: максимум БК — из карточки ОТРЯДА
-			# (sg71_ammo_pool), а не из карточки оружия.
-			state["ammo_max"] = int(squad_def.get(ORDINARY_WEAPON + "_ammo_pool", 0))
+			# ОРУЖИЕ С ЛИЧНЫМ БК (own_ammo карточки): у него СВОЙ счётчик и свой
+			# максимум — общий пул автоматов не трогается.
+			var weapon_id := String(weapon["id"])
+			if fire.has_own_ammo(weapon_id):
+				state["ammo"] = fire.get_own_ammo(weapon_id)
+				state["ammo_max"] = fire.get_own_ammo_max(weapon_id)
+				state["own_ammo"] = true
+			else:
+				state["ammo"] = fire.get_ammo_pool()
+				# Максимум БК — расчёт из карточки ОРУЖИЯ (ammo_per_soldier × число
+				# бойцов, у которых это оружие основное), а не поле карточки отряда.
+				state["ammo_max"] = get_ammo_max()
 		weapons_state.append(state)
 
 	return {
