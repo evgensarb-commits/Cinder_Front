@@ -21,7 +21,8 @@ extends RefCounted
 ##   затем множитель укрытия цели.
 ##   ranging: +0.025 за подпакет, кап +0.20 (8 подпакетов).
 ##
-## БРОНЯ (INF-1.3): множитель по разнице delta = AP - Armor.
+## БРОНЯ (INF-1.3): множитель = 1.0 + (AP - Armor) * armor_step, пол и кап —
+## из data/combat.json (armor_min_floor / armor_max_cap); ниже пола урон 0.
 ##
 ## ВАЖНО: ни одного числа баланса здесь нет — все числа приходят из data/*.json.
 ## Здесь только ФОРМУЛЫ механики.
@@ -36,9 +37,8 @@ const RANGING_MAX_STACKS := 8
 ## Укрытие цели режет шанс не более чем до этого множителя (как в M2).
 const COVER_MIN_MULTIPLIER := 0.35
 
-## Пороги таблицы AP/Armor (INF-1.3).
-const AP_TIER_HIGH := 5.0
-const AP_TIER_ZERO := -10.0
+## Пороги таблицы AP/Armor (INF-1.3) убраны: числа пробития живут в
+## data/combat.json (armor_step / armor_min_floor / armor_max_cap).
 
 
 # ============================================================================
@@ -241,35 +241,50 @@ static func cover_multiplier(cover_bonus: float) -> float:
 # ============================================================================
 # INF-1.3 — AP / БРОНЯ
 # ============================================================================
+#
+# Множитель урона по разнице delta = AP - Armor:
+#   mult = 1.0 + delta * armor_step
+#   если mult < armor_min_floor -> 0.0 (не пробито)
+#   иначе min(mult, armor_max_cap)
+#
+# Числа (armor_step = 0.06, armor_min_floor = 0.5, armor_max_cap = 1.2)
+# приходят из data/combat.json через DataLoader.load_combat_config() и
+# кэшируются в статической переменной — файл не читается на каждом выстреле.
 
-## Множитель урона по разнице AP - Armor (таблица автора).
-##   delta >= +5        -> 1.20
-##   0 < delta < +5     -> 1.00
-##   delta == 0         -> 0.80
-##   -10 < delta < 0    -> 0.50
-##   delta <= -10       -> 0.00
+## Кэш чисел пробития из data/combat.json (см. _ap_params).
+static var _ap_params_cache: Dictionary = {}
+
+
+## Числа пробития из данных, читаются один раз и кэшируются.
+static func _ap_params() -> Dictionary:
+	if _ap_params_cache.is_empty():
+		_ap_params_cache = DataLoader.load_combat_config()
+	return _ap_params_cache
+
+
+## Множитель урона по разнице AP - Armor (формула, числа — из данных).
 static func ap_multiplier(ap: float, armor: float) -> float:
-	var delta := ap - armor
-	if delta >= AP_TIER_HIGH:
-		return 1.20
-	if delta > 0.0:
-		return 1.00
-	if is_zero_approx(delta):
-		return 0.80
-	if delta > AP_TIER_ZERO:
-		return 0.50
-	return 0.00
+	var params := _ap_params()
+	var step := float(params.get("armor_step", 0.0))
+	var floor_mult := float(params.get("armor_min_floor", 0.0))
+	var cap := float(params.get("armor_max_cap", 1.0))
+	var diff := ap - armor
+	var mult := 1.0 + diff * step
+	if mult < floor_mult:
+		return 0.0
+	return minf(mult, cap)
 
 
-## Текстовая метка тира таблицы AP — для инспектора.
+## Текстовая метка множителя AP — для инспектора.
 static func ap_tier_label(ap: float, armor: float) -> String:
-	var delta := ap - armor
-	if delta >= AP_TIER_HIGH:
-		return "delta >= +5 → x1.20"
-	if delta > 0.0:
-		return "0 < delta < +5 → x1.00"
-	if is_zero_approx(delta):
-		return "delta == 0 → x0.80"
-	if delta > AP_TIER_ZERO:
-		return "-10 < delta < 0 → x0.50"
-	return "delta <= -10 → x0.00"
+	var params := _ap_params()
+	var step := float(params.get("armor_step", 0.0))
+	var floor_mult := float(params.get("armor_min_floor", 0.0))
+	var cap := float(params.get("armor_max_cap", 1.0))
+	var diff := ap - armor
+	var mult := 1.0 + diff * step
+	if mult < floor_mult:
+		return "delta %.2f → x0.00 (не пробито, порог %.2f)" % [diff, floor_mult]
+	if mult > cap:
+		return "delta %.2f → x%.2f (кап %.2f)" % [diff, cap, cap]
+	return "delta %.2f → x%.2f" % [diff, mult]

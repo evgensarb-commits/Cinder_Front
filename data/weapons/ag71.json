@@ -1,0 +1,35 @@
+{
+  "id": "ag71",
+  "name": "AG-71 (placeholder)",
+  "type": "ugl",
+  "group": "ugl",
+  "enabled": false,
+  "caliber": "placeholder",
+  "tags": [
+    "ugl"
+  ],
+  "damage_per_cycle": 0.0,
+  "ap": 20,
+  "base_interval": 5.0,
+  "interval_step": 0.0,
+  "interval_floor": 2.0,
+  "aim_time": 1.5,
+  "dist_bands": [
+    100.0,
+    250.0,
+    350.0
+  ],
+  "band_bonus": [
+    10.0,
+    0.0,
+    -10.0
+  ],
+  "fixed_magnification_min": 50.0,
+  "can_fire_on_move": false,
+  "move_penalty": -20.0,
+  "rounds_per_subpacket": 1,
+  "ammo_pool": 0,
+  "has_reload": true,
+  "suppression_per_subpacket": 2.0,
+  "cover_ignore": 0.0
+}

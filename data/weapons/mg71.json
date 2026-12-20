@@ -1,0 +1,49 @@
+{
+  "id": "mg71",
+  "name": "MG-71",
+  "type": "mg",
+  "group": "mg",
+  "enabled": true,
+  "caliber": "6,5×55 мм",
+  "tags": [
+    "mg"
+  ],
+  "damage_per_round": 3.0,
+  "muzzle_velocity": 920.0,
+  "fire_rate_rpm": 800,
+  "ap": 10,
+  "aim_time": 1.5,
+  "belt_capacity": 250,
+  "reload_time": 10.0,
+  "spare_belts": 2,
+  "ranging_step": 10.0,
+  "ranging_cap": 20.0,
+  "close_bonus_disabled_below": 50.0,
+  "range_short_end": 350.0,
+  "range_medium_end": 550.0,
+  "range_max": 700.0,
+  "can_fire_on_move": true,
+  "move_penalty": -20.0,
+  "default_fire_mode": "long",
+  "fire_modes": {
+    "long": {
+      "rounds_per_packet": 63,
+      "accuracy_modifier": -20.0,
+      "burst_pause_min": 2.5,
+      "burst_pause_max": 4.0,
+      "morale_damage_on_hit": 0.75,
+      "suppression_per_packet": 5.0
+    },
+    "short": {
+      "rounds_per_packet": 42,
+      "accuracy_modifier": 10.0,
+      "burst_pause_min": 2.5,
+      "burst_pause_max": 4.0,
+      "morale_damage_on_hit": 0.25,
+      "suppression_per_packet": 2.5
+    }
+  },
+  "cover_ignore": 0.0,
+  "_belt_math": "Лента 250 в ПЕР-ВЫСТРЕЛ: long — очереди 63+63+63+61 (4 очереди; 63×3=189, остаток 250−189=61 достреливается последней очередью, ничего не стирается); short — 42×5+40 (6 очередей; 42×5=210, остаток 40).",
+  "_optics": "Спецправило ВСТРОЕННОЙ ОПТИКИ (не граница дальности): бонус короткой дистанции не даётся, если цель ближе close_bonus_disabled_below. Поле относится только к правилам оружия: у оружия без него бонус действует с нуля метров."
+}

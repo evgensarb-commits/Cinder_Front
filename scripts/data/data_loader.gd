@@ -11,9 +11,13 @@ const GRID_PATH := "res://data/grid.json"
 ## ЧИСТКА ДАННЫХ: один отряд = один файл. Карточка отряда (со встроенным
 ## ростером "soldiers") лежит рядом с weapons.json и читается load_squads(папка).
 const SQUAD_DATA_DIR := "res://data/nsr/infantry/rifle_squad"
-const WEAPONS_PATH := SQUAD_DATA_DIR + "/weapons.json"
+## ОБЩИЕ КАРТОЧКИ ОРУЖИЯ: одна папка на все фракции, один файл = один ствол.
+## Файлы-справки (имя начинается с "_", например _meta.json) код не читает.
+const WEAPONS_DIR := "res://data/weapons"
 const STRUCTURES_PATH := "res://data/structures.json"
 const COVERS_PATH := "res://data/cover.json"
+## Общие правила боя (пробитие брони): шаг/пол/кап множителя урона.
+const COMBAT_PATH := "res://data/combat.json"
 
 
 ## Читает JSON-объект. При ошибке пишет в лог и возвращает пустой словарь.
@@ -34,6 +38,12 @@ static func load_json(path: String) -> Dictionary:
 
 ## Конфиг сетки (M2.0): width/height/cell_size/origin из data/grid.json.
 static func load_grid_config(path: String = GRID_PATH) -> Dictionary:
+	return load_json(path)
+
+
+## Общие правила боя (пробитие брони) из data/combat.json:
+## armor_step / armor_min_floor / armor_max_cap. Числа — только здесь.
+static func load_combat_config(path: String = COMBAT_PATH) -> Dictionary:
 	return load_json(path)
 
 
@@ -84,8 +94,30 @@ static func load_squads(path: String = SQUAD_DATA_DIR) -> Dictionary:
 
 
 ## id оружия -> словарь оружия (MECHANICS.md §11 — Weapon, M2.2/M2.3).
-static func load_weapons(path: String = WEAPONS_PATH) -> Dictionary:
-	return _load_indexed(path, "weapons")
+## ЧИТАЕТ ВСЮ папку data/weapons/: один файл = один ствол (один объект оружия,
+## не массив). Файлы-справки "_*.json" (_meta.json) пропускаются. Файл без "id" —
+## push_warning и пропуск; пустой/битый JSON — через load_json.
+static func load_weapons() -> Dictionary:
+	var result: Dictionary = {}
+	var dir := DirAccess.open(WEAPONS_DIR)
+	if dir == null:
+		push_warning("DataLoader: папка оружия не найдена — %s" % WEAPONS_DIR)
+		return result
+	for file_name in dir.get_files():
+		if not file_name.ends_with(".json"):
+			continue
+		if file_name.begins_with("_"):
+			continue
+		var file_path := WEAPONS_DIR.path_join(file_name)
+		var item := load_json(file_path)
+		if item.is_empty():
+			continue
+		var id := str(item.get("id", ""))
+		if id.is_empty():
+			push_warning("DataLoader: карточка оружия без id пропущена в %s" % file_path)
+			continue
+		result[id] = item
+	return result
 
 
 ## id строения -> словарь строения (пополнение БК, M2.3).

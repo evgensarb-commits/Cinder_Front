@@ -1,0 +1,30 @@
+{
+  "id": "sg71",
+  "name": "SG-71",
+  "type": "rifle",
+  "group": "rifles",
+  "enabled": true,
+  "caliber": "6,5×55 мм",
+  "tags": [
+    "rifle"
+  ],
+  "fire_rate_rpm": 650,
+  "burst_rounds": 3,
+  "burst_pause_min": 1.0,
+  "burst_pause_max": 2.5,
+  "aim_time": 1.0,
+  "muzzle_velocity": 850.0,
+  "damage_per_round": 3.0,
+  "morale_damage_on_hit": 0.25,
+  "ranging_step": 2.5,
+  "ranging_cap": 20.0,
+  "ap": 10,
+  "can_fire_on_move": true,
+  "move_penalty": -10,
+  "close_bonus_disabled_below": 50.0,
+  "range_short_end": 350.0,
+  "range_medium_end": 550.0,
+  "range_max": 600.0,
+  "ammo_per_soldier": 180,
+  "_optics": "Спецправило ВСТРОЕННОЙ ОПТИКИ (не граница дальности): бонус короткой дистанции не даётся, если цель ближе close_bonus_disabled_below. Поле относится только к правилам оружия: у оружия без него бонус действует с нуля метров."
+}

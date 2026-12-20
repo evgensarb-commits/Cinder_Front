@@ -2,7 +2,8 @@ class_name WeaponBlockModel
 extends RefCounted
 ## Б3 «Блок оружия» нижней панели отряда — только модель состояния.
 ##
-## Источник чисел — res://data/weapons.json (только чтение, кэш на процесс,
+## Источник чисел — карточки оружия в res://data/weapons/ (одна папка на все
+## фракции, один файл = один ствол; только чтение, кэш на процесс,
 ## reset_cache() сбрасывает его). Бой модель НЕ считает: расход очередей,
 ## списание запасных лент, интервалы и таймеры — вне Б3. Здесь лишь снимок
 ## для вида и минимальная симуляция для самопроверки:
@@ -17,8 +18,8 @@ extends RefCounted
 ## (та же семантика, что у WeaponsStrip в battle_hud.gd).
 ## Сцены/ноды не нужны: класс RefCounted и покрывается headless-тестом.
 
-## Юнит-2: данные по фракциям — фракция → род войск → тип отделения.
-const DATA_PATH := "res://data/nsr/infantry/rifle_squad/weapons.json"
+## ОБЩИЕ карточки оружия: одна папка на все фракции (один файл = один ствол).
+const DATA_DIR := "res://data/weapons"
 const KIND_RIFLE := "rifle"
 const KIND_MG := "mg"
 const KIND_OTHER := "other"
@@ -34,7 +35,7 @@ var _index_by_id: Dictionary = {}
 # ДАННЫЕ (только чтение)
 # ============================================================================
 
-## Сбросить кэш data/weapons.json (например, после правки файла в тестах).
+## Сбросить кэш карточек оружия (например, после правки файлов в тестах).
 static func reset_cache() -> void:
 	_cache.clear()
 	_cache_ready = false
@@ -49,22 +50,26 @@ static func _entries() -> Array:
 
 static func _read_data() -> Array:
 	var out: Array = []
-	if not FileAccess.file_exists(DATA_PATH):
+	var dir := DirAccess.open(DATA_DIR)
+	if dir == null:
 		return out
-	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(DATA_PATH))
-	if not (raw is Dictionary):
-		return out
-	var list: Variant = (raw as Dictionary).get("weapons", [])
-	if not (list is Array):
-		return out
-	for item in list:
+	var names := dir.get_files()
+	names.sort()
+	for file_name in names:
+		if not file_name.ends_with(".json") or file_name.begins_with("_"):
+			continue
+		var path := DATA_DIR.path_join(file_name)
+		if not FileAccess.file_exists(path):
+			continue
+		var item: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
 		if item is Dictionary:
 			out.append(_adapt(item))
 	return out
 
 
 ## Только пер-выстрел-нейтральные поля (как UI-3): id/name/type/enabled/
-## ammo_pool/belt_capacity/spare_belts/reload_time/default_fire_mode/fire_modes.
+## ammo_pool/ammo_per_soldier/belt_capacity/spare_belts/reload_time/
+## default_fire_mode/fire_modes.
 static func _adapt(item: Dictionary) -> Dictionary:
 	var modes: Array = []
 	if item.get("fire_modes") is Dictionary:
@@ -76,6 +81,7 @@ static func _adapt(item: Dictionary) -> Dictionary:
 		"kind": _kind_of(item),
 		"enabled": bool(item.get("enabled", true)),
 		"ammo_pool": maxi(int(item.get("ammo_pool", 0)), 0),
+		"ammo_per_soldier": maxi(int(item.get("ammo_per_soldier", 0)), 0),
 		"belt_capacity": maxi(int(item.get("belt_capacity", 0)), 0),
 		"spare_belts": maxi(int(item.get("spare_belts", 0)), 0),
 		"reload_time": maxf(float(item.get("reload_time", 0.0)), 0.0),
@@ -187,8 +193,14 @@ func _make_block(entry: Dictionary) -> Dictionary:
 		block["ammo_max"] = spare if spare > 0 else belt
 		block["fire_mode"] = _default_fire_mode(entry)
 	else:
-		block["ammo_now"] = int(entry["ammo_pool"])
-		block["ammo_max"] = int(entry["ammo_pool"])
+		# Максимум БК винтовок — расчёт ОТРЯДА (ammo_per_soldier × число бойцов с
+		# этим оружием основным); модель отряда не знает, поэтому показывает норму
+		# на бойца (ammo_pool остался только у плейсхолдеров с enabled: false).
+		var pool := int(entry["ammo_pool"])
+		if pool <= 0:
+			pool = int(entry["ammo_per_soldier"])
+		block["ammo_now"] = pool
+		block["ammo_max"] = pool
 	return block
 
 

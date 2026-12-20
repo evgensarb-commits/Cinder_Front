@@ -1,16 +1,18 @@
 class_name WeaponDisplay
 extends RefCounted
-## UI-3: тонкий whitelist-адаптер data/weapons.json для нижней полосы отряда.
+## UI-3: тонкий whitelist-адаптер карточек оружия (папка data/weapons/ — ОБЩАЯ
+## для всех фракций, один файл = один ствол).
 ##
 ## Читает ТОЛЬКО пер-выстрел-нейтральные поля:
 ##   id, name, type, enabled, belt_capacity, spare_belts,
 ##   default_fire_mode, fire_modes (только ключи режимов).
 ## R1-поля (damage_per_cycle, rounds_per_subpacket, suppression_per_subpacket,
 ## damage_per_packet, rifle_math) НЕ читаются — адаптер переживёт перезапись
-## weapons.json под per-shot (имя/класс от модели огня не зависят).
+## карточек под per-shot (имя/класс от модели огня не зависят).
 ##
 ## ЧИСТКА ДАННЫХ: ammo_pool винтовок в карточке оружия больше НЕТ — максимум БК
-## винтовок приходит из карточки ОТРЯДА (sg71_ammo_pool) через get_ui_data().
+## винтовок отряд считает сам (ammo_per_soldier карточки оружия × число бойцов
+## с этим оружием основным) и отдаёт через get_ui_data().
 ##
 ## Класс оружия (kind): если в доке есть поле "type" — берём его ("rifle"/"mg").
 ## Если поля нет — выводим: есть belt_capacity/spare_belts/fire_modes → "mg";
@@ -19,8 +21,9 @@ extends RefCounted
 ## Один MG = один блок: for_squad() схлопывает дубли id, режимы (long/short)
 ## переключаются в Б4, а не отдельными блоками оружия.
 
-## Юнит-2: данные по фракциям — фракция → род войск → тип отделения.
-const DATA_PATH := "res://data/nsr/infantry/rifle_squad/weapons.json"
+## ОБЩИЕ карточки оружия: одна папка на все фракции (один файл = один ствол).
+## Файлы-справки "_*.json" (_meta.json) пропускаются.
+const DATA_DIR := "res://data/weapons"
 const RIFLE_KIND := "rifle"
 const MG_KIND := "mg"
 const OTHER_KIND := "other"
@@ -28,7 +31,7 @@ const OTHER_KIND := "other"
 static var _cache: Array = []
 
 
-## Все записи оружия из дока (адаптированные, в порядке файла).
+## Все записи оружия из папки (адаптированные, в порядке имён файлов).
 static func entries() -> Array:
 	if _cache.is_empty():
 		_cache = _read()
@@ -37,17 +40,20 @@ static func entries() -> Array:
 
 static func _read() -> Array:
 	var out: Array = []
-	if not FileAccess.file_exists(DATA_PATH):
+	var dir := DirAccess.open(DATA_DIR)
+	if dir == null:
 		return out
-	var raw = JSON.parse_string(FileAccess.get_file_as_string(DATA_PATH))
-	if not (raw is Dictionary):
-		return out
-	var list = raw.get("weapons", [])
-	if not (list is Array):
-		return out
-	for w in list:
-		if w is Dictionary:
-			out.append(_adapt(w))
+	var names := dir.get_files()
+	names.sort()
+	for file_name in names:
+		if not file_name.ends_with(".json") or file_name.begins_with("_"):
+			continue
+		var path := DATA_DIR.path_join(file_name)
+		if not FileAccess.file_exists(path):
+			continue
+		var raw = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if raw is Dictionary:
+			out.append(_adapt(raw))
 	return out
 
 
@@ -93,8 +99,8 @@ static func by_id(id: String) -> Dictionary:
 
 ## Максимальный БК блока: MG — лента + запасные ленты
 ## (belt_capacity * (1 + spare_belts)). Для винтовки здесь 0: максимум БК
-## винтовок приходит из карточки ОТРЯДА (sg71_ammo_pool) через get_ui_data(),
-## потому что пул БК — свойство отряда, а не оружия.
+## винтовок считает ОТРЯД (ammo_per_soldier карточки оружия × носители) и
+## отдаёт через get_ui_data(), потому что пул БК — свойство отряда.
 static func capacity(entry: Dictionary) -> int:
 	if String(entry.get("kind", "")) == MG_KIND:
 		return int(entry.get("belt_capacity", 0)) * (1 + int(entry.get("spare_belts", 0)))

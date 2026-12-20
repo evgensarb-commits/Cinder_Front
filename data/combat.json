@@ -1,0 +1,9 @@
+{
+  "_meta": {
+    "note": "Общие правила боя. Числа — из данных, в коде только формула.",
+    "armor_penetration": "Множитель урона = 1.0 + (пробитие − броня) × armor_step. Ниже armor_min_floor урон 0 (не пробито); выше armor_max_cap обрезается до armor_max_cap."
+  },
+  "armor_step": 0.06,
+  "armor_min_floor": 0.5,
+  "armor_max_cap": 1.2
+}
