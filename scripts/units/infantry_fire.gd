@@ -1453,7 +1453,7 @@ static func _is_tracer_round(round_index: int) -> bool:
 func _accuracy_percent(squad, base_points: float, distance: float,
 		shooter_index: int, card: Dictionary = {}) -> float:
 	var shooter_card: Dictionary = _rifle if card.is_empty() else card
-	var percent := base_points + _shooter_ranging(shooter_index)
+	var percent := base_points + _shooter_ranging(shooter_index, shooter_card)
 	percent += range_bonus_points(distance, shooter_card)
 	# Пункт 6: move = move_penalty, если отряд движется.
 	if squad.is_moving():
@@ -1529,10 +1529,18 @@ func _target_is_moving() -> bool:
 
 ## Пункт 6 + 1А: пристрелка ЛИЧНАЯ, ПУНКТЫ процента:
 ## min(завершённых очередей стрелка × ranging_step, ranging_cap).
-func _shooter_ranging(index: int) -> float:
+## Пристрелка — из карточки оружия СТРЕЛКА: у оружия с личным БК своя
+## (ranging_step/ranging_cap ЕГО карточки); пустая card → карточка обычного
+## оружия отряда (обратная совместимость существующих вызовов).
+func _shooter_ranging(index: int, card: Dictionary = {}) -> float:
 	if index < 0 or index >= _shooter_bursts.size():
 		return 0.0
-	return minf(float(_shooter_bursts[index]) * _ranging_step(), _ranging_cap())
+	var step := _ranging_step()
+	var cap := _ranging_cap()
+	if not card.is_empty():
+		step = maxf(float(card.get("ranging_step", 0.0)), 0.0)
+		cap = maxf(float(card.get("ranging_cap", 0.0)), 0.0)
+	return minf(float(_shooter_bursts[index]) * step, cap)
 
 
 ## Точность стрелка в ПУНКТАХ: base_accuracy карточки ОТРЯДА (fallback 50).
