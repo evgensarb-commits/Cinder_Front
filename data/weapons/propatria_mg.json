@@ -8,7 +8,7 @@
   "tags": [
     "mg"
   ],
-  "damage_per_round": 3.0,
+  "damage_per_round": 2.0,
   "muzzle_velocity": 720.0,
   "fire_rate_rpm": 800,
   "ap": 7,

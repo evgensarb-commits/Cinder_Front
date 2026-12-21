@@ -14,7 +14,7 @@
   "burst_pause_max": 2.5,
   "aim_time": 1.5,
   "muzzle_velocity": 800.0,
-  "damage_per_round": 25.0,
+  "damage_per_round": 16.67,
   "morale_damage_on_hit": 0.75,
   "ranging_step": 10.0,
   "ranging_cap": 20.0,
