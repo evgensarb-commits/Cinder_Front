@@ -1,0 +1,289 @@
+class_name GrenadeFire
+extends RefCounted
+## ЦИКЛ ГРАНАТОМЁТЧИКА — подствольный гранатомёт отряда (AG-71, type "ugl").
+##
+## Механика НЕ создаёт узлов и НЕ зависит от дерева сцены: тик зовёт машина огня
+## отряда (InfantryFire.tick_fire) после пулемёта. Числа баланса — ТОЛЬКО в
+## data/weapons/*.json (карточка оружия с type "ugl").
+##
+## Параметр squad — БЕЗ аннотации типа (как у InfantryFire): InfantryFire держит
+## GrenadeFire, типизированный параметр замкнул бы разбор классов.
+##
+## Контракт:
+##  1) ВЫБОР ОРУЖИЯ — первое ВКЛЮЧЁННОЕ оружие с "type": "ugl" из данных, которое
+##     есть в списке "weapons" хоть одного бойца отряда. Нет такого — механики нет.
+##  2) НОСИТЕЛЬ — первый ЖИВОЙ ВКЛЮЧЁННЫЙ боец, у которого это оружие в списке
+##     "weapons". Ищется каждый тик: погиб носитель — стреляет следующий.
+##  3) НАВЕДЕНИЕ — ОДНО на отряд, aim_time карточки (фаза 0). Сброс при смене
+##     цели-отряда (включая потерю цели), при пустом БК, отступлении, выключенном
+##     оружии и отсутствии носителя.
+##  4) ПАУЗА — между выстрелами случайная burst_pause_min..burst_pause_max
+##     карточки, бросается ОДИН раз после выстрела (поле _pause), фаза 1.
+##  5) ПРИСТРЕЛКА — ЛИЧНАЯ у сержанта-стрелка: шанс попадания считает
+##     InfantryFire.gunner_hit_chance (его завершённые очереди), здесь своего
+##     счётчика выстрелов нет.
+##  6) ТОЧКА ПОПАДАНИЯ — прицельная точка aim (видимый боец цели, иначе центр):
+##     попал — круг grenade_hit_spread, промах — вдоль/против направления на
+##     lerp(hit_spread, grenade_miss_spread_max). impact.y = 0.
+##  7) ВИЗУАЛ — сигнал squad.grenade_thrown (откуда, куда, время полёта);
+##     симуляция от визуала не зависит. Взрыв в этой части НЕ считается.
+##
+## Raycast не используется: видимость — только GridData (через InfantryFire).
+
+## ТИП ОРУЖИЯ гранатомёта в данных (data/weapons/*.json: "type": "ugl").
+const WEAPON_TYPE := "ugl"
+
+## Фазы цикла: 0 — наведение, 1 — пауза между выстрелами.
+const PHASE_AIM := 0
+const PHASE_PAUSE := 1
+
+## Точка вылета гранаты над носителем, м (визуальный отсчёт).
+const LAUNCH_HEIGHT := 1.2
+
+## Карточка гранатомёта ОТРЯДА (числа — из data/weapons/).
+var _card: Dictionary = {}
+## id гранатомёта отряда из данных; "" — гранатомёта в отряде нет.
+var _weapon_id: String = ""
+## БК гранатомёта — ОДНО число на отряд (own_ammo карточки).
+var _ammo: int = 0
+var _ammo_max: int = 0
+## Текущая фаза и таймер фазы, с.
+var _phase: int = PHASE_AIM
+var _timer: float = 0.0
+## Длительность ТЕКУЩЕЙ паузы между выстрелами, с (бросается после выстрела).
+var _pause: float = 0.0
+## Текущая цель-отряд (ссылка, не id: два отряда могут иметь один id).
+var _target = null
+
+
+# ==========================================================================
+# ИНИЦИАЛИЗАЦИЯ (зовёт InfantryFire.setup)
+# ==========================================================================
+
+## Найти гранатомёт отряда и поднять его БК. weapons — все карточки
+## data/weapons/ (id -> карточка), уже загруженные машиной огня.
+func setup(squad, weapons):
+	_target = null
+	_phase = PHASE_AIM
+	_timer = 0.0
+	_pause = 0.0
+	_weapon_id = ""
+	_card = {}
+	_ammo = 0
+	_ammo_max = 0
+	var roster: Array[Dictionary] = squad.soldiers_data()
+	# id оружия гранатомёта ищется В ДАННЫХ: первое включённое оружие с типом
+	# "ugl", которое бойцы отряда реально носят (список "weapons" бойца).
+	for id in weapons:
+		var card: Dictionary = weapons[id]
+		if String(card.get("type", "")).to_lower() != WEAPON_TYPE:
+			continue
+		if not bool(card.get("enabled", true)):
+			continue
+		if not _squad_carries(roster, String(id)):
+			continue
+		_weapon_id = String(id)
+		_card = card
+		break
+	if _weapon_id.is_empty():
+		return
+	_ammo = maxi(int(_card.get("own_ammo", 0)), 0)
+	_ammo_max = _ammo
+
+
+## Есть ли оружие id в списке "weapons" хоть одного бойца отряда.
+func _squad_carries(roster: Array[Dictionary], id: String) -> bool:
+	for soldier in roster:
+		if _soldier_carries(soldier, id):
+			return true
+	return false
+
+
+## Есть ли оружие id в списке "weapons" бойца (поле weapons карточки бойца).
+func _soldier_carries(soldier: Dictionary, id: String) -> bool:
+	var raw: Variant = soldier.get("weapons", [])
+	if typeof(raw) != TYPE_ARRAY:
+		return false
+	var list: Array = raw
+	for entry in list:
+		if String(entry) == id:
+			return true
+	return false
+
+
+# ==========================================================================
+# ПУБЛИЧНЫЙ API
+# ==========================================================================
+
+## Остаток БК гранатомёта отряда (HUD/сводка); 0 — гранатомёта нет.
+func get_ammo() -> int:
+	return _ammo
+
+
+## Есть ли у отряда гранатомёт (иначе этой механики у отряда нет).
+func has_grenade_launcher() -> bool:
+	return not _weapon_id.is_empty()
+
+
+## Сброс цикла: наведение заново, цель забыта. БК не трогается.
+func reset() -> void:
+	_phase = PHASE_AIM
+	_timer = 0.0
+	_pause = 0.0
+	_target = null
+
+
+# ==========================================================================
+# ЕДИНЫЙ ТИК
+# ==========================================================================
+
+## Тик гранатомётчика. fire — InfantryFire отряда (цель, видимость, шанс).
+## delta — шаг симуляции, с.
+func tick(squad, fire, delta: float) -> void:
+	# 1: гранатомёта в отряде нет — механики нет.
+	if _weapon_id.is_empty():
+		return
+	# 2: БК пуст, отряд отступает или тип оружия выключен игроком — цикл с нуля.
+	if _ammo <= 0 or squad.is_routed() \
+			or squad.is_weapon_enabled(_weapon_id) == false:
+		reset()
+		return
+	# 3: носитель — первый живой включённый боец с этим оружием.
+	var gunner: int = _find_gunner(squad)
+	if gunner < 0:
+		reset()
+		return
+	var target = fire.get_target_squad()
+	# 4: цели нет или в ней нет живых — цикл с нуля.
+	if target == null or not is_instance_valid(target) \
+			or not target.has_alive_soldiers():
+		reset()
+		return
+	# 5: смена цели-отряда — наведение заново.
+	if target != _target:
+		_phase = PHASE_AIM
+		_timer = 0.0
+		_target = target
+	var position: Vector3 = squad.soldier_position(gunner)
+	# 6: цель дальше range_max карточки — выстрела нет, цикл с нуля.
+	if squad.flat_distance(position, target.get_center()) > _range_max():
+		reset()
+		return
+	# 7: в движении оружие с can_fire_on_move = false не стреляет — состояние
+	# цикла НЕ меняем (отряд встанет — наведение продолжится).
+	if squad.is_moving() and not bool(_card.get("can_fire_on_move", true)):
+		return
+	# 8: ФАЗА НАВЕДЕНИЯ — aim_time карточки, затем выстрел и пауза.
+	if _phase == PHASE_AIM:
+		_timer += delta
+		if _timer >= _aim_time():
+			_launch(squad, fire, gunner, position)
+			_phase = PHASE_PAUSE
+			_timer = 0.0
+			_pause = _roll_pause(squad)
+		return
+	# 9: ФАЗА ПАУЗЫ — выдержка _pause (брошена один раз после выстрела).
+	_timer += delta
+	if _timer >= _pause:
+		_phase = PHASE_AIM
+		_timer = 0.0
+
+
+# ==========================================================================
+# ВЫСТРЕЛ
+# ==========================================================================
+
+## Выстрел гранатой: прицельная точка, бросок попадания, расход БК и сигнал
+## визуалу. Взрыв в этой части ТЗ НЕ считается (визуал летит сам).
+func _launch(squad, fire, gunner: int, position: Vector3) -> void:
+	var target = _target
+	if target == null or not is_instance_valid(target):
+		return
+	# Прицельная точка: ближайший ВИДИМЫЙ из позиции носителя живой боец цели по
+	# сетке; никого не видно — центр отряда-цели.
+	var aim: Vector3 = target.get_center()
+	var best_distance := INF
+	for index in range(target.get_soldier_count()):
+		if not target.soldier_alive(index):
+			continue
+		if not fire.is_soldier_visible_from(squad, target, index, position):
+			continue
+		var point: Vector3 = target.soldier_position(index)
+		var distance: float = squad.flat_distance(position, point)
+		if distance < best_distance:
+			best_distance = distance
+			aim = point
+
+	# Шанс попадания — ЛИЧНАЯ пристрелка сержанта-стрелка (InfantryFire).
+	var chance: float = fire.gunner_hit_chance(squad, gunner, aim)
+	var roll: float = squad.rng().randf_range(0.0, 100.0)
+	# Направление на прицельную точку в плоскости XZ.
+	var flat := Vector3(aim.x - position.x, 0.0, aim.z - position.z)
+	var direction := flat.normalized() if flat.length_squared() > 0.0 else Vector3.ZERO
+	var impact := aim
+	var hit_spread := maxf(float(_card.get("grenade_hit_spread", 0.0)), 0.0)
+	if roll <= chance:
+		# Попал: точка в круге grenade_hit_spread (равномерно по площади).
+		var offset := _circle_point(squad.rng(), hit_spread)
+		impact.x += offset.x
+		impact.z += offset.y
+	else:
+		# Промах: чем дальше бросок от шанса, тем больше увод; вдоль d или против.
+		var miss_spread := maxf(float(_card.get("grenade_miss_spread_max", hit_spread)),
+			hit_spread)
+		var t: float = (roll - chance) / maxf(100.0 - chance, 1.0)
+		var side := 1.0 if squad.rng().randi_range(0, 1) == 0 else -1.0
+		impact += direction * side * lerpf(hit_spread, miss_spread, t)
+	impact.y = 0.0
+
+	_ammo -= 1
+	squad.ammo_changed.emit()
+	# Полёт: время по начальной скорости гранаты карточки.
+	var velocity: float = maxf(float(_card.get("grenade_velocity", 0.0)), 0.001)
+	var flight_time: float = squad.flat_distance(position, impact) / velocity
+	squad.grenade_thrown.emit(
+		position + Vector3(0.0, LAUNCH_HEIGHT, 0.0), impact, flight_time)
+
+
+## Случайная точка в круге радиуса radius, равномерно по ПЛОЩАДИ:
+## угол 0..2π, радиус radius·√randf(). В плоскости XZ (x, z в Vector2).
+static func _circle_point(rng: RandomNumberGenerator, radius: float) -> Vector2:
+	if radius <= 0.0:
+		return Vector2.ZERO
+	var angle := rng.randf_range(0.0, TAU)
+	var distance := radius * sqrt(rng.randf())
+	return Vector2(cos(angle), sin(angle)) * distance
+
+
+# ==========================================================================
+# НОСИТЕЛЬ И ЧИСЛА КАРТОЧКИ
+# ==========================================================================
+
+## Индекс ПЕРВОГО живого включённого бойца с гранатомётом в списке "weapons";
+## -1 — носителя нет.
+func _find_gunner(squad) -> int:
+	var roster: Array[Dictionary] = squad.soldiers_data()
+	for index in range(roster.size()):
+		if not squad.soldier_alive(index):
+			continue
+		if not bool(roster[index].get("enabled", true)):
+			continue
+		if _soldier_carries(roster[index], _weapon_id):
+			return index
+	return -1
+
+
+## Пауза между выстрелами — из карточки (burst_pause_min..burst_pause_max),
+## бросается ОДИН раз после выстрела и живёт в _pause.
+func _roll_pause(squad) -> float:
+	var low := maxf(float(_card.get("burst_pause_min", 0.0)), 0.0)
+	var high := maxf(float(_card.get("burst_pause_max", low)), low)
+	return squad.rng().randf_range(low, high)
+
+
+func _aim_time() -> float:
+	return maxf(float(_card.get("aim_time", 0.0)), 0.0)
+
+
+func _range_max() -> float:
+	return maxf(float(_card.get("range_max", 0.0)), 0.0)

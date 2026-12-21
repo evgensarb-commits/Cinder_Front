@@ -83,6 +83,10 @@ extends RefCounted
 ## Числа баланса — ТОЛЬКО в data/*.json (карточка sg71). Raycast не используется:
 ## видимость — только GridData.
 
+## ГРАНАТОМЁТ: цикл подствольника отряда вынесен в отдельный скрипт (AG-71,
+## тип "ugl"); числа — только в его карточке data/weapons/.
+const GRENADE_SCRIPT := preload("res://scripts/combat/grenade_fire.gd")
+
 ## Фазы личного цикла стрелка.
 const PHASE_NOT_ARMED := 0  ## ждёт ОБЩЕЕ наведение отделения
 const PHASE_FIRST_DELAY := 1  ## личная стартовая задержка 0..(пауза_max − пауза_min)
@@ -215,6 +219,11 @@ var _mg_roll_index := 0
 ## Начата ли первая очередь (первая после наведения — сразу, без паузы).
 var _mg_started := false
 
+# --- ГРАНАТОМЁТ (подствольник AG-71, type "ugl") ---
+## Цикл гранатомётчика (GrenadeFire): своё наведение, пауза, БК и точка
+## попадания. null — setup ещё не проходил.
+var grenade = null
+
 # --- Сводка/журнал MG (ОТДЕЛЬНО от винтовочных) ---
 var _mg_rounds := 0
 var _mg_hits := 0
@@ -345,6 +354,9 @@ func setup(squad) -> void:
 			continue
 		_own_ammo[id] = int(_own_ammo.get(id, 0)) + int(card.get("own_ammo", 0))
 	_own_ammo_max = _own_ammo.duplicate()
+	# ГРАНАТОМЁТ: цикл подствольника отряда (нет карточки типа "ugl" — механики нет).
+	grenade = GRENADE_SCRIPT.new()
+	grenade.setup(squad, weapons)
 	_fire_initialized = true
 
 
@@ -405,6 +417,8 @@ func tick_fire(squad, delta: float, enemies: Array) -> void:
 		return
 	_tick_shooters(squad, delta)
 	_tick_mg(squad, delta)
+	if grenade != null:
+		grenade.tick(squad, self, delta)
 
 
 ## Разрешён ли автоогонь в текущем режиме. RETURN_FIRE — только после первого
@@ -1393,6 +1407,30 @@ func _mg_ranging() -> float:
 
 
 # ==========================================================================
+# ГРАНАТОМЁТ — шанс попадания (пристрелка ЛИЧНАЯ у сержанта-стрелка)
+# ==========================================================================
+
+## Шанс попадания гранатой в точку target_point, пункты 0..100: та же формула,
+## что у стрелков (_accuracy_percent), по карточке ГРАНАТОМЁТА. Пристрелка —
+## ЛИЧНАЯ у носителя (gunner_index): его завершённые очереди, как у стрелков.
+func gunner_hit_chance(squad, gunner_index: int, target_point: Vector3) -> float:
+	var distance: float = squad.flat_distance(
+		squad.soldier_position(gunner_index), target_point)
+	var percent: float = _accuracy_percent(squad, _shooter_accuracy(squad), distance,
+		gunner_index, _grenade_card())
+	return clampf(percent, 0.0, 100.0)
+
+
+## Карточка гранатомёта отряда (grenade._card); гранатомёта нет — пустой словарь
+## (тогда _accuracy_percent берёт карточку обычного оружия отряда).
+func _grenade_card() -> Dictionary:
+	if grenade == null:
+		return {}
+	var card: Dictionary = grenade._card
+	return card
+
+
+# ==========================================================================
 # ЧИСЛА ИЗ КАРТОЧКИ ОРУЖИЯ (никаких чисел баланса в коде)
 # ==========================================================================
 
@@ -1792,6 +1830,8 @@ func get_fire_summary() -> Dictionary:
 		# ТЕСТ/лог: индекс носителя (-1 — нет) и его пристрелка в пунктах.
 		"mg_gunner": _mg_index,
 		"mg_ranging": _mg_ranging(),
+		# ГРАНАТОМЁТ: остаток БК подствольника отряда (0 — гранатомёта нет).
+		"grenades": grenade.get_ammo() if grenade != null else 0,
 	}
 
 
