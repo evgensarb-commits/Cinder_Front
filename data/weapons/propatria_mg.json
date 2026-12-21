@@ -30,14 +30,14 @@
       "accuracy_modifier": -20.0,
       "burst_pause_min": 2.5,
       "burst_pause_max": 4.0,
-      "morale_damage_on_hit": 0.5
+      "morale_damage_on_hit": 0.33
     },
     "short": {
       "rounds_per_packet": 25,
       "accuracy_modifier": 10.0,
       "burst_pause_min": 2.5,
       "burst_pause_max": 4.0,
-      "morale_damage_on_hit": 0.25
+      "morale_damage_on_hit": 0.17
     }
   },
   "cover_ignore": 0.0,

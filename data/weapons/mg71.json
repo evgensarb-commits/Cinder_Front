@@ -31,7 +31,7 @@
       "accuracy_modifier": -20.0,
       "burst_pause_min": 2.5,
       "burst_pause_max": 4.0,
-      "morale_damage_on_hit": 0.75,
+      "morale_damage_on_hit": 0.5,
       "suppression_per_packet": 5.0
     },
     "short": {
@@ -39,7 +39,7 @@
       "accuracy_modifier": 10.0,
       "burst_pause_min": 2.5,
       "burst_pause_max": 4.0,
-      "morale_damage_on_hit": 0.25,
+      "morale_damage_on_hit": 0.17,
       "suppression_per_packet": 2.5
     }
   },
