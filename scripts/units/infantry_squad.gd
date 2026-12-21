@@ -51,7 +51,8 @@ extends Node3D
 ## между бойцами (spacing_scale), скорость отряда (speed_multiplier) и входящий
 ## урон (incoming_damage_multiplier); переключает кнопка панели «Действия» HUD.
 ## Смена режима пересобирает паттерн строя (InfantryFormation.rebuild), не сбрасывая
-## личные множители скорости и забеги за оружием; радиус круга не меняется.
+## личные множители скорости и забеги за оружием. Радиус круга задаёт сам режим:
+## в «РАЗОЙТИСЬ» он умножается на radius_scale карточки (1.41), в плотном — ×1.0.
 ##
 ## МОДЕЛЬ КОЛЛИЗИИ (перенесена адаптацией из legacy Squad): единственный
 ## физический объект — КРУГ отделения (footprint). Бойцы внутри круга собственной
@@ -200,6 +201,9 @@ var _move_speed := 4.5
 ## dense («ПЛОТНЫЙ СТРОЙ»), второй режим — dispersed («РАЗОЙТИСЬ»).
 var _formation_mode: String = "dense"
 var _spacing := 1.5
+## Радиус круга ПЛОТНОГО строя: от него считается радиус текущего режима
+## (get_footprint_radius: база × radius_scale режима).
+var _footprint_base: float = DEFAULT_FOOTPRINT_RADIUS
 var _footprint_radius := DEFAULT_FOOTPRINT_RADIUS
 
 var _anchor: Vector3 = Vector3.ZERO
@@ -350,6 +354,8 @@ func setup(
 	_ammo_max = _compute_ammo_max(weapon_cards)
 
 	_footprint_radius = compute_footprint_radius(definition, _soldiers.size())
+	# База — радиус плотного строя: от него считается радиус текущего режима.
+	_footprint_base = _footprint_radius
 	# Паттерн строится ДО расстановки: он зависит от радиуса круга.
 	formation.setup(self)
 	_positions.resize(_soldiers.size())
@@ -657,7 +663,7 @@ func order_attack_approach(target) -> bool:
 	if dir.length_squared() < 0.000001:
 		dir = Vector3.FORWARD
 	dir = dir.normalized()
-	var point := center + dir * (_footprint_radius + 1.5)
+	var point := center + dir * (get_footprint_radius() + 1.5)
 	return _set_move_path(point, false, false)
 
 
@@ -691,7 +697,7 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 		if from_cell != _stepped_last_from or to_cell != _stepped_last_to:
 			_stepped_last_from = from_cell
 			_stepped_last_to = to_cell
-			var cells := grid.find_path_stepped(from_cell, to_cell, _footprint_radius)
+			var cells := grid.find_path_stepped(from_cell, to_cell, get_footprint_radius())
 			for cell in cells:
 				path.append(grid.cell_center(cell))
 	if path.is_empty():
@@ -704,7 +710,7 @@ func _set_move_path(point: Vector3, allow_close: bool, show_ping: bool) -> bool:
 	var goal: Vector3 = path[path.size() - 1]
 	if grid != null and not allow_close:
 		var adjusted := grid.nearest_clearance_free_cell(
-			grid.world_to_cell(target), _footprint_radius)
+			grid.world_to_cell(target), get_footprint_radius())
 		if adjusted != GridData.NO_CELL:
 			goal = grid.cell_center(adjusted)
 
@@ -749,7 +755,7 @@ func _find_visible_point(target) -> Variant:
 			roundi(float(delta.y) * float(step) / float(steps)))
 		if not grid.is_inside(cell):
 			continue
-		if not grid.is_clearance_free(cell, _footprint_radius):
+		if not grid.is_clearance_free(cell, get_footprint_radius()):
 			continue
 		probes += 1
 		var point := grid.cell_center(cell)
@@ -778,7 +784,7 @@ func _find_visible_point(target) -> Variant:
 				var cell := Vector2i(cx, cz)
 				if not grid.is_inside(cell):
 					continue
-				if not grid.is_clearance_free(cell, _footprint_radius):
+				if not grid.is_clearance_free(cell, get_footprint_radius()):
 					continue
 				var point := grid.cell_center(cell)
 				# Та же дешёвая предпроверка, что и в прямом проходе.
@@ -1009,8 +1015,8 @@ func start_evacuation() -> bool:
 		side = maxf(float(grid.width), float(grid.height)) * grid.cell_size
 	# Отступ внутрь карты: радиус круга, но не меньше клетки сетки (см. выше).
 	var cell := grid.cell_size if grid != null else 0.0
-	var margin := maxf(_footprint_radius, cell)
-	var target := Vector3(_anchor.x, 0.0, maxf(side - (_footprint_radius + 1.0), 0.0))
+	var margin := maxf(get_footprint_radius(), cell)
+	var target := Vector3(_anchor.x, 0.0, maxf(side - (get_footprint_radius() + 1.0), 0.0))
 	if squad_controller != null and is_instance_valid(squad_controller) \
 			and squad_controller.has_method("squad_edge_point"):
 		var edge: Vector3 = squad_controller.squad_edge_point(self, margin)
@@ -1094,7 +1100,7 @@ func _build_path(target: Vector3) -> Array[Vector3]:
 
 	var from_cell := grid.world_to_cell(_anchor)
 	var to_cell := grid.world_to_cell(target)
-	var cells := grid.find_path_with_clearance(from_cell, to_cell, _footprint_radius)
+	var cells := grid.find_path_with_clearance(from_cell, to_cell, get_footprint_radius())
 	if cells.is_empty():
 		return waypoints
 
@@ -1119,13 +1125,30 @@ func _build_path(target: Vector3) -> Array[Vector3]:
 			if probe == index:
 				chosen = index
 				break
-			if grid.clearance_line_clear(current, points[probe], _footprint_radius):
+			if grid.clearance_line_clear(current, points[probe], get_footprint_radius()):
 				chosen = probe
 				break
 		waypoints.append(points[chosen])
 		current = points[chosen]
 		index = chosen + 1
 	return waypoints
+
+
+## Перестроить путь к текущей цели (_target) тем же поиском с клиренсом
+## актуального радиуса круга, что ставит приказ движения (_build_path).
+## true — новый путь поставлен. Неудача — правило _repath_failures: приказ НЕ
+## снимаем, повторяем с растущей паузой.
+func _repath() -> bool:
+	var rebuilt := _build_path(_target)
+	if not rebuilt.is_empty():
+		_path = rebuilt
+		_path_index = 0
+		_repath_failures = 0
+		_repath_cooldown = 0.3
+		return true
+	_repath_failures += 1
+	_repath_cooldown = minf(0.3 * pow(2.0, _repath_failures), 2.4)
+	return false
 
 
 func _step_anchor(delta: float) -> void:
@@ -1159,7 +1182,7 @@ func _step_anchor(delta: float) -> void:
 	# направление движения — в него смотрят бойцы в стойке без назначенной цели.
 	_last_move_dir = direction
 
-	var allow_close := is_final_leg and distance <= _footprint_radius + get_effective_move_speed() * delta
+	var allow_close := is_final_leg and distance <= get_footprint_radius() + get_effective_move_speed() * delta
 	var next_anchor := _steer_step(direction, minf(get_effective_move_speed() * delta, distance), allow_close)
 	if next_anchor.is_equal_approx(_anchor):
 		# На последнем участке круг не может шагнуть по клиренсу — дотягиваем
@@ -1172,17 +1195,7 @@ func _step_anchor(delta: float) -> void:
 		# Круг никуда не может шагнуть без задевания: перестраиваем путь.
 		_repath_cooldown -= delta
 		if _repath_cooldown <= 0.0:
-			var rebuilt := _build_path(_target)
-			if not rebuilt.is_empty():
-				_path = rebuilt
-				_path_index = 0
-				_repath_failures = 0
-				_repath_cooldown = 0.3
-			else:
-				# Нет пути — каждая перестройка тяжела, повторяем с растущей паузой.
-				# Приказ НЕ снимаем: отряд продолжает пытаться идти к цели.
-				_repath_failures += 1
-				_repath_cooldown = minf(0.3 * pow(2.0, _repath_failures), 2.4)
+			_repath()
 		return
 
 	_anchor = next_anchor
@@ -1200,7 +1213,7 @@ func _steer_step(direction: Vector3, length: float, allow_close: bool = false) -
 		if not is_zero_approx(angle_deg):
 			dir = direction.rotated(Vector3.UP, deg_to_rad(angle_deg))
 		var candidate := _anchor + dir * length
-		if grid.is_clearance_free(grid.world_to_cell(candidate), _footprint_radius):
+		if grid.is_clearance_free(grid.world_to_cell(candidate), get_footprint_radius()):
 			return candidate
 		if allow_close and formation.formation_clear_of_walls(self, candidate):
 			return candidate
@@ -1341,6 +1354,12 @@ func set_formation_mode(mode: String) -> bool:
 	_formation_mode = mode
 	formation.rebuild(self)
 	formation.clear_visibility_slots()
+	# Отряд на ходу: путь построен под прежний радиус круга — перестраиваем его
+	# к той же цели новым радиусом тем же поиском, что и приказ движения.
+	# Неудача — обычное правило _repath_failures: приказ не снимается, повтор с
+	# растущей паузой (как при неудачной перестройке пути).
+	if _has_order and not _path.is_empty() and _path_index < _path.size():
+		_repath()
 	state_changed.emit()
 	return true
 
@@ -1349,6 +1368,13 @@ func set_formation_mode(mode: String) -> bool:
 func formation_spacing_scale() -> float:
 	return float(DataLoader.formation_mode(_formation_mode).get(
 		"spacing_scale", 1.0))
+
+
+## Множитель РАДИУСА КРУГА отряда текущего режима (1.0 — плотный строй,
+## 1.41 — «разойтись»): базовый радиус плотного строя × этот множитель.
+func formation_radius_scale() -> float:
+	return float(DataLoader.formation_mode(_formation_mode).get(
+		"radius_scale", 1.0))
 
 
 ## Множитель скорости отряда текущего режима (якорь и бойцы).
@@ -1677,7 +1703,7 @@ func get_center() -> Vector3:
 
 
 func get_footprint_radius() -> float:
-	return _footprint_radius
+	return _footprint_base * formation_radius_scale()
 
 
 func get_callsign() -> String:
