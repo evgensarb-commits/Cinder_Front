@@ -89,6 +89,10 @@ signal round_fired(from: Vector3, to: Vector3, hit: bool, weapon_id: String,
 		target_center: Vector3, target_radius: float, tracer: bool)
 ## R1: изменился общий пул БК отряда (HUD обновляет счётчик).
 signal ammo_changed
+## AG-71: граната вылетела. from — точка вылета (у ствола), to — точка падения
+## (impact), flight_time — время полёта, с. Визуал (ShotFx) подключает
+## CombatDirector; расчёт боя от сигнала НЕ зависит (headless-тест не слушает).
+signal grenade_thrown(from: Vector3, to: Vector3, flight_time: float)
 
 # --- Константы визуала/геометрии (доступ механикам: InfantryVisual/InfantryFormation) ---
 const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)
@@ -1450,6 +1454,16 @@ func reform_by_visibility(target) -> void:
 func apply_damage(amount: float) -> Dictionary:
 	var result: Dictionary = pickup.apply_damage(
 		self, amount * formation_incoming_damage_multiplier())
+	if bool(result.get("died", false)):
+		morale.note_death()
+	return result
+
+
+## Урон КОНКРЕТНОМУ бойцу по индексу (волна взрыва, осколки): множитель строя
+## сюда НЕ применяется — его уже учёл вызывающий эффект. Гибель бойца, как и в
+## apply_damage, снижает мораль отряда на morale_loss_per_death.
+func apply_damage_at(index: int, amount: float) -> Dictionary:
+	var result: Dictionary = pickup.apply_damage_at(self, index, amount)
 	if bool(result.get("died", false)):
 		morale.note_death()
 	return result

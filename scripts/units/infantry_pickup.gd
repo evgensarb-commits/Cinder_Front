@@ -95,7 +95,20 @@ func apply_damage(squad, amount: float) -> Dictionary:
 		squad.state_changed.emit()
 		return result
 
-	# --- Гибель бойца ---
+	_kill_soldier(squad, index, soldiers, positions, result)
+	return result
+
+
+## --- Гибель бойца ---
+## Снимает бойца с учёта отряда, сообщает сцене о гибели, передаёт его
+## спецоружие подобравшему (или роль — следующему по loss_order) и обновляет
+## визуал. Вынесено из apply_damage, чтобы тем же путём гибли бойцы от урона
+## площадью (apply_damage_at): soldiers и positions — снимки состояния отряда,
+## result — словарь результата вызывающего (заполняются died/weapon_taken_by/
+## role_taken_by/pickup_run).
+func _kill_soldier(squad, index: int, soldiers: Array[Dictionary],
+		positions: PackedVector3Array, result: Dictionary) -> void:
+	var soldier: Dictionary = soldiers[index]
 	soldier["alive"] = false
 	result["died"] = true
 	squad.note_death(str(soldier.get("role", "")))
@@ -133,6 +146,51 @@ func apply_damage(squad, amount: float) -> Dictionary:
 	# тике».
 	squad.refresh_visual_transforms()
 	squad.state_changed.emit()
+
+
+## Урон КОНКРЕТНОМУ бойцу по индексу: жертва задана индексом, _pick_victim НЕ
+## вызывается. Нужен эффектам с площадью (волна взрыва, осколки), где отбор
+## случайной жертвы не имеет смысла: урон получает каждый боец в радиусе.
+## index неверен, боец уже мёртв или amount <= 0 — возвращает result с
+## index = -1, ничего не меняя. Иначе — отмечает попадание по отряду, снимает
+## HP (applied), при hp > 0 сообщает об изменении состояния и выходит, при
+## hp == 0 — гибель через _kill_soldier.
+func apply_damage_at(squad, index: int, amount: float) -> Dictionary:
+	var result := {
+		"amount": amount,
+		"index": -1,
+		"hp": 0.0,
+		"died": false,
+		"role": "",
+		# Фактически снятый HP (последний патрон может «перебрать» ноль).
+		"applied": 0.0,
+		"weapon_taken_by": -1,
+		"role_taken_by": -1,
+		"pickup_run": false,
+	}
+
+	var soldiers: Array[Dictionary] = squad.soldiers_data()
+	if amount <= 0.0 or index < 0 or index >= soldiers.size() \
+			or not squad.soldier_alive(index):
+		return result
+
+	# R1: отряд получил попадание (тот же флаг, что и в apply_damage).
+	squad.note_took_hit()
+
+	var positions: PackedVector3Array = squad.squad_positions()
+	var soldier: Dictionary = soldiers[index]
+	var hp := maxf(float(soldier.get("hp", 0.0)) - amount, 0.0)
+	result["applied"] = float(soldier.get("hp", 0.0)) - hp
+	soldier["hp"] = hp
+	result["index"] = index
+	result["hp"] = hp
+	result["role"] = str(soldier.get("role", ""))
+
+	if hp > 0.0:
+		squad.state_changed.emit()
+		return result
+
+	_kill_soldier(squad, index, soldiers, positions, result)
 	return result
 
 
