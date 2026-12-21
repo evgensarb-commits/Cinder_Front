@@ -243,6 +243,92 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> void:
 	var flight_time: float = squad.flat_distance(position, impact) / velocity
 	squad.grenade_thrown.emit(
 		position + Vector3(0.0, LAUNCH_HEIGHT, 0.0), impact, flight_time)
+	# ВЗРЫВ — сразу по прилёту: ударная волна и осколки (часть 3).
+	explode(squad, fire, impact)
+
+
+# ==========================================================================
+# ВЗРЫВ И ОСКОЛКИ
+# ==========================================================================
+
+## УДАРНАЯ ВОЛНА: достаётся ВСЕМ отрядам поля, включая свой (своя граната бьёт
+## и своих), укрытия не учитываются. Расстояние — в плоскости XZ от точки
+## прилёта до бойца; урон падает ЛИНЕЙНО от центра к краю радиуса, затем гасится
+## бронёй отряда (CombatMath.ap_multiplier) и его построением.
+## Числа — только из карточки (blast_radius / blast_damage / blast_ap /
+## blast_morale_damage). Мораль теряется ОДИН раз на пострадавший отряд.
+func explode(squad, fire, point: Vector3) -> void:
+	var radius := maxf(float(_card.get("blast_radius", 0.0)), 0.0)
+	# Радиуса нет — бьёт только осколками (иначе деление на ноль в спаде урона).
+	if radius > 0.0:
+		var damage_max := maxf(float(_card.get("blast_damage", 0.0)), 0.0)
+		var ap := float(_card.get("blast_ap", 0))
+		var morale_damage := maxf(float(_card.get("blast_morale_damage", 0.0)), 0.0)
+		var hit: Array = []
+		for s in fire.all_squads():
+			if s == null or not is_instance_valid(s):
+				continue
+			for index in range(s.get_soldier_count()):
+				if not s.soldier_alive(index):
+					continue
+				var soldier: Vector3 = s.soldier_position(index)
+				var distance := Vector2(soldier.x - point.x, soldier.z - point.z).length()
+				if distance > radius:
+					continue
+				var damage := damage_max * (1.0 - distance / radius)
+				damage *= CombatMath.ap_multiplier(ap,
+					float(s.squad_def.get("armor", 0.0)))
+				damage *= s.formation_incoming_damage_multiplier()
+				s.apply_damage_at(index, damage)
+				# Мораль — по отряду ОДИН раз, даже если поражено несколько бойцов.
+				if not hit.has(s):
+					hit.append(s)
+		for s in hit:
+			if is_instance_valid(s):
+				s.note_morale_hit(morale_damage)
+	spawn_shrapnel(squad, fire, point)
+
+
+## Конус разлёта осколков по вертикали, градусы: от настильных (ниже горизонта)
+## до навесных. Число СТРУКТУРНОЕ (геометрия веера, не баланс) — как штрафы в
+## infantry_fire; урон и количество — в карточке.
+const SHRAPNEL_ELEVATION_MIN_DEG := -5.0
+const SHRAPNEL_ELEVATION_MAX_DEG := 35.0
+## Высота точки рождения веера над землёй, м (геометрия, не баланс).
+const SHRAPNEL_ORIGIN_HEIGHT := 0.35
+
+## ОСКОЛКИ: веер обломков из точки взрыва. Здесь только РОЖДЕНИЕ — элементы
+## списка (позиция, скорость, время жизни, радиус, урон, AP, мораль); полёт,
+## гашение о стены/землю и попадания ведёт CombatDirector._physics_process.
+## Числа — только из карточки (shrapnel_*).
+func spawn_shrapnel(squad, fire, point: Vector3) -> void:
+	var count := maxi(int(_card.get("shrapnel_count", 0)), 0)
+	if count <= 0:
+		return
+	var speed := maxf(float(_card.get("shrapnel_speed", 0.0)), 0.0)
+	var lifetime := maxf(float(_card.get("shrapnel_lifetime", 0.0)), 0.0)
+	var hit_radius := maxf(float(_card.get("shrapnel_hit_radius", 0.0)), 0.0)
+	var damage := maxf(float(_card.get("shrapnel_damage", 0.0)), 0.0)
+	var ap := float(_card.get("shrapnel_ap", 0))
+	var morale_damage := maxf(float(_card.get("shrapnel_morale_damage", 0.0)), 0.0)
+	var origin := point + Vector3(0.0, SHRAPNEL_ORIGIN_HEIGHT, 0.0)
+	var list: Array = []
+	for index in range(count):
+		var azimuth: float = squad.rng().randf_range(0.0, TAU)
+		var elevation: float = deg_to_rad(squad.rng().randf_range(
+			SHRAPNEL_ELEVATION_MIN_DEG, SHRAPNEL_ELEVATION_MAX_DEG))
+		var direction := Vector3(cos(elevation) * cos(azimuth), sin(elevation),
+			cos(elevation) * sin(azimuth))
+		list.append({
+			"pos": origin,
+			"vel": direction * speed,
+			"life": lifetime,
+			"hit_radius": hit_radius,
+			"damage": damage,
+			"ap": ap,
+			"morale_damage": morale_damage,
+		})
+	fire.submit_shrapnel(list)
 
 
 ## Случайная точка в круге радиуса radius, равномерно по ПЛОЩАДИ:

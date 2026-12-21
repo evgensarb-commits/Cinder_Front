@@ -31,6 +31,13 @@ var shot_fx: ShotFx = null
 
 var _squads: Array[InfantrySquad] = []
 
+## ОСКОЛКИ ГРАНАТ (AG-71). Рождает их GrenadeFire (spawn_shrapnel →
+## submit_shrapnel), а двигает и считает попадания директор — один шаг на
+## физический кадр. Элемент — словарь:
+## {"pos": Vector3, "vel": Vector3, "life": float, "hit_radius": float,
+##  "damage": float, "ap": float, "morale_damage": float}.
+var _shrapnel: Array[Dictionary] = []
+
 
 func _ready() -> void:
 	_ensure_shot_fx()
@@ -77,6 +84,10 @@ func register_squad(squad: InfantrySquad) -> void:
 	if squad.grid == null and grid != null:
 		squad.grid = grid
 	_squads.append(squad)
+	# Машине огня нужен директор: взрыв гранаты бьёт по ВСЕМ отрядам поля, а
+	# осколки уходят на обсчёт сюда (all_squads / submit_shrapnel).
+	if squad.fire != null:
+		squad.fire.director = self
 	if shot_fx != null and not squad.round_fired.is_connected(_on_round_fired):
 		squad.round_fired.connect(_on_round_fired)
 
@@ -151,3 +162,83 @@ func _prune() -> void:
 			continue
 		if not squad.has_alive_soldiers():
 			unregister_squad(squad)
+
+
+# ==========================================================================
+# ОСКОЛКИ ГРАНАТ (AG-71)
+# ==========================================================================
+
+## Принять порцию осколков на обсчёт (зовёт InfantryFire.submit_shrapnel).
+func add_shrapnel(list: Array) -> void:
+	for element in list:
+		_shrapnel.append(element)
+
+
+## ШАГ ОСКОЛКОВ: летят по прямой, гаснут о стены/землю и о живых бойцов.
+## Физический луч здесь РАЗРЕШЁН ТЗ AG-71 и только для препятствий (стена,
+## земля) — видимость по-прежнему считает сетка, огонь луч не использует.
+## Попавший обломок снимается сразу: дальше он не летит и урона не повторяет.
+func _physics_process(delta: float) -> void:
+	if _shrapnel.is_empty() or delta <= 0.0:
+		return
+	var viewport := get_viewport() if is_inside_tree() else null
+	var world: World3D = viewport.find_world_3d() if viewport != null else null
+	var space: PhysicsDirectSpaceState3D = null
+	if world != null:
+		space = world.direct_space_state
+	for index in range(_shrapnel.size() - 1, -1, -1):
+		var element: Dictionary = _shrapnel[index]
+		element["life"] = float(element.get("life", 0.0)) - delta
+		if float(element["life"]) <= 0.0:
+			_shrapnel.remove_at(index)
+			continue
+		var pos: Vector3 = element.get("pos", Vector3.ZERO)
+		var velocity: Vector3 = element.get("vel", Vector3.ZERO)
+		var next: Vector3 = pos + velocity * delta
+		# Препятствие (стена/земля) — обломок гаснет, урона не наносит.
+		if space != null:
+			var query := PhysicsRayQueryParameters3D.create(pos, next)
+			query.collide_with_areas = false
+			query.collide_with_bodies = true
+			var hit: Dictionary = space.intersect_ray(query)
+			if not hit.is_empty():
+				_shrapnel.remove_at(index)
+				continue
+		# Попадание по бойцу: расстояние до ОТРЕЗКА за кадр (обломок пролетает
+		# несколько метров — по одной точке pos бойца можно проскочить).
+		var hit_radius := float(element.get("hit_radius", 0.0))
+		var consumed := false
+		for squad in _squads:
+			if not is_instance_valid(squad):
+				continue
+			for soldier_index in range(squad.get_soldier_count()):
+				if not squad.soldier_alive(soldier_index):
+					continue
+				var soldier: Vector3 = squad.soldier_position(soldier_index)
+				if _point_segment_distance(soldier, pos, next) > hit_radius:
+					continue
+				var damage := float(element.get("damage", 0.0))
+				damage *= CombatMath.ap_multiplier(float(element.get("ap", 0.0)),
+					float(squad.squad_def.get("armor", 0.0)))
+				damage *= squad.formation_incoming_damage_multiplier()
+				squad.apply_damage_at(soldier_index, damage)
+				squad.note_morale_hit(float(element.get("morale_damage", 0.0)))
+				consumed = true
+				break
+			if consumed:
+				break
+		if consumed:
+			_shrapnel.remove_at(index)
+			continue
+		element["pos"] = next
+
+
+## Расстояние от точки p до ОТРЕЗКА a→b, м (короткий путь обломка за кадр
+## нельзя проверять по одной точке).
+static func _point_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := b - a
+	var length_squared := ab.length_squared()
+	if length_squared <= 0.0:
+		return p.distance_to(a)
+	var t: float = clampf((p - a).dot(ab) / length_squared, 0.0, 1.0)
+	return p.distance_to(a + ab * t)

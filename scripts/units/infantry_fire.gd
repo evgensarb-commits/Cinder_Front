@@ -224,6 +224,15 @@ var _mg_started := false
 ## попадания. null — setup ещё не проходил.
 var grenade = null
 
+# --- ВЗРЫВ (AG-71, часть 3): ВСЕ отряды поля и осколки ---
+## Директор боя (CombatDirector): единственный, кто знает ВСЕ отряды поля и
+## физику мира. null — директора нет (headless-тест): взрыв бьёт только по
+## СВОЕМУ отряду, осколкам некуда лететь (submit_shrapnel ничего не делает).
+var director = null
+## Отряд-владелец этой механики: нужен, когда директора нет (all_squads).
+## Заполняется в setup(), дальше не меняется.
+var _owner_squad = null
+
 # --- Сводка/журнал MG (ОТДЕЛЬНО от винтовочных) ---
 var _mg_rounds := 0
 var _mg_hits := 0
@@ -282,6 +291,7 @@ var _approach_failures: int = 0
 
 ## Разложить карточку sg71 в поля огня и инициализировать состояние стрелков.
 func setup(squad) -> void:
+	_owner_squad = squad
 	var weapons := DataLoader.load_weapons()
 	_weapon_cards = weapons
 	# ПРАВИЛО ПОТЕРИ ЦЕЛИ: выдержка — из общих правил боя (data/combat.json).
@@ -1873,3 +1883,25 @@ func get_first_burst_times() -> Array:
 	for value in _shooter_first_burst:
 		result.append(float(value))
 	return result
+
+
+# ==========================================================================
+# ВЗРЫВ ГРАНАТЫ: отряды поля и осколки (AG-71, часть 3)
+# ==========================================================================
+
+## Все отряды поля, по которым бьёт ударная волна: в игре — реестр директора,
+## без директора (headless-тест, одиночный отряд) — только свой отряд. Пустой
+## список — машина огня ещё не знает своего отряда (setup не проходил).
+func all_squads() -> Array:
+	if director != null:
+		return director.get_squads()
+	if _owner_squad != null:
+		return [_owner_squad]
+	return []
+
+
+## Отдать осколки на обсчёт полёта и попаданий: их ведёт директор (в игре). Без
+## директора осколков нет — визуала и физики мира тоже нет.
+func submit_shrapnel(list: Array) -> void:
+	if director != null:
+		director.add_shrapnel(list)
