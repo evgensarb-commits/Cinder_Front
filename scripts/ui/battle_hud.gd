@@ -172,6 +172,8 @@ var _modern_dig_btn: Button = null
 var _modern_sprint_btn: Button = null
 ## ЭВАКУАЦИЯ: текстовая плитка «ЭВАК» в Modern-режиме нижней полосы.
 var _modern_evac_btn: Button = null
+## СТРОЙ: плитка-переключатель «ПЛОТНЫЙ СТРОЙ» / «РАЗОЙТИСЬ» (label из данных).
+var _modern_formation_btn: Button = null
 var _modern_grid: GridContainer = null
 var _modern_plate: Panel = null
 var _modern_scan: Control = null
@@ -1037,6 +1039,7 @@ func _rebuild_bottom_ui() -> void:
 	_modern_dig_btn = null
 	_modern_sprint_btn = null
 	_modern_evac_btn = null
+	_modern_formation_btn = null
 	_modern_plate = null
 	_modern_scan = null
 	_modern_callsign_label = null
@@ -1260,6 +1263,21 @@ func _modern_mg_text(mode: String) -> String:
 	return "ПУЛЕМЕТ: ДЛИННЫЕ" if mode != "short" else "ПУЛЕМЕТ: КОРОТКИЕ"
 
 
+## СТРОЙ: подпись плитки — label РЕЖИМА выбранного отряда (из данных через
+## контроллер). Нет выделения — пустая строка (плитка скрыта вместе с панелью).
+func _formation_mode_text() -> String:
+	if _reinforcements == null:
+		return ""
+	return _reinforcements.selected_formation_mode_label()
+
+
+## СТРОЙ: обновить подпись плитки из данных (после клика и обновления панели).
+func _update_formation_tile() -> void:
+	if _modern_formation_btn == null or not is_instance_valid(_modern_formation_btn):
+		return
+	_modern_formation_btn.text = _formation_mode_text()
+
+
 ## v14 Modern: таблица 2×3 текстовых плиток действий (без иконок).
 func _build_modern_actions(body: VBoxContainer) -> void:
 	body.add_theme_constant_override("separation", 4)
@@ -1317,7 +1335,16 @@ func _build_modern_actions(body: VBoxContainer) -> void:
 	_modern_evac_btn.pressed.connect(_on_evac)
 	_modern_grid.add_child(_modern_evac_btn)
 
-	for i in 2:
+	# СТРОЙ: переключатель «ПЛОТНЫЙ СТРОЙ» ↔ «РАЗОЙТИСЬ». Подпись — label режима
+	# из данных отряда через контроллер (в HUD строки режимов не дублируются).
+	_modern_formation_btn = _make_modern_button(_formation_mode_text())
+	_modern_formation_btn.name = "FormationTile"
+	_modern_formation_btn.tooltip_text = "Режим строя: клик — плотный строй / разойтись."
+	_modern_formation_btn.pressed.connect(_on_formation_toggle)
+	_modern_grid.add_child(_modern_formation_btn)
+
+	# Одна плитка-заглушка: плитка строя заняла место второй (сетка не растёт).
+	for i in 1:
 		var wip := _make_modern_button("В РАЗРАБОТКЕ")
 		wip.name = "WipTile%d" % i
 		wip.disabled = true
@@ -1527,6 +1554,8 @@ func _rebuild_squad_content() -> void:
 	# ЭВАКУАЦИЯ: кнопка/плитка «ЭВАК» — там же.
 	_evac_icon = null
 	_modern_evac_btn = null
+	# СТРОЙ: плитка режима строя — там же.
+	_modern_formation_btn = null
 
 	_build_commander_content(_left_body, _ui_mode != Settings.UI_MODE_MODERN)
 	# Оружие строим до действий: сетке нужен список оружия для слота МГ.
@@ -1576,6 +1605,8 @@ func show_squad_data(data: Dictionary) -> void:
 func update_squad_data(data: Dictionary) -> void:
 	_squad_data = data
 	_sync_fire_mode_from_data()
+	# СТРОЙ: подпись плитки режима — из данных отряда (как прочие плитки действий).
+	_update_formation_tile()
 	# ПАНЕЛЬ СОСТАВА: смена ЧИСЛА выделенных отрядов — это уже другая панель
 	# (группа плиток-отрядов ↔ плитки бойцов), поэтому пересобираем.
 	var group_mode := _group_roster_active()
@@ -2323,6 +2354,20 @@ func _on_evac() -> void:
 		print("[МОРАЛЬ] ЭВАК: нет выделенного своего отряда — эвакуировать некого")
 		return
 	print("[МОРАЛЬ] ЭВАК отдан выделенным отрядам")
+
+
+## СТРОЙ: плитка «ПЛОТНЫЙ СТРОЙ»/«РАЗОЙТИСЬ» — переключить режим ВСЕЙ выделенной
+## группы своих отрядов (как СТОП/СПРИНТ/ЭВАК). Логику исполняет контроллер,
+## HUD только перечитывает подпись из данных.
+func _on_formation_toggle() -> void:
+	var applied := false
+	if _reinforcements != null:
+		applied = _reinforcements.toggle_selected_formation_mode()
+	if not applied:
+		print("[UI-3] СТРОЙ: нет выделенного своего отряда — режим менять не у кого")
+		return
+	_update_formation_tile()
+	print("[UI-3] СТРОЙ: режим выбранного отряда — %s" % _formation_mode_text())
 
 
 ## МОРАЛЬ: раз в ~4 Гц обновить доступность кнопок/плиток спринта и остаток в

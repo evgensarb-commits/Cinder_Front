@@ -46,6 +46,13 @@ extends Node3D
 ## внутри круга к своему слоту ×IN_CIRCLE_APPROACH_FACTOR, на месте — обычная).
 ## Застрял вне круга дольше OUT_OF_CIRCLE_TELEPORT_S — телепорт на свой слот.
 ##
+## СТРОЙ: у отряда два режима из data/combat.json (formation_modes) — «ПЛОТНЫЙ
+## СТРОЙ» (dense, по умолчанию) и «РАЗОЙТИСЬ» (dispersed). Режим задаёт дистанцию
+## между бойцами (spacing_scale), скорость отряда (speed_multiplier) и входящий
+## урон (incoming_damage_multiplier); переключает кнопка панели «Действия» HUD.
+## Смена режима пересобирает паттерн строя (InfantryFormation.rebuild), не сбрасывая
+## личные множители скорости и забеги за оружием; радиус круга не меняется.
+##
 ## МОДЕЛЬ КОЛЛИЗИИ (перенесена адаптацией из legacy Squad): единственный
 ## физический объект — КРУГ отделения (footprint). Бойцы внутри круга собственной
 ## коллизии НЕ имеют: они лишь держат строй и ВСЕГДА находятся внутри границы
@@ -189,6 +196,9 @@ var _loss_order_indices: Array[int] = []
 var _accent: Color = DEFAULT_ACCENT
 var _view_radius := 700.0
 var _move_speed := 4.5
+## РЕЖИМ СТРОЯ: id карточки formation_modes (data/combat.json). По умолчанию
+## dense («ПЛОТНЫЙ СТРОЙ»), второй режим — dispersed («РАЗОЙТИСЬ»).
+var _formation_mode: String = "dense"
 var _spacing := 1.5
 var _footprint_radius := DEFAULT_FOOTPRINT_RADIUS
 
@@ -1311,15 +1321,72 @@ func grid_data() -> GridData:
 	return grid
 
 
+# ==========================================================================
+# РЕЖИМЫ СТРОЯ (data/combat.json formation_modes — «ПЛОТНЫЙ СТРОЙ»/«РАЗОЙТИСЬ»)
+# ==========================================================================
+
+func get_formation_mode() -> String:
+	return _formation_mode
+
+
+## Сменить режим строя. false — режим неизвестен (нет карточки в данных) или уже
+## включён. Иначе паттерн строится заново (formation.rebuild), слоты перестроения
+## по видимости сбрасываются (они привязаны к прежней геометрии), HUD обновляется
+## через state_changed.
+func set_formation_mode(mode: String) -> bool:
+	if DataLoader.formation_mode(mode).is_empty():
+		return false
+	if mode == _formation_mode:
+		return false
+	_formation_mode = mode
+	formation.rebuild(self)
+	formation.clear_visibility_slots()
+	state_changed.emit()
+	return true
+
+
+## Множитель дистанции между бойцами текущего режима (1.0 — плотный строй).
+func formation_spacing_scale() -> float:
+	return float(DataLoader.formation_mode(_formation_mode).get(
+		"spacing_scale", 1.0))
+
+
+## Множитель скорости отряда текущего режима (якорь и бойцы).
+func formation_speed_multiplier() -> float:
+	return float(DataLoader.formation_mode(_formation_mode).get(
+		"speed_multiplier", 1.0))
+
+
+## Множитель ВХОДЯЩЕГО урона от попаданий в текущем режиме строя.
+func formation_incoming_damage_multiplier() -> float:
+	return float(DataLoader.formation_mode(_formation_mode).get(
+		"incoming_damage_multiplier", 1.0))
+
+
+## Подпись режима для HUD (label карточки режима).
+func get_formation_mode_label() -> String:
+	return String(DataLoader.formation_mode(_formation_mode).get(
+		"label", "ПЛОТНЫЙ СТРОЙ"))
+
+
+## id ВТОРОГО режима строя (dense ↔ dispersed); "" — другого режима в данных нет.
+func get_other_formation_mode() -> String:
+	for id in DataLoader.formation_modes().keys():
+		if String(id) != _formation_mode:
+			return String(id)
+	return ""
+
+
 func get_move_speed() -> float:
 	return _move_speed
 
 
 ## МОРАЛЬ: скорость отряда с множителем состояния — спринт ×2, прижат/отступает
-## ×0.1, норма ×1 (числа множителей — в infantry_morale.gd). Якорь и бойцы идут
+## ×0.1, норма ×1 (числа множителей — в infantry_morale.gd). СТРОЙ: поверх —
+## множитель режима строя (formation_modes.speed_multiplier). Якорь и бойцы идут
 ## этой скоростью.
 func get_effective_move_speed() -> float:
-	return _move_speed * morale.speed_multiplier()
+	return _move_speed * morale.speed_multiplier() * formation_speed_multiplier()
 
 
 func get_view_radius() -> float:
@@ -1357,11 +1424,14 @@ func reform_by_visibility(target) -> void:
 
 
 ## Урон отделению (InfantryPickup): жертва, HP, гибель, роли, подбор оружия.
+## СТРОЙ: входящий урон попаданий умножается на множитель текущего режима строя
+## (formation_modes.incoming_damage_multiplier — «разойтись» снижает урон).
 ## МОРАЛЬ: гибель бойца снижает мораль отряда на morale_loss_per_death карточки
 ## ОТРЯДА — смерть отмечает InfantryPickup (поле died), очки снимает механика
 ## морали. Здесь, а не в pickup: шкала морали — система этого отряда.
 func apply_damage(amount: float) -> Dictionary:
-	var result: Dictionary = pickup.apply_damage(self, amount)
+	var result: Dictionary = pickup.apply_damage(
+		self, amount * formation_incoming_damage_multiplier())
 	if bool(result.get("died", false)):
 		morale.note_death()
 	return result

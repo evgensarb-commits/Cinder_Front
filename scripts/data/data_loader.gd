@@ -18,6 +18,10 @@ const STRUCTURES_PATH := "res://data/structures.json"
 const COVERS_PATH := "res://data/cover.json"
 ## Общие правила боя (пробитие брони): шаг/пол/кап множителя урона.
 const COMBAT_PATH := "res://data/combat.json"
+## Режимы строя отделения (formation_modes combat.json): кэш на процесс.
+## В кэш попадают ТОЛЬКО режимы: ключи-справки "_*" (например "_meta") — не режимы.
+static var _formation_modes_cache: Dictionary = {}
+static var _formation_modes_loaded: bool = false
 
 
 ## Читает JSON-объект. При ошибке пишет в лог и возвращает пустой словарь.
@@ -45,6 +49,43 @@ static func load_grid_config(path: String = GRID_PATH) -> Dictionary:
 ## armor_step / armor_min_floor / armor_max_cap. Числа — только здесь.
 static func load_combat_config(path: String = COMBAT_PATH) -> Dictionary:
 	return load_json(path)
+
+
+## Все режимы строя отделения (data/combat.json, блок formation_modes):
+## id режима -> карточка. Кэш на процесс, читается ОДИН раз; файл читает тот же
+## load_combat_config(), что и общие правила боя (второго чтения файла нет).
+static func formation_modes() -> Dictionary:
+	_load_formation_modes()
+	return _formation_modes_cache
+
+
+## Карточка режима строя по id ("dense" / "dispersed"). Пустой словарь — такого
+## режима в данных нет (вызывающий берёт значения по умолчанию).
+static func formation_mode(id: String) -> Dictionary:
+	_load_formation_modes()
+	var mode: Variant = _formation_modes_cache.get(id, {})
+	if typeof(mode) != TYPE_DICTIONARY:
+		return {}
+	return mode
+
+
+## Заполнить кэш режимов строя один раз на процесс. Ключи "_*" — справка
+## ("_meta"), режимами не считаются; не-словари в кэш не попадают.
+static func _load_formation_modes() -> void:
+	if _formation_modes_loaded:
+		return
+	_formation_modes_loaded = true
+	var block: Variant = load_combat_config().get("formation_modes", {})
+	if typeof(block) != TYPE_DICTIONARY:
+		return
+	var modes: Dictionary = block
+	for key in modes.keys():
+		if String(key).begins_with("_"):
+			continue
+		var entry: Variant = modes.get(key, {})
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		_formation_modes_cache[String(key)] = entry
 
 
 ## id -> словарь. Ожидает массив под указанным ключом.

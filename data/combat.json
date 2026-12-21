@@ -7,5 +7,10 @@
   "armor_step": 0.06,
   "armor_min_floor": 0.5,
   "armor_max_cap": 1.2,
-  "ranging_lost_reset_s": 3.0
+  "ranging_lost_reset_s": 3.0,
+  "formation_modes": {
+    "_meta": { "note": "Режимы строя отделения. spacing_scale — множитель дистанции между бойцами; speed_multiplier — множитель скорости движения отряда; incoming_damage_multiplier — множитель входящего урона от попаданий (фугасы будут добавлены отдельно и на них это пока не рассчитано)." },
+    "dense": { "label": "ПЛОТНЫЙ СТРОЙ", "spacing_scale": 1.0, "speed_multiplier": 1.1, "incoming_damage_multiplier": 1.0 },
+    "dispersed": { "label": "РАЗОЙТИСЬ", "spacing_scale": 2.0, "speed_multiplier": 1.0, "incoming_damage_multiplier": 0.95 }
+  }
 }

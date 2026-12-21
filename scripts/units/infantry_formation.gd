@@ -38,6 +38,10 @@ extends RefCounted
 ##     SOLDIER_SEPARATION_DISTANCE; сила падает с расстоянием. Это поправка к
 ##     сдвигу за кадр (не пружина) и работает и в стойке. Расталкивание не
 ##     выводит бойца за круг (кламп остаётся) и не двигает мёртвых.
+##     Зазор ПАТТЕРНА слотов задаёт режим строя (formation_modes combat.json):
+##     separation = SOLDIER_SEPARATION × spacing_scale (плотный ×1.0, «разойтись»
+##     ×2.0), но не больше limit × 0.9 — в тесный круг зазор не влезает и
+##     уменьшается сам, бойцы за границу круга не выходят.
 ##   • СТЕНЫ ПО СЕТКЕ (без рейкастов и PhysicsServer): слот, попавший в
 ##     blockMove-клетку, сдвигается к ближайшей свободной клетке в сторону центра
 ##     отряда (спираль по 8 соседям до SLOT_WALL_SEARCH_RINGS клеток). Боец,
@@ -103,6 +107,9 @@ var _runs: Dictionary = {}
 ## Построить случайный, но РАВНОМЕРНЫЙ паттерн внутри круга («best candidate»).
 ## Детерминированно: seed от squad_id + имя узла (два отряда одного типа стоят
 ## по-разному, повторный расчёт для того же узла — тот же результат).
+## Зазор между бойцами — SOLDIER_SEPARATION × spacing_scale РЕЖИМА СТРОЯ (плотный
+## ×1.0, «разойтись» ×2.0); в тесном круге увеличенный зазор уменьшается сам
+## (см. _build_offsets), бойцы за границу круга не выходят.
 ## Здесь же — стартовая раздача слотов (боец i -> слот i) и личные множители
 ## скорости ±SOLDIER_SPEED_SPREAD: тот же rng отряда, порядок вызовов
 ## детерминирован, генерация паттерна от добавления вызовов не меняется.
@@ -112,18 +119,65 @@ func setup(squad) -> void:
 	if count <= 0:
 		return
 
+	var rng := RandomNumberGenerator.new()
+	rng.seed = squad.formation_seed()
+	var separation: float = squad.SOLDIER_SEPARATION * squad.formation_spacing_scale()
+	# rng передаётся в общее построение паттерна, чтобы личные множители скорости
+	# ниже считались тем же детерминированным рядом, что и раньше.
+	_offsets = _build_offsets(squad, rng, separation)
+
+	# Стартовая раздача слотов и личные скорости (детерминированно, тот же rng).
+	_slot_of.resize(count)
+	_speed_mult.resize(count)
+	_outside_time.resize(count)
+	var spread: float = squad.SOLDIER_SPEED_SPREAD
+	for index in range(count):
+		_slot_of[index] = index
+		_speed_mult[index] = 1.0 + rng.randf_range(-spread, spread)
+		_outside_time[index] = 0.0
+	_was_moving = false
+	_final_assign_pending = false
+	_runs.clear()
+	_visibility_slots.clear()
+
+
+## ПЕРЕСОБРАТЬ ПАТТЕРН ПОСТРОЕНИЯ при смене РЕЖИМА СТРОЯ (плотный ↔ разойтись).
+## Меняется ТОЛЬКО геометрия слотов (_offsets; тот же seed и алгоритм, что в
+## setup). Раздача слотов (_slot_of), личные множители скорости (_speed_mult),
+## таймеры вне круга (_outside_time) и забеги за оружием (_runs) СОХРАНЯЮТСЯ:
+## стоячие бойцы дойдут до новых слотов обычным шагом (slot_for ведёт к своему).
+func rebuild(squad) -> void:
+	var count: int = squad.get_soldier_count()
+	if count <= 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = squad.formation_seed()
+	var separation: float = squad.SOLDIER_SEPARATION * squad.formation_spacing_scale()
+	var offsets := _build_offsets(squad, rng, separation)
+	if not offsets.is_empty():
+		_offsets = offsets
+
+
+## Построить смещения СЛОТОВ внутри круга («best candidate», детерминированно от
+## rng отряда). separation — желаемый зазор между бойцами (SOLDIER_SEPARATION ×
+## spacing_scale режима): min_gap = min(separation, limit × 0.9), поэтому в тесном
+## круге зазор уменьшается и бойцы остаются внутри границы. Радиус круга
+## (get_footprint_radius) НЕ меняется — режим строя его не трогает.
+func _build_offsets(squad, rng: RandomNumberGenerator,
+		separation: float) -> Array[Vector2]:
+	var result: Array[Vector2] = []
+	var count: int = squad.get_soldier_count()
+	if count <= 0:
+		return result
+
 	var soldier_size: Vector3 = squad.SOLDIER_SIZE
 	var circle_margin: float = squad.CIRCLE_MARGIN
-	var separation: float = squad.SOLDIER_SEPARATION
 	var candidates: int = squad.SCATTER_CANDIDATES
 	var footprint_radius: float = squad.get_footprint_radius()
 
 	var soldier_radius := Vector2(soldier_size.x, soldier_size.z).length() * 0.5
 	var limit := maxf(footprint_radius - circle_margin - soldier_radius, 0.35)
 	var min_gap := minf(separation, limit * 0.9)
-
-	var rng := RandomNumberGenerator.new()
-	rng.seed = squad.formation_seed()
 
 	var placed: Array[Vector2] = []
 	# Первый боец — ближе к центру, чтобы паттерн не «уезжал».
@@ -147,22 +201,7 @@ func setup(squad) -> void:
 				best_score = score
 				best_point = candidate
 		placed.append(best_point)
-
-	_offsets = placed
-
-	# Стартовая раздача слотов и личные скорости (детерминированно, тот же rng).
-	_slot_of.resize(count)
-	_speed_mult.resize(count)
-	_outside_time.resize(count)
-	var spread: float = squad.SOLDIER_SPEED_SPREAD
-	for index in range(count):
-		_slot_of[index] = index
-		_speed_mult[index] = 1.0 + rng.randf_range(-spread, spread)
-		_outside_time[index] = 0.0
-	_was_moving = false
-	_final_assign_pending = false
-	_runs.clear()
-	_visibility_slots.clear()
+	return placed
 
 
 ## Смещение СЛОТА внутри круга (не бойца!).

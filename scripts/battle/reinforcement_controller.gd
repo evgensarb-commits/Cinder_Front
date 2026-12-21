@@ -555,6 +555,45 @@ func get_selected_mg_mode() -> String:
 	return _selected.get_mg_fire_mode()
 
 
+## СТРОЙ: переключить режим строя ВЫДЕЛЕННЫХ отрядов СВОЕЙ стороны ("dense" /
+## "dispersed"). ГРУППОВОЕ действие: режим получает КАЖДЫЙ выделенный отряд
+## СВОЕЙ стороны (обход _player_selected_squads; врагу нельзя — как прочие
+## приказы). true — режим сменился хотя бы у одного отряда.
+func set_selected_formation_mode(mode: String) -> bool:
+	var applied := false
+	for squad in _player_selected_squads():
+		if squad.set_formation_mode(mode):
+			applied = true
+	if applied:
+		refresh_selected_ui()
+	return applied
+
+
+## СТРОЙ: текущий режим выбранного отряда ("dense"/"dispersed"); "" — нет отряда.
+func selected_formation_mode() -> String:
+	if _selected == null or not is_instance_valid(_selected):
+		return ""
+	return _selected.get_formation_mode()
+
+
+## СТРОЙ: переключить режим ВЫБРАННОГО отряда на ВТОРОЙ (dense ↔ dispersed).
+## false — отряд не выбран или в данных нет второго режима строя.
+func toggle_selected_formation_mode() -> bool:
+	if _selected == null or not is_instance_valid(_selected):
+		return false
+	var next := _selected.get_other_formation_mode()
+	if next.is_empty():
+		return false
+	return set_selected_formation_mode(next)
+
+
+## СТРОЙ: подпись текущего режима выбранного отряда из данных; "" — нет отряда.
+func selected_formation_mode_label() -> String:
+	if _selected == null or not is_instance_valid(_selected):
+		return ""
+	return _selected.get_formation_mode_label()
+
+
 func get_squads() -> Array:
 	return _squads
 
