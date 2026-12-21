@@ -293,14 +293,12 @@ static func compute_footprint_radius(definition: Dictionary, count: int) -> floa
 ## definition — КАРТОЧКА ОТРЯДА (один отряд = один файл): состав бойцов лежит
 ## прямо в ней под ключом "soldiers" (порядок массива = порядок индексов бойцов).
 ## facing_deg < 0 — взять spawn_facing_deg из данных.
-## used_callsigns — позывные, уже занятые отрядами на поле; reserve_callsigns —
-## запасные имена из других карточек (нужны, когда имена своей карточки заняты).
+## used_callsigns — позывные, уже занятые отрядами на поле.
 func setup(
 		definition: Dictionary,
 		center: Vector3,
 		facing_deg: float = -1.0,
-		used_callsigns: Array = [],
-		reserve_callsigns: Array = []
+		used_callsigns: Array = []
 	) -> void:
 	squad_def = definition
 	squad_id = str(definition.get("id", "squad"))
@@ -310,7 +308,7 @@ func setup(
 	# иначе их первые броски (позывные) и все последующие совпадали бы. Имена
 	# узлов уникальны (Squad_1, Squad_2…), как в formation_seed().
 	_rng.seed = _make_seed(squad_id + "|" + name)
-	callsign = _roll_callsign(used_callsigns, reserve_callsigns)
+	callsign = _roll_callsign(used_callsigns)
 	team = str(definition.get("team", team))
 	_anchor = Vector3(center.x, 0.0, center.z)
 
@@ -511,23 +509,17 @@ func _make_seed(id: String) -> int:
 	return value
 
 
-## Позывной отряда: случайный из списка callsigns КАРТОЧКИ ОТРЯДА; закрепляется
-## за отрядом до его удаления. БЕЗ ПОВТОРОВ на поле: имена, занятые другими
-## отрядами (used_callsigns), пропускаются — занятость считается по отрядам,
-## которые есть на поле, поэтому после уничтожения или эвакуации отряда его
-## позывной освобождается. Все имена карточки заняты — берётся свободное имя
-## из ЗАПАСА (reserve_callsigns: списки позывных других карточек отрядов).
-## Нет ни одного свободного имени — пустая строка (HUD покажет «КОМАНДИР»).
-func _roll_callsign(used: Array = [], reserve: Array = []) -> String:
+## Позывной отряда: случайный из списка callsigns КАРТОЧКИ ОТРЯДА. БЕЗ
+## ПОВТОРОВ на поле: имена, занятые другими отрядами (used), пропускаются —
+## занятость считается по отрядам, которые есть на поле, поэтому после
+## уничтожения или эвакуации отряда его позывной освобождается. Позывные других
+## карточек (фракций) НЕ используются. Все имена карточки заняты — пустая строка
+## (HUD покажет «КОМАНДИР»).
+func _roll_callsign(used: Array = []) -> String:
 	var raw: Variant = squad_def.get("callsigns", [])
 	var own: Array = raw if typeof(raw) == TYPE_ARRAY else []
 	var free: Array = []
 	for entry in own:
-		var candidate := String(entry)
-		if candidate.is_empty() or used.has(candidate) or free.has(candidate):
-			continue
-		free.append(candidate)
-	for entry in reserve:
 		var candidate := String(entry)
 		if candidate.is_empty() or used.has(candidate) or free.has(candidate):
 			continue
