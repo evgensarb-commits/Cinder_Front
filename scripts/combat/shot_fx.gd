@@ -105,9 +105,6 @@ const GRENADE_POOL_SIZE := 16
 ## Коробка гранаты: 0.5 × 0.5 м в сечении и 4 м длиной — жирный короткий отрезок
 ## (длина меша задана по оси Z, масштаб инстанса её не трогает).
 const GRENADE_SIZE := Vector3(0.5, 0.5, 4.0)
-## Доля подъёма дуги от дистанции: p.y += GRENADE_ARC_HEIGHT * dist * 4 * t * (1 - t),
-## поэтому в середине полёта граната выше прямой на GRENADE_ARC_HEIGHT * dist.
-const GRENADE_ARC_HEIGHT := 0.1
 ## Цвет гранаты — тёплый жёлтый, как у попадания трассера.
 const COLOR_GRENADE := COLOR_HIT
 # ==========================================================================
@@ -575,9 +572,9 @@ func _tick_debris(delta: float) -> void:
 
 ## Кадр гранат: время растёт, t = time / flight_time. t >= 1 — граната дошла:
 ## снята, в точке end — взрыв в пустыне (огненный шар, столб пыли, куски земли).
-## Иначе точка на прямой start → end, поднятая по дуге: в середине полёта граната
-## выше прямой на GRENADE_ARC_HEIGHT * dist. Визуал летит сам — детонацию
-## посчитала симуляция в момент выстрела, здесь только картинка.
+## Иначе точка гранаты — интерполяция рассчитанной траектории path (внешняя
+## баллистика, расчёт в GrenadeFire). Визуал летит сам — детонацию посчитала
+## симуляция в момент выстрела, здесь только картинка.
 func _tick_grenades(delta: float) -> void:
 	for index in range(_grenades.size() - 1, -1, -1):
 		var grenade: Dictionary = _grenades[index]
@@ -645,11 +642,17 @@ func show_shot(from_point: Vector3, to_point: Vector3, hit: bool,
 ## Запустить гранату «стрелок → точка»: визуал летит сам, время полёта задано
 ## расчётом (flight_time). Пул фиксированный: при переполнении вытесняется САМАЯ
 ## СТАРАЯ граната. Детонацию здесь не считаем — её уже посчитала симуляция.
+## path пуст — запасная прямая start → end из 48 точек, чтобы _grenade_point
+## работал одинаково и без рассчитанной траектории.
 func show_grenade(from_point: Vector3, to_point: Vector3, flight_time: float,
 		path: PackedVector3Array) -> void:
 	_ensure_built()
 	if _grenade_multimesh == null:
 		return
+	if path.is_empty():
+		path = PackedVector3Array()
+		for index in range(1, 49):
+			path.append(from_point.lerp(to_point, float(index) / 48.0))
 	while _grenades.size() >= GRENADE_POOL_SIZE:
 		_grenades.remove_at(0)
 	_grenades.append({
@@ -1123,18 +1126,25 @@ func _push_fire_transforms() -> void:
 		_fire_multimesh.set_instance_color(index, colour)
 
 
-## Точка гранаты на доле полёта t: прямая start → end, поднятая по дуге
-## GRENADE_ARC_HEIGHT * dist * 4 * t * (1 − t) — в середине полёта подъём
-## наибольший, в концах нулевой.
+## Точка гранаты на доле полёта t — интерполяция рассчитанной траектории path
+## (внешняя баллистика, расчёт в GrenadeFire). Узлы: [start] + path: узлы[0] —
+## start (точка from сигнала), узлы[j] = path[j-1]; t масштабируется на число
+## узлов, индекс и дробная часть — линейная интерполяция между соседними узлами.
+## path короче 2 точек — запасная прямая start → end.
 func _grenade_point(grenade: Dictionary, t: float) -> Vector3:
 	var start: Vector3 = grenade.get("start", Vector3.ZERO)
 	var end: Vector3 = grenade.get("end", Vector3.ZERO)
-	var point := start.lerp(end, t)
-	point.y += GRENADE_ARC_HEIGHT * start.distance_to(end) * 4.0 * t * (1.0 - t)
-	return point
+	var path: PackedVector3Array = grenade.get("path", PackedVector3Array())
+	if path.size() < 2:
+		return start.lerp(end, t)
+	var f := clampf(t, 0.0, 1.0) * float(path.size())
+	var index := clampi(int(floor(f)), 0, path.size() - 1)
+	var frac := f - float(index)
+	var from := start if index == 0 else path[index - 1]
+	return from.lerp(path[index], frac)
 
 
-## Трансформы гранат: точка на дуге, базис — по направлению полёта (голова минус
+## Трансформы гранат: точка на траектории, базис — по направлению полёта (голова минус
 ## текущая точка за малый шаг времени), длина — по оси Z (её задаёт меш).
 func _push_grenade_transforms() -> void:
 	if _grenade_multimesh == null:
