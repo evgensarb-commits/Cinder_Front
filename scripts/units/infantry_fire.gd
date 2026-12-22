@@ -1806,6 +1806,32 @@ func has_grenade_launcher_id(weapon_id: String) -> bool:
 	return false
 
 
+## РПГ-7: выбрать тип ракеты ствола weapon_id (id ракеты из default_loadout).
+## false — ствола нет или у него нет такого типа ракеты.
+func set_selected_rocket(weapon_id: String, rocket_id: String) -> bool:
+	for launcher in grenade_launchers:
+		if String(launcher._weapon_id) == weapon_id:
+			return launcher.set_selected_rocket(rocket_id)
+	return false
+
+
+## РПГ-7: выбранный тип ракеты ствола weapon_id; "" — авто/ствола нет.
+func get_selected_rocket(weapon_id: String) -> String:
+	for launcher in grenade_launchers:
+		if String(launcher._weapon_id) == weapon_id:
+			return launcher.get_selected_rocket()
+	return ""
+
+
+## РПГ-7: записи боезапаса по типам ракет ствола weapon_id для HUD/меню;
+## [] — ствола нет или у него нет боезапаса по типам.
+func rocket_entries(weapon_id: String) -> Array:
+	for launcher in grenade_launchers:
+		if String(launcher._weapon_id) == weapon_id:
+			return launcher.rocket_entries()
+	return []
+
+
 # --- ПУЛЕМЁТ: публичный API (HUD / контроллер / тест) ---
 
 ## Текущий режим пулемёта отряда ("long"/"short"); "" — пулемёта у отряда нет.

@@ -1578,6 +1578,22 @@ func get_own_ammo(id: String) -> int:
 	return fire.get_own_ammo(id)
 
 
+## РПГ-7: выбрать тип ракеты ствола weapon_id. false — ствола/типа нет.
+func set_selected_rocket(weapon_id: String, rocket_id: String) -> bool:
+	return fire.set_selected_rocket(weapon_id, rocket_id)
+
+
+## РПГ-7: выбранный тип ракеты ствола weapon_id; "" — авто/ствола нет.
+func get_selected_rocket(weapon_id: String) -> String:
+	return fire.get_selected_rocket(weapon_id)
+
+
+## РПГ-7: записи боезапаса по типам ракет ствола weapon_id для HUD/меню;
+## [] — ствола нет или у него нет боезапаса по типам.
+func rocket_entries(weapon_id: String) -> Array:
+	return fire.rocket_entries(weapon_id)
+
+
 ## ПУЛЕМЁТ: текущий режим отряда ("long"/"short"); "" — пулемёта у отряда нет.
 func get_mg_fire_mode() -> String:
 	return fire.get_mg_fire_mode()

@@ -47,10 +47,11 @@ extends RefCounted
 ##     boost_distance метрах до boost_velocity, далее только торможение и
 ##     гравитация).
 ##  9) БК — одно число own_ammo карточки (AG-71, M200) ИЛИ боезапас по типам
-##     default_loadout (id ракеты -> остаток, РПГ-7). Ракета выбирается
-##     автоматически: первая из "rockets" с остатком > 0 и shrapnel_count > 0
-##     (противопехотная), иначе первая с остатком > 0. Числа взрыва — из
-##     карточки ракеты (blast_*, shrapnel_*), а не из карточки пусковой трубы.
+##     default_loadout (id ракеты -> остаток, РПГ-7). Выбранная ракета
+##     (_selected_rocket, правый клик в HUD): не пуста — стреляет ТОЛЬКО она,
+##     остаток 0 — выстрела нет. Пуста (авто) — стреляет только противопехотная
+##     (shrapnel_count > 0) с остатком; её нет — РПГ не стреляет. Числа взрыва —
+##     из карточки ракеты (blast_*, shrapnel_*), а не из карточки пусковой трубы.
 ##
 ## Raycast не используется: видимость — только GridData (через InfantryFire).
 
@@ -69,8 +70,14 @@ var _card: Dictionary = {}
 ## Все карточки оружия (id -> карточка), переданные setup: из них берутся
 ## карточки ракет боезапаса (ракета -> числа взрыва blast_*, shrapnel_*).
 var _weapon_cards: Dictionary = {}
+## Все карточки оружия (id -> карточка) — ссылка на переданные в setup weapons:
+## из неё берутся имена ракет боезапаса для HUD (rocket_entries).
+var _weapons: Dictionary = {}
 ## id СВОЕГО ствола из данных (экземпляр цикла — один ствол); "" — ствола нет.
 var _weapon_id: String = ""
+## ВЫБРАННАЯ РАКЕТА боезапаса по типам (id ракеты): "" — автовариант (только
+## противопехотная с остатком). Задаётся правым кликом по плитке РПГ в HUD.
+var _selected_rocket: String = ""
 ## БК ствола: одно число (own_ammo карточки) ИЛИ поклассный остаток ракет
 ## (default_loadout карточки: id ракеты -> остаток).
 var _ammo: int = 0
@@ -109,8 +116,10 @@ func setup(squad, weapons, forced_id: String = ""):
 	_timer = 0.0
 	_pause = 0.0
 	_weapon_id = ""
+	_selected_rocket = ""
 	_card = {}
 	_weapon_cards = weapons
+	_weapons = weapons
 	_ammo = 0
 	_loadout.clear()
 	_ammo_max = 0
@@ -196,6 +205,46 @@ func get_ammo() -> int:
 ## иначе own_ammo карточки (0 — ствола нет).
 func get_ammo_max() -> int:
 	return _ammo_max
+
+
+## Выбрать тип ракеты боезапаса (id из default_loadout). false — такого ключа в
+## боезапасе нет (у ствола без боезапаса по типам — тоже false).
+func set_selected_rocket(rocket_id: String) -> bool:
+	if not _loadout.has(rocket_id):
+		return false
+	_selected_rocket = rocket_id
+	return true
+
+
+## Выбранный тип ракеты боезапаса; "" — автовариант.
+func get_selected_rocket() -> String:
+	return _selected_rocket
+
+
+## Записи боезапаса по типам ракет для HUD/меню: {"id", "name", "ammo"}. Порядок —
+## как в "rockets" карточки (списка нет — порядок боезапаса); name — имя карточки
+## ракеты (карточки нет — id). У ствола без боезапаса по типам — [].
+func rocket_entries() -> Array:
+	if _loadout.is_empty():
+		return []
+	var rockets: Array = []
+	var raw: Variant = _card.get("rockets", [])
+	if raw is Array:
+		rockets = raw
+	if rockets.is_empty():
+		rockets = _loadout.keys()
+	var entries: Array = []
+	for entry in rockets:
+		var id := String(entry)
+		if not _loadout.has(id):
+			continue
+		var card: Dictionary = _weapons.get(id, {})
+		entries.append({
+			"id": id,
+			"name": String(card.get("name", id)),
+			"ammo": int(_loadout.get(id, 0)),
+		})
+	return entries
 
 
 ## Есть ли у отряда гранатомёт (иначе этой механики у отряда нет).
@@ -298,10 +347,11 @@ func _tick_flight(squad, fire, delta: float) -> void:
 # ==========================================================================
 
 ## Выстрел: прицельная точка, бросок попадания, расход БК и сигнал визуалу.
-## Боеприпас: у оружия с default_loadout ракета выбирается автоматически
-## (_pick_rocket): первая противопехотная (shrapnel_count > 0) с остатком,
-## иначе первая с остатком; остатков нет — выстрела нет. У гранатомёта
-## (own_ammo) боеприпас — его собственная карточка _card.
+## Боеприпас: у оружия с default_loadout — выбранная ракета (_selected_rocket),
+## а без выбора — автоматически первая противопехотная (shrapnel_count > 0) с
+## остатком; противопехотной нет — выстрела нет. Выбранной ракеты нет в
+## остатке — выстрела нет. У гранатомёта (own_ammo) боеприпас — его собственная
+## карточка _card.
 ## Траектория — внешняя баллистика с сопротивлением воздуха: угол возвышения —
 ## наименьший, при котором боеприпас долетает до точки падения (solve_launch);
 ## время полёта — из интегрирования; точки траектории уходят сигналу. Не долетел
@@ -314,15 +364,21 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 	var target = _target
 	if target == null or not is_instance_valid(target):
 		return 0.0
-	# Боеприпас выстрела. Ракета — из "rockets" карточки оружия: первая
-	# противопехотная с остатком, иначе первая с остатком; нет остатков — не
-	# стреляем. ammo_card — источник чисел взрыва (blast_*, shrapnel_*).
+	# Боеприпас выстрела. Ракета — из "rockets" карточки оружия: выбранная
+	# игроком (только она; нет остатка — не стреляем) либо автоматически первая
+	# противопехотная с остатком; её нет — не стреляем. ammo_card — источник
+	# чисел взрыва (blast_*, shrapnel_*).
 	var ammo_card: Dictionary = _card
 	var rocket_id := ""
 	if not _loadout.is_empty():
-		rocket_id = _pick_rocket()
-		if rocket_id.is_empty():
-			return 0.0
+		if not _selected_rocket.is_empty():
+			if int(_loadout.get(_selected_rocket, 0)) <= 0:
+				return 0.0
+			rocket_id = _selected_rocket
+		else:
+			rocket_id = _pick_rocket()
+			if rocket_id.is_empty():
+				return 0.0
 		var rocket_card: Variant = _weapon_cards.get(rocket_id, null)
 		if rocket_card is Dictionary and not (rocket_card as Dictionary).is_empty():
 			ammo_card = rocket_card
@@ -739,8 +795,8 @@ func _ballistics_prefix() -> String:
 
 
 ## Первая ракета из "rockets" карточки с остатком > 0 и shrapnel_count > 0
-## (противопехотная); нет такой — первая с остатком > 0; "" — ракет со
-## снарядами нет. Список ракет не задан — порядок берётся из боезапаса.
+## (противопехотная); нет такой — "" (противотанковая по пехоте автоматически
+## не расходуется). Список ракет не задан — порядок берётся из боезапаса.
 func _pick_rocket() -> String:
 	var rockets: Array = []
 	var raw: Variant = _card.get("rockets", [])
@@ -754,10 +810,6 @@ func _pick_rocket() -> String:
 			continue
 		var card: Dictionary = _weapon_cards.get(id, {})
 		if int(card.get("shrapnel_count", 0)) > 0:
-			return id
-	for entry in rockets:
-		var id := String(entry)
-		if int(_loadout.get(id, 0)) > 0:
 			return id
 	return ""
 

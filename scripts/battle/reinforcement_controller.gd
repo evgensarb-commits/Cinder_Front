@@ -555,6 +555,33 @@ func get_selected_mg_mode() -> String:
 	return _selected.get_mg_fire_mode()
 
 
+## РПГ-7: выбрать тип ракеты ВЫДЕЛЕННЫМ отрядам СВОЕЙ стороны (обход
+## _player_selected_squads; врагу нельзя — как прочие приказы). true — выбор
+## применён хотя бы одному отряду. Панель HUD обновляется после действия.
+func set_selected_rocket(weapon_id: String, rocket_id: String) -> bool:
+	var applied := false
+	for squad in _player_selected_squads():
+		if squad.set_selected_rocket(weapon_id, rocket_id):
+			applied = true
+	refresh_selected_ui()
+	return applied
+
+
+## РПГ-7: записи боезапаса по типам ракет ствола weapon_id ВЫБРАННОГО отряда
+## для меню HUD; [] — отряда/ствола/боезапаса по типам нет.
+func selected_rocket_entries(weapon_id: String) -> Array:
+	if _selected == null or not is_instance_valid(_selected):
+		return []
+	return _selected.rocket_entries(weapon_id)
+
+
+## РПГ-7: выбранный тип ракеты ствола weapon_id ВЫБРАННОГО отряда; "" — авто.
+func selected_rocket(weapon_id: String) -> String:
+	if _selected == null or not is_instance_valid(_selected):
+		return ""
+	return _selected.get_selected_rocket(weapon_id)
+
+
 ## СТРОЙ: переключить режим строя ВЫДЕЛЕННЫХ отрядов СВОЕЙ стороны ("dense" /
 ## "dispersed"). ГРУППОВОЕ действие: режим получает КАЖДЫЙ выделенный отряд
 ## СВОЕЙ стороны (обход _player_selected_squads; врагу нельзя — как прочие

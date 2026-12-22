@@ -64,6 +64,8 @@ const STRIP_H_MIN := 90.0
 const STRIP_H_MAX := 130.0
 const ROW_LINE_H := 1.0
 const WEAPON_BOX_W := 150.0
+## Зазор между плиткой оружия и меню выбора ракеты (PopupMenu) над ней, px.
+const ROCKET_MENU_GAP := 4.0
 ## UI-9c: окно тактической карты — все текущие размеры /1.5.
 const MAP_SCALE := 2.0 / 3.0
 
@@ -151,6 +153,11 @@ var _roster: RosterStrip = null
 var _weapons_strip: WeaponsStrip = null
 var _fighter_tiles: Array = []
 var _weapon_tiles: Array = []
+## СУБ-МЕНЮ РАКЕТ (РПГ-7): PopupMenu выбора типа ракеты (правый клик по плитке).
+var _rocket_menu: PopupMenu = null
+## id оружия и записи боезапаса, для которых открыто меню (id_pressed → выбор).
+var _rocket_menu_weapon_id := ""
+var _rocket_menu_entries: Array = []
 var _fire_icon: IconButton = null
 var _stop_icon: IconButton = null
 var _mg_icon: IconButton = null
@@ -1814,6 +1821,9 @@ func _tick_ammo_refresh(delta: float) -> void:
 	# R1: enabled плиток оружия — из отряда (иначе клик «слетал» при обновлении
 	# панели: карточка/данные возвращали плитку во «включено»).
 	_sync_weapon_enabled_from_squad()
+	# РПГ-7: подсказка плитки — выбранная ракета и остатки (~4 Гц, до проверки
+	# _ammo_dirty: выбор ракеты не шлёт ammo_changed).
+	_refresh_rocket_tooltips()
 	if not _ammo_dirty:
 		return
 	_ammo_dirty = false
@@ -1963,6 +1973,7 @@ func _build_weapons_row() -> void:
 	_weapons_strip.block_width = WEAPON_BOX_W
 	_weapons_strip.art_cropped = _ui_mode == Settings.UI_MODE_MODERN
 	_weapons_strip.weapon_clicked.connect(_on_weapon_clicked)
+	_weapons_strip.weapon_right_clicked.connect(_on_weapon_right_clicked)
 
 	var ids: Array = _weapon_ids()
 	var state_by_id := {}
@@ -2632,6 +2643,128 @@ func _on_weapon_clicked(index: int) -> void:
 		return
 	print("[UI] оружие %s: %s" % [
 		String(w.get("name", "?")), "включено" if next else "выключено"])
+
+
+## Правый клик по плитке оружия: суб-меню выбора ракеты (РПГ-7). Нет записей
+## боезапаса по типам (не РПГ / ствол без default_loadout) — меню не открываем.
+## Левый клик по-прежнему включает/выключает оружие (_on_weapon_clicked).
+func _on_weapon_right_clicked(index: int) -> void:
+	if index < 0 or index >= _weapon_tiles.size():
+		return
+	if _reinforcements == null:
+		return
+	var weapon_id := String(_weapon_tiles[index].get("id", ""))
+	var entries: Array = _reinforcements.selected_rocket_entries(weapon_id)
+	if entries.is_empty():
+		return
+	_open_rocket_menu(weapon_id, entries, index)
+
+
+## Открыть PopupMenu выбора ракеты НАД плиткой index: пункты «имя — остаток»
+## (порядок — rocket_entries), остаток 0 — пункт отключён, выбранная ракета
+## отмечена радио-галочкой. Выбор → id_pressed → set_selected_rocket.
+func _open_rocket_menu(weapon_id: String, entries: Array, index: int) -> void:
+	if _root == null:
+		return
+	if _rocket_menu == null or not is_instance_valid(_rocket_menu):
+		_rocket_menu = PopupMenu.new()
+		_rocket_menu.name = "RocketMenu"
+		_rocket_menu.theme = _root.theme
+		_root.add_child(_rocket_menu)
+		_rocket_menu.id_pressed.connect(_on_rocket_menu_id_pressed)
+	_rocket_menu_weapon_id = weapon_id
+	_rocket_menu_entries = entries
+	var selected := _reinforcements.selected_rocket(weapon_id)
+	_rocket_menu.clear()
+	for i in range(entries.size()):
+		var entry: Dictionary = entries[i]
+		var entry_id := String(entry.get("id", ""))
+		var entry_name := String(entry.get("name", ""))
+		if entry_name == "":
+			entry_name = entry_id
+		var ammo := int(entry.get("ammo", 0))
+		_rocket_menu.add_item("%s — %d" % [entry_name, ammo], i)
+		_rocket_menu.set_item_disabled(i, ammo <= 0)
+		_rocket_menu.set_item_as_radio_checkable(i, true)
+		_rocket_menu.set_item_checked(i, entry_id == selected)
+	_rocket_menu.reset_size()
+	_rocket_menu.position = _rocket_menu_position(index)
+	_rocket_menu.popup()
+
+
+## Позиция меню ракет: над плиткой index (глобальный rect плитки), по центру.
+## Rect плитки недоступен — запасной вариант: над курсором.
+func _rocket_menu_position(index: int) -> Vector2i:
+	var menu_size := Vector2(_rocket_menu.get_contents_minimum_size())
+	var anchor_pos := Vector2.ZERO
+	var anchor_size := Vector2.ZERO
+	if _weapons_strip != null and is_instance_valid(_weapons_strip) \
+			and index >= 0 and index < _weapon_tiles.size():
+		var strip_rect := _weapons_strip.get_global_rect()
+		var tile_rect := _weapons_strip.block_rect(index)
+		anchor_pos = strip_rect.position + tile_rect.position
+		anchor_size = tile_rect.size
+	else:
+		anchor_pos = get_viewport().get_mouse_position()
+	var x := anchor_pos.x + (anchor_size.x - menu_size.x) * 0.5
+	var y := anchor_pos.y - menu_size.y - ROCKET_MENU_GAP
+	return Vector2i(roundi(x), roundi(y))
+
+
+## Выбор пункта меню ракет: применить выбранную ракету выделенным отрядам,
+## меню скрыть, плитки синхронизировать с отрядом.
+func _on_rocket_menu_id_pressed(id: int) -> void:
+	var weapon_id := _rocket_menu_weapon_id
+	var entries: Array = _rocket_menu_entries
+	_rocket_menu_weapon_id = ""
+	_rocket_menu_entries = []
+	if _rocket_menu != null and is_instance_valid(_rocket_menu):
+		_rocket_menu.hide()
+	if id < 0 or id >= entries.size():
+		return
+	var entry: Dictionary = entries[id]
+	var rocket_id := String(entry.get("id", ""))
+	if _reinforcements == null or weapon_id == "" or rocket_id == "":
+		return
+	_reinforcements.set_selected_rocket(weapon_id, rocket_id)
+	_sync_weapon_enabled_from_squad()
+
+
+## РПГ-7: подсказка плиток с личным БК — выбранная ракета и остатки
+## («РПГ-7: ОГ-7В — 2, ПГ-7В — 3»). Проходит тем же троттлингом 4 Гц; поле
+## плитки "rocket_tooltip" читает WeaponsStrip._tooltip_for.
+func _refresh_rocket_tooltips() -> void:
+	if _reinforcements == null or _squad_data.is_empty() or _weapon_tiles.is_empty():
+		return
+	if _weapons_strip == null or not is_instance_valid(_weapons_strip):
+		return
+	var changed := false
+	for w in _weapon_tiles:
+		if not bool(w.get("own_ammo", false)):
+			continue
+		var entries: Array = _reinforcements.selected_rocket_entries(String(w.get("id", "")))
+		var text := ""
+		if not entries.is_empty():
+			var parts: Array = []
+			for entry in entries:
+				if not (entry is Dictionary):
+					continue
+				var entry_id := String(entry.get("id", ""))
+				var entry_name := String(entry.get("name", ""))
+				if entry_name == "":
+					entry_name = entry_id
+				parts.append("%s — %d" % [entry_name, int(entry.get("ammo", 0))])
+			if not parts.is_empty():
+				text = "%s: %s" % [String(w.get("name", "")), ", ".join(parts)]
+		if String(w.get("rocket_tooltip", "")) == text:
+			continue
+		w["rocket_tooltip"] = text
+		changed = true
+	if not changed:
+		return
+	var hover := _weapons_strip.hover_index
+	if hover >= 0 and hover < _weapon_tiles.size():
+		_weapons_strip.tooltip_text = _weapons_strip._tooltip_for(hover)
 
 
 ## Состояние ТИПА ОРУЖИЯ в отряде из данных панели (_squad_data["weapons"]):
@@ -3487,6 +3620,8 @@ class WeaponsStrip extends Control:
 	var tile_rects: Array = []
 	var sep_rects: Array = []
 	signal weapon_clicked(index: int)
+	## Правый клик по плитке: суб-меню выбора ракеты (РПГ-7, обрабатывает HUD).
+	signal weapon_right_clicked(index: int)
 	## v8: общий градиент боксов (создаётся один раз на процесс).
 	static var _grad_style: StyleBoxTexture = null
 
@@ -3585,8 +3720,12 @@ class WeaponsStrip extends Control:
 		var mode_text := ""
 		if String(w.get("kind", "rifle")) == "mg":
 			mode_text = " · режим: %s" % ("длинные" if String(w.get("mode", "long")) == "long" else "короткие")
-		return "%s · %s · БК: %s%s\nКлик — выключить/включить блок." % [
+		var tip := "%s · %s · БК: %s%s" % [
 			String(w.get("name", "?")), state, _ammo_text(w), mode_text]
+		var rocket_text := String(w.get("rocket_tooltip", ""))
+		if rocket_text != "":
+			tip += "\n" + rocket_text
+		return tip + "\nКлик — выключить/включить блок."
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseMotion:
@@ -3602,6 +3741,11 @@ class WeaponsStrip extends Control:
 				tooltip_text = _tooltip_for(idx)
 				refresh()
 				weapon_clicked.emit(idx)
+			accept_event()
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+			var idx := _index_at(event.position)
+			if idx >= 0:
+				weapon_right_clicked.emit(idx)
 			accept_event()
 
 	func _draw() -> void:
