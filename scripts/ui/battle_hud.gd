@@ -1327,13 +1327,17 @@ func _build_modern_actions(body: VBoxContainer) -> void:
 	_modern_sprint_btn = _make_modern_button("СПРИНТ")
 	_modern_sprint_btn.name = "SprintTile"
 	_modern_sprint_btn.tooltip_text = "Спринт: ускорить отряд по текущему пути (Z)."
-	# Контрастный текст поверх зелёной заливки.
-	_modern_sprint_btn.add_theme_color_override("font_color", Color(0.95, 1.0, 0.97, 1.0))
-	_modern_sprint_btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
+	# Контрастный текст поверх зелёной заливки (белый; не перетираем уже заданные).
+	if not _modern_sprint_btn.has_theme_color_override("font_color"):
+		_modern_sprint_btn.add_theme_color_override("font_color", Color.WHITE)
+	if not _modern_sprint_btn.has_theme_color_override("font_focus_color"):
+		_modern_sprint_btn.add_theme_color_override("font_focus_color", Color.WHITE)
+	if not _modern_sprint_btn.has_theme_color_override("font_hover_color"):
+		_modern_sprint_btn.add_theme_color_override("font_hover_color", Color.WHITE)
 	# Заливка создаётся ОДИН раз: дочерний ColorRect поверх кнопки, мышь не ловит.
 	_modern_sprint_fill = ColorRect.new()
 	_modern_sprint_fill.name = "SprintFill"
-	_modern_sprint_fill.color = Color(PAL_TEXT.r, PAL_TEXT.g, PAL_TEXT.b, 0.35)
+	_modern_sprint_fill.color = Color(PAL_TEXT.r, PAL_TEXT.g, PAL_TEXT.b, 0.22)
 	_modern_sprint_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_modern_sprint_fill.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_modern_sprint_fill.visible = false

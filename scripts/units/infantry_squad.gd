@@ -1570,6 +1570,8 @@ func get_ammo_pool() -> int:
 ## Остаток ЛИЧНОГО БК оружия отряда (оружие с полем own_ammo в карточке); 0 —
 ## у оружия личного БК нет. Счётчик на id оружия, не на бойца.
 func get_own_ammo(id: String) -> int:
+	if fire.grenade != null and id == String(fire.grenade._weapon_id):
+		return fire.grenade.get_ammo()
 	return fire.get_own_ammo(id)
 
 
