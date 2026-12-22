@@ -1758,12 +1758,23 @@ func get_ui_data() -> Dictionary:
 	var states := get_soldier_states()
 
 	var weapon_ids: Array = []
-	for state in states:
+	for index in range(states.size()):
+		var state: Dictionary = states[index]
 		if not bool(state.get("alive", false)):
 			continue
 		var weapon_id := String(state.get("weapon", ""))
 		if weapon_id != "":
 			weapon_ids.append(weapon_id)
+		# ВТОРОЕ оружие живого бойца (список "weapons" карточки; AG-71 у сержанта).
+		# get_soldier_states() отдаёт только основное оружие, поэтому список берём
+		# из ростера отряда. Дубли id схлопывает WeaponDisplay.for_squad().
+		if index < _soldiers.size():
+			var soldier_weapons: Variant = _soldiers[index].get("weapons", [])
+			if soldier_weapons is Array:
+				for entry in soldier_weapons:
+					var extra_id := String(entry)
+					if extra_id != "":
+						weapon_ids.append(extra_id)
 
 	# МОРАЛЬ: ОДНА шкала на отряд — ТЕКУЩАЯ мораль из механики (infantry_morale),
 	# а не максимум из карточки. Число очков и доля идут в HUD.
@@ -1798,7 +1809,13 @@ func get_ui_data() -> Dictionary:
 			# ОРУЖИЕ С ЛИЧНЫМ БК (own_ammo карточки): у него СВОЙ счётчик и свой
 			# максимум — общий пул автоматов не трогается.
 			var weapon_id := String(weapon["id"])
-			if fire.has_own_ammo(weapon_id):
+			# AG-71: счётчик гранат — из механики гранатомёта (GrenadeFire), а не из
+			# общего пула винтовок. Максимум — own_ammo карточки гранатомёта.
+			if fire.grenade != null and weapon_id == String(fire.grenade._weapon_id):
+				state["ammo"] = fire.grenade.get_ammo()
+				state["ammo_max"] = int(fire.grenade._ammo_max)
+				state["own_ammo"] = true
+			elif fire.has_own_ammo(weapon_id):
 				state["ammo"] = fire.get_own_ammo(weapon_id)
 				state["ammo_max"] = fire.get_own_ammo_max(weapon_id)
 				state["own_ammo"] = true
