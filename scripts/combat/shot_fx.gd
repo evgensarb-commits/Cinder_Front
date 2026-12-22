@@ -105,6 +105,9 @@ const GRENADE_POOL_SIZE := 16
 ## Коробка гранаты: 0.5 × 0.5 м в сечении и 4 м длиной — жирный короткий отрезок
 ## (длина меша задана по оси Z, масштаб инстанса её не трогает).
 const GRENADE_SIZE := Vector3(0.5, 0.5, 4.0)
+## Доля полёта, на которой видимый трассер гранаты втягивается в точку падения:
+## длина линейно убывает до нуля к t = 1.
+const LEN_TAIL := 0.08
 ## Цвет гранаты — тёплый жёлтый, как у попадания трассера.
 const COLOR_GRENADE := COLOR_HIT
 # ==========================================================================
@@ -644,20 +647,25 @@ func show_shot(from_point: Vector3, to_point: Vector3, hit: bool,
 ## СТАРАЯ граната. Детонацию здесь не считаем — её уже посчитала симуляция.
 ## path пуст — запасная прямая start → end из 48 точек, чтобы _grenade_point
 ## работал одинаково и без рассчитанной траектории.
+## Конец полёта (end) — ПОСЛЕДНЯЯ точка path: взрыв и конец трассера — одна
+## точка, трассер втягивается в точку падения, а не уезжает по path дальше неё.
 func show_grenade(from_point: Vector3, to_point: Vector3, flight_time: float,
 		path: PackedVector3Array) -> void:
 	_ensure_built()
 	if _grenade_multimesh == null:
 		return
+	var end := to_point
 	if path.is_empty():
 		path = PackedVector3Array()
 		for index in range(1, 49):
 			path.append(from_point.lerp(to_point, float(index) / 48.0))
+	else:
+		end = path[path.size() - 1]
 	while _grenades.size() >= GRENADE_POOL_SIZE:
 		_grenades.remove_at(0)
 	_grenades.append({
 		"start": from_point,
-		"end": to_point,
+		"end": end,
 		"time": 0.0,
 		"flight_time": maxf(flight_time, 0.001),
 		"path": path,
@@ -1144,8 +1152,11 @@ func _grenade_point(grenade: Dictionary, t: float) -> Vector3:
 	return from.lerp(path[index], frac)
 
 
-## Трансформы гранат: точка на траектории, базис — по направлению полёта (голова минус
-## текущая точка за малый шаг времени), длина — по оси Z (её задаёт меш).
+## Трансформы гранат: точка на траектории, базис — по НАКЛОНУ траектории у
+## текущей точки (две точки через 0.02 доли полёта), длина — по оси Z (её задаёт
+## меш). Трассер втягивается в точку падения: на последних LEN_TAIL доли полёта
+## его длина линейно убывает до нуля, а центр сдвигается назад на половину
+## текущей длины — трассер не торчит вперёд, и взрыв с его концом — одна точка.
 func _push_grenade_transforms() -> void:
 	if _grenade_multimesh == null:
 		return
@@ -1156,7 +1167,16 @@ func _push_grenade_transforms() -> void:
 		var flight_time := maxf(float(grenade.get("flight_time", 0.001)), 0.001)
 		var t := clampf(float(grenade.get("time", 0.0)) / flight_time, 0.0, 1.0)
 		var point := _grenade_point(grenade, t)
-		var direction := _grenade_point(grenade, minf(t + 0.01, 1.0)) - point
+		# Направление — по наклону траектории у текущей точки, а не по двум близким
+		# точкам t и t+0.01: у земли они почти совпадают и трассер разворачивало.
+		var step := 0.02
+		var slope_from := point
+		var slope_to := point
+		if t < step:
+			slope_to = _grenade_point(grenade, minf(t + step, 1.0))
+		else:
+			slope_from = _grenade_point(grenade, t - step)
+		var direction := slope_to - slope_from
 		if direction.length() < 0.001:
 			var start: Vector3 = grenade.get("start", Vector3.ZERO)
 			var end: Vector3 = grenade.get("end", Vector3.ZERO)
@@ -1164,13 +1184,19 @@ func _push_grenade_transforms() -> void:
 		if direction.length() < 0.001:
 			direction = Vector3.FORWARD
 		direction = direction.normalized()
+		# Втягивание к концу полёта: на последних LEN_TAIL длины 0 — трассер в end.
+		var len_factor := 1.0
+		if t > 1.0 - LEN_TAIL:
+			len_factor = clampf((1.0 - t) / LEN_TAIL, 0.0, 1.0)
+		# Центр сдвинут назад на половину текущей длины — трассер не торчит вперёд.
+		var centre := point - direction * (GRENADE_SIZE.z * len_factor * 0.5)
 		var right := direction.cross(Vector3.UP)
 		if right.length() < 0.001:
 			right = Vector3.RIGHT
 		right = right.normalized()
 		var up := right.cross(direction).normalized()
 		_grenade_multimesh.set_instance_transform(
-			index, Transform3D(Basis(right, up, direction), point))
+			index, Transform3D(Basis(right, up, direction * len_factor), centre))
 		_grenade_multimesh.set_instance_color(index, COLOR_GRENADE)
 
 
