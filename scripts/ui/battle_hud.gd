@@ -170,6 +170,8 @@ var _modern_mg_btn: Button = null
 var _modern_dig_btn: Button = null
 ## МОРАЛЬ: текстовая плитка СПРИНТА в Modern-режиме нижней полосы.
 var _modern_sprint_btn: Button = null
+## Заливка плитки СПРИНТА: дочерний ColorRect поверх кнопки (спринт/перезарядка).
+var _modern_sprint_fill: ColorRect = null
 ## ЭВАКУАЦИЯ: текстовая плитка «ЭВАК» в Modern-режиме нижней полосы.
 var _modern_evac_btn: Button = null
 ## СТРОЙ: плитка-переключатель «ПЛОТНЫЙ СТРОЙ» / «РАЗОЙТИСЬ» (label из данных).
@@ -1038,6 +1040,7 @@ func _rebuild_bottom_ui() -> void:
 	_modern_mg_btn = null
 	_modern_dig_btn = null
 	_modern_sprint_btn = null
+	_modern_sprint_fill = null
 	_modern_evac_btn = null
 	_modern_formation_btn = null
 	_modern_plate = null
@@ -1324,6 +1327,17 @@ func _build_modern_actions(body: VBoxContainer) -> void:
 	_modern_sprint_btn = _make_modern_button("СПРИНТ")
 	_modern_sprint_btn.name = "SprintTile"
 	_modern_sprint_btn.tooltip_text = "Спринт: ускорить отряд по текущему пути (Z)."
+	# Контрастный текст поверх зелёной заливки.
+	_modern_sprint_btn.add_theme_color_override("font_color", Color(0.95, 1.0, 0.97, 1.0))
+	_modern_sprint_btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
+	# Заливка создаётся ОДИН раз: дочерний ColorRect поверх кнопки, мышь не ловит.
+	_modern_sprint_fill = ColorRect.new()
+	_modern_sprint_fill.name = "SprintFill"
+	_modern_sprint_fill.color = Color(PAL_TEXT.r, PAL_TEXT.g, PAL_TEXT.b, 0.35)
+	_modern_sprint_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_modern_sprint_fill.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_modern_sprint_fill.visible = false
+	_modern_sprint_btn.add_child(_modern_sprint_fill)
 	_modern_sprint_btn.pressed.connect(_on_sprint)
 	_modern_grid.add_child(_modern_sprint_btn)
 
@@ -1551,6 +1565,7 @@ func _rebuild_squad_content() -> void:
 	# МОРАЛЬ: кнопка/плитка спринта сносится вместе с панелью действий.
 	_sprint_icon = null
 	_modern_sprint_btn = null
+	_modern_sprint_fill = null
 	# ЭВАКУАЦИЯ: кнопка/плитка «ЭВАК» — там же.
 	_evac_icon = null
 	_modern_evac_btn = null
@@ -2370,8 +2385,11 @@ func _on_formation_toggle() -> void:
 	print("[UI-3] СТРОЙ: режим выбранного отряда — %s" % _formation_mode_text())
 
 
-## МОРАЛЬ: раз в ~4 Гц обновить доступность кнопок/плиток спринта и остаток в
-## подсказке. Кнопка неактивна во время спринта и паузы, в тултипе — остаток.
+## МОРАЛЬ: раз в ~4 Гц обновить доступность кнопки/плитки спринта и остаток в
+## подсказке. Кнопка Modern-режима НИКОГДА не disabled (клик отклоняет
+## контроллер): состояние показывает заливка — ready (обычная кнопка), running
+## (убывающая слева направо зелёная заливка), cooldown (тусклая кнопка и
+## растущая справа налево заливка). В тултипе — остаток.
 func _tick_sprint_button() -> void:
 	if _reinforcements == null:
 		return
@@ -2385,10 +2403,57 @@ func _tick_sprint_button() -> void:
 		_sprint_icon.enabled = enabled
 		_sprint_icon.sprint_seconds = seconds
 	if _modern_sprint_btn != null and is_instance_valid(_modern_sprint_btn):
-		_modern_sprint_btn.disabled = not enabled
+		_modern_sprint_btn.disabled = false
 		_modern_sprint_btn.tooltip_text = (
 			"Спринт: осталось %.1f с." % seconds if seconds > 0.0
 			else "Спринт: ускорить отряд по текущему пути (Z).")
+		_update_modern_sprint_fill(state, running, cooldown)
+
+
+## Заливка/цвет плитки СПРИНТА по состоянию контроллера. Длительности и паузы —
+## из state либо из карточки выбранного отряда; недоступны — 10 с и 30 с.
+func _update_modern_sprint_fill(state: Dictionary, running: bool, cooldown: float) -> void:
+	var fill := _modern_sprint_fill
+	if _modern_sprint_btn == null or not is_instance_valid(_modern_sprint_btn):
+		return
+	if fill == null or not is_instance_valid(fill):
+		return
+	var squad: InfantrySquad = null
+	if _reinforcements != null:
+		squad = _reinforcements.get_selected_squad()
+	var squad_def: Dictionary = {}
+	if squad != null and is_instance_valid(squad) and squad.squad_def is Dictionary:
+		squad_def = squad.squad_def
+	var duration := float(state.get("duration", 0.0))
+	if duration <= 0.0:
+		duration = float(squad_def.get("sprint_duration_s", 10.0))
+	if duration <= 0.0:
+		duration = 10.0
+	var cooldown_max := float(state.get("cooldown_max", 0.0))
+	if cooldown_max <= 0.0:
+		cooldown_max = float(squad_def.get("sprint_cooldown_s", 30.0))
+	if cooldown_max <= 0.0:
+		cooldown_max = 30.0
+	if running:
+		# Заливка убывает СЛЕВА НАПРАВО: остаток = time_left / duration, правый
+		# край закреплён, левый уходит вправо.
+		var fraction := clampf(float(state.get("time_left", 0.0)) / duration, 0.0, 1.0)
+		fill.visible = true
+		fill.anchor_left = 1.0 - fraction
+		fill.anchor_right = 1.0
+		_modern_sprint_btn.modulate = Color.WHITE
+	elif cooldown > 0.0:
+		# Заливка растёт СПРАВА НАЛЕВО: доля = 1 − cooldown / cooldown_max.
+		var fraction := clampf(1.0 - cooldown / cooldown_max, 0.0, 1.0)
+		fill.visible = true
+		fill.anchor_left = 1.0 - fraction
+		fill.anchor_right = 1.0
+		_modern_sprint_btn.modulate = Color(0.55, 0.55, 0.55)
+	else:
+		# ready: заливка скрыта, кнопка обычного цвета.
+		fill.visible = false
+		_modern_sprint_btn.modulate = Color.WHITE
+		_modern_sprint_btn.text = "СПРИНТ"
 
 
 ## Переключает РЕЖИМ пулемёта у ВЫБРАННОГО отряда (через контроллер) и обновляет
