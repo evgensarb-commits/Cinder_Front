@@ -1807,6 +1807,11 @@ func unwatch_squad(squad: InfantrySquad) -> void:
 ## меняются каждый тик, поэтому плитку MG перечитываем из get_ui_data() отряда.
 func _tick_ammo_refresh(delta: float) -> void:
 	_prune_ammo_watch()
+	# ПУЛЕМЁТ: во время перезарядки reload_progress меняется каждый кадр — данные
+	# плитки MG перечитываем БЕЗ троттлинга (плавность даёт анимация WeaponsStrip).
+	var mg: Dictionary = _mg_tile()
+	if not mg.is_empty() and bool(mg.get("reloading", false)):
+		_refresh_mg_tile_from_squad()
 	_ammo_timer += delta
 	if _ammo_timer < 0.25:
 		return
@@ -2032,6 +2037,10 @@ func _build_weapons_row() -> void:
 	else:
 		_weapon_margin.add_child(_weapons_strip)
 	_weapon_tiles = weapons
+	# Плавность БК: у нового WeaponsStrip словари показа пустые — цели берутся
+	# сразу, без анимации с нуля.
+	if _weapons_strip != null and is_instance_valid(_weapons_strip):
+		_weapons_strip._sync_anim_targets()
 
 
 ## v19: клип-контейнер пересоздаётся после очистки _weapon_margin при rebuild.
@@ -3618,6 +3627,17 @@ class WeaponsStrip extends Control:
 	## v20: плитки сетки (modern); пусто — legacy-режим с block_width.
 	var tile_rects: Array = []
 	var sep_rects: Array = []
+	## ПЛАВНЫЕ ЗНАЧЕНИЯ БК: данные приходят из weapons, показ догоняет цель в _process.
+	var _shown_ammo: Dictionary = {}          # индекс плитки -> показываемое число (float)
+	var _shown_fill: Dictionary = {}          # индекс плитки -> показываемая доля заливки (float 0..1)
+	var _shown_in_belt: Dictionary = {}       # индекс -> показываемая лента (float), для MG «лента/запас»
+	var _shown_spare: Dictionary = {}         # индекс -> показываемый запас (float)
+	var _anim_active := false
+	## Цифры БК подходят к цели за AMMO_ANIM_S, но не медленнее AMMO_MIN_RATE
+	## патронов/с; заливка — за FILL_ANIM_S.
+	const AMMO_ANIM_S := 0.45
+	const AMMO_MIN_RATE := 40.0
+	const FILL_ANIM_S := 0.4
 	signal weapon_clicked(index: int)
 	## Правый клик по плитке: суб-меню выбора ракеты (РПГ-7, обрабатывает HUD).
 	signal weapon_right_clicked(index: int)
@@ -3652,6 +3672,8 @@ class WeaponsStrip extends Control:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mouse_exited.connect(_on_mouse_exited)
+		# Плавность БК: показ счётчиков/заливки догоняет цель покадрово.
+		set_process(true)
 		# v13c: арт уже с alpha-каналом; обычное alpha-смешение (без additive)
 		# сохраняет тонкие внутренние линии: они остаются прозрачными и на их
 		# месте виден фон. Без mipmaps, иначе линии размываются мип-уровнями.
@@ -3680,6 +3702,88 @@ class WeaponsStrip extends Control:
 			_art_layer.queue_redraw()
 		if _text_layer != null:
 			_text_layer.queue_redraw()
+		# Плавность БК: подхватить цели из новых данных и запустить догон.
+		_sync_anim_targets()
+
+	## плавные значения БК: цифры и заливка подходят к цели за AMMO_ANIM_S/FILL_ANIM_S
+	func _process(delta: float) -> void:
+		if not _anim_active:
+			return
+		var changed := false
+		var all_done := true
+		for i in weapons.size():
+			var w: Dictionary = weapons[i]
+			if not _shown_ammo.has(i):
+				# Новая плитка (панель пересобрана) — значения берутся сразу,
+				# без анимации с нуля.
+				_shown_ammo[i] = float(w.get("ammo_total", 0))
+				_shown_fill[i] = float(_block_state(w)["fill"])
+				_shown_in_belt[i] = float(w.get("in_belt", 0))
+				_shown_spare[i] = float(w.get("spare", 0))
+				continue
+			var target_ammo := float(w.get("ammo_total", 0))
+			var shown_ammo := float(_shown_ammo[i])
+			var next_ammo := move_toward(shown_ammo, target_ammo,
+				maxf(absf(target_ammo - shown_ammo) / AMMO_ANIM_S, AMMO_MIN_RATE) * delta)
+			if next_ammo != shown_ammo:
+				_shown_ammo[i] = next_ammo
+				changed = true
+			if next_ammo != target_ammo:
+				all_done = false
+			var target_fill := float(_block_state(w)["fill"])
+			var shown_fill := float(_shown_fill[i])
+			var next_fill := move_toward(shown_fill, target_fill, delta / FILL_ANIM_S)
+			if next_fill != shown_fill:
+				_shown_fill[i] = next_fill
+				changed = true
+			if next_fill != target_fill:
+				all_done = false
+			if String(w.get("kind", "rifle")) == "mg":
+				var target_belt := float(w.get("in_belt", 0))
+				var shown_belt := float(_shown_in_belt[i])
+				var next_belt := move_toward(shown_belt, target_belt,
+					maxf(absf(target_belt - shown_belt) / AMMO_ANIM_S, AMMO_MIN_RATE) * delta)
+				if next_belt != shown_belt:
+					_shown_in_belt[i] = next_belt
+					changed = true
+				if next_belt != target_belt:
+					all_done = false
+				var target_spare := float(w.get("spare", 0))
+				var shown_spare := float(_shown_spare[i])
+				var next_spare := move_toward(shown_spare, target_spare,
+					maxf(absf(target_spare - shown_spare) / AMMO_ANIM_S, AMMO_MIN_RATE) * delta)
+				if next_spare != shown_spare:
+					_shown_spare[i] = next_spare
+					changed = true
+				if next_spare != target_spare:
+					all_done = false
+		if changed:
+			refresh()
+		if all_done:
+			_anim_active = false
+
+	## Плавность: зафиксировать цели для новых плиток (сразу, без анимации с нуля)
+	## и включить покадровый догон для текущих данных.
+	func _sync_anim_targets() -> void:
+		if weapons.is_empty():
+			return
+		for i in weapons.size():
+			var w: Dictionary = weapons[i]
+			if not _shown_ammo.has(i):
+				_shown_ammo[i] = float(w.get("ammo_total", 0))
+			if not _shown_fill.has(i):
+				_shown_fill[i] = float(_block_state(w)["fill"])
+			if not _shown_in_belt.has(i):
+				_shown_in_belt[i] = float(w.get("in_belt", 0))
+			if not _shown_spare.has(i):
+				_shown_spare[i] = float(w.get("spare", 0))
+		_anim_active = true
+
+	## Показываемая доля заливки плитки: плавное значение, иначе запасной вариант.
+	func _shown_fill_of(i: int, fallback: float) -> float:
+		if i >= 0 and _shown_fill.has(i):
+			return clampf(float(_shown_fill[i]), 0.0, 1.0)
+		return clampf(fallback, 0.0, 1.0)
 
 	func _on_mouse_exited() -> void:
 		if hover_index != -1:
@@ -3699,9 +3803,18 @@ class WeaponsStrip extends Control:
 				return i
 		return -1
 
-	func _ammo_text(w: Dictionary) -> String:
+	## Текст счётчика БК по ПОКАЗЫВАЕМЫМ значениям (плавно догоняют данные).
+	## Записи показа ещё нет — берём как раньше, из данных плитки.
+	func _ammo_text_at(i: int) -> String:
+		if i < 0 or i >= weapons.size():
+			return ""
+		var w: Dictionary = weapons[i]
 		if String(w.get("kind", "rifle")) == "mg":
+			if _shown_in_belt.has(i) and _shown_spare.has(i):
+				return "%d/%d" % [int(round(float(_shown_in_belt[i]))), int(round(float(_shown_spare[i])))]
 			return "%d/%d" % [int(w.get("in_belt", 0)), int(w.get("spare", 0))]
+		if _shown_ammo.has(i):
+			return "%d" % int(round(float(_shown_ammo[i])))
 		return "%d" % int(w.get("ammo_total", 0))
 
 	func _tooltip_for(i: int) -> String:
@@ -3719,7 +3832,7 @@ class WeaponsStrip extends Control:
 		if String(w.get("kind", "rifle")) == "mg":
 			mode_text = " · режим: %s" % ("длинные" if String(w.get("mode", "long")) == "long" else "короткие")
 		var tip := "%s · %s · БК: %s%s" % [
-			String(w.get("name", "?")), state, _ammo_text(w), mode_text]
+			String(w.get("name", "?")), state, _ammo_text_at(i), mode_text]
 		var rocket_text := String(w.get("rocket_tooltip", ""))
 		if rocket_text != "":
 			tip += "\n" + rocket_text
@@ -3779,7 +3892,8 @@ class WeaponsStrip extends Control:
 		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
 
 	## v13: состояние заливки БК/перезарядки для ячейки (как в v12, без изменений).
-	func _block_state(w: Dictionary, tile_w: float = -1.0) -> Dictionary:
+	## index >= 0 — заливка берётся из ПОКАЗЫВАЕМОЙ доли (плавная анимация БК).
+	func _block_state(w: Dictionary, tile_w: float = -1.0, index: int = -1) -> Dictionary:
 		var enabled := bool(w.get("enabled", true))
 		var ammo_total := int(w.get("ammo_total", 0))
 		var ammo_max := int(w.get("ammo_max", 0))
@@ -3791,6 +3905,8 @@ class WeaponsStrip extends Control:
 			fill = clampf(reload_progress, 0.0, 1.0)
 		elif ammo_max > 0:
 			fill = clampf(float(ammo_total) / float(ammo_max), 0.0, 1.0)
+		if index >= 0 and _shown_fill.has(index):
+			fill = clampf(float(_shown_fill[index]), 0.0, 1.0)
 		var width_for_fill := block_width if tile_w < 0.0 else tile_w
 		return {
 			"enabled": enabled,
@@ -3928,6 +4044,8 @@ class WeaponsStrip extends Control:
 				)
 				fit = _fit_rect(tex, legacy_slot)
 			var st := _block_state(w, rect.size.x)
+			# Заливка арта — по ПОКАЗЫВАЕМОЙ доле (плавная анимация БК).
+			var shown_fill := _shown_fill_of(i, float(st["fill"]))
 			var tx_size := Vector2(tex.get_size())
 			# Тусклый полный силуэт (кроме 100% БК / выключенного / пустого).
 			if bool(st["enabled"]) and not bool(st["empty"]) and not bool(st["reloading"]):
@@ -3940,7 +4058,7 @@ class WeaponsStrip extends Control:
 			# при перезарядке возвращается слева направо).
 			if not bool(st["enabled"]) and not bool(st["reloading"]):
 				continue
-			var clip_right := rect.position.x + float(st["clip_right"])
+			var clip_right := rect.position.x + rect.size.x * shown_fill
 			var vis_left := fit.position.x
 			var vis_right := minf(fit.position.x + fit.size.x, clip_right)
 			if vis_right <= vis_left:
@@ -3986,19 +4104,21 @@ class WeaponsStrip extends Control:
 			if rect.size.x < 40.0 or rect.size.y < 40.0:
 				continue
 			if _art_texture(String(weapons[i].get("kind", "rifle")), art_cropped) == null:
-				_draw_fallback_parts(canvas, rect, weapons[i])
-			_paint_block_text(canvas, font, rect, weapons[i])
+				_draw_fallback_parts(canvas, rect, weapons[i], i)
+			_paint_block_text(canvas, font, rect, weapons[i], i)
 
 	## Прежний векторный плейсхолдер (если для оружия нет файла арта).
-	func _draw_fallback_parts(canvas: CanvasItem, rect: Rect2, w: Dictionary) -> void:
+	func _draw_fallback_parts(canvas: CanvasItem, rect: Rect2, w: Dictionary, index: int = -1) -> void:
 		var bw := rect.size.x
 		var bh := rect.size.y
 		var x := rect.position.x
 		var y := rect.position.y
 		var kind := String(w.get("kind", "rifle"))
-		var st := _block_state(w, bw)
+		var st := _block_state(w, bw, index)
 		var parts: Array = MG_PARTS if kind == "mg" else RIFLE_PARTS
-		var clip_right := x + float(st["clip_right"])
+		# Заливка плейсхолдера — по ПОКАЗЫВАЕМОЙ доле (плавная анимация БК).
+		var shown_fill := _shown_fill_of(index, float(st["fill"]))
+		var clip_right := x + bw * shown_fill
 		for part in parts:
 			var p := Rect2(x + bw * part.position.x, y + bh * part.position.y, bw * part.size.x, bh * part.size.y)
 			if not bool(st["enabled"]) or bool(st["empty"]) or bool(st["reloading"]):
@@ -4028,7 +4148,7 @@ class WeaponsStrip extends Control:
 			if strip != null:
 				strip.call("_paint_text", self)
 
-	func _paint_block_text(canvas: CanvasItem, font: Font, rect: Rect2, w: Dictionary) -> void:
+	func _paint_block_text(canvas: CanvasItem, font: Font, rect: Rect2, w: Dictionary, index: int = -1) -> void:
 		var bw := rect.size.x
 		var bh := rect.size.y
 		var x := rect.position.x
@@ -4060,7 +4180,8 @@ class WeaponsStrip extends Control:
 			canvas.draw_string(font, mode_pos, mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, mode_font, mode_col)
 
 		# Счётчик БК ВНУТРИ бокса (v22: без подложки — обводка + основной текст).
-		var counter := _ammo_text(w)
+		# Показываемое значение — плавное (анимация в _process).
+		var counter := _ammo_text_at(index)
 		var count_col := C_MAIN
 		if not enabled:
 			count_col = Color(0.8, 1.0, 0.866667, 0.38)
