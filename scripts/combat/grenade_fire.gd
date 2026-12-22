@@ -19,14 +19,15 @@ extends RefCounted
 ##     оружии и отсутствии носителя.
 ##  4) ПАУЗА — между выстрелами случайная burst_pause_min..burst_pause_max
 ##     карточки, бросается ОДИН раз после выстрела (поле _pause), фаза 1.
-##     Пауза начинается ПОСЛЕ прилёта: к броску прибавляется время полёта
-##     гранаты (пока она летит, следующего выстрела нет).
+##     Отсчёт идёт С МОМЕНТА ВЫСТРЕЛА: время полёта в паузу не входит, летящая
+##     граната взрывается в _tick_flight независимо от цикла.
 ##  5) ПРИСТРЕЛКА — ЛИЧНАЯ у сержанта-стрелка: шанс попадания считает
 ##     InfantryFire.gunner_hit_chance (его завершённые очереди), здесь своего
 ##     счётчика выстрелов нет.
 ##  6) ТОЧКА ПОПАДАНИЯ — прицельная точка aim (видимый боец цели, иначе центр):
-##     попал — круг grenade_hit_spread, промах — вдоль/против направления на
-##     lerp(hit_spread, grenade_miss_spread_max). impact.y = 0.
+##     попал — круг grenade_hit_spread; промах — всегда вне круга отряда-цели с
+##     запасом grenade_hit_spread, тем дальше, чем сильнее промах (до
+##     grenade_miss_spread_max); направление — вбок или за цель. impact.y = 0.
 ##  7) ВИЗУАЛ — сигнал squad.grenade_thrown (откуда, куда, время полёта);
 ##     симуляция от визуала не зависит. ВЗРЫВ СЧИТАЕТСЯ ПО ПРИЛЁТУ: выстрел
 ##     только кладёт гранату в _in_flight, а урон (ударная волна и осколки)
@@ -54,8 +55,8 @@ var _ammo_max: int = 0
 ## Текущая фаза и таймер фазы, с.
 var _phase: int = PHASE_AIM
 var _timer: float = 0.0
-## Длительность ТЕКУЩЕЙ паузы между выстрелами, с: время полёта гранаты плюс
-## случайная выдержка карточки (бросается ОДИН раз после выстрела).
+## Длительность ТЕКУЩЕЙ паузы между выстрелами, с: случайная выдержка карточки
+## (бросается ОДИН раз после выстрела); отсчёт С МОМЕНТА ВЫСТРЕЛА.
 var _pause: float = 0.0
 ## Текущая цель-отряд (ссылка, не id: два отряда могут иметь один id).
 var _target = null
@@ -187,16 +188,16 @@ func tick(squad, fire, delta: float) -> void:
 	# цикла НЕ меняем (отряд встанет — наведение продолжится).
 	if squad.is_moving() and not bool(_card.get("can_fire_on_move", true)):
 		return
-	# 8: ФАЗА НАВЕДЕНИЯ — aim_time карточки, затем выстрел и пауза ПОСЛЕ ПРИЛЁТА:
-	# летящая граната взрывается в _tick_flight, поэтому время полёта входит в
-	# _pause (пауза тикает уже с выстрела, но выстрел — только после прилёта).
+	# 8: ФАЗА НАВЕДЕНИЯ — aim_time карточки. Затем выстрел и пауза С МОМЕНТА
+	# ВЫСТРЕЛА (burst_pause_min..max карточки); летящая граната взрывается в
+	# _tick_flight независимо от цикла.
 	if _phase == PHASE_AIM:
 		_timer += delta
 		if _timer >= _aim_time():
-			var flight_time: float = _launch(squad, fire, gunner, position)
+			_launch(squad, fire, gunner, position)
 			_phase = PHASE_PAUSE
 			_timer = 0.0
-			_pause = flight_time + _roll_pause(squad)
+			_pause = _roll_pause(squad)
 		return
 	# 9: ФАЗА ПАУЗЫ — выдержка _pause (брошена один раз после выстрела).
 	_timer += delta
@@ -266,12 +267,25 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 		impact.x += offset.x
 		impact.z += offset.y
 	else:
-		# Промах: чем дальше бросок от шанса, тем больше увод; вдоль d или против.
-		var miss_spread := maxf(float(_card.get("grenade_miss_spread_max", hit_spread)),
-			hit_spread)
+		# Промах: точка ВСЕГДА вне круга отряда-цели с запасом grenade_hit_spread;
+		# дальше — тем сильнее промах (до grenade_miss_spread_max). Направление
+		# боковое (перпендикуляр к линии «стрелок → цель», сторона по броску)
+		# плюс случайный угол ±45° вокруг вертикали: промахи ложатся веером сбоку
+		# от линии прицеливания и за целью, а не перед ней.
+		var target_radius := maxf(target.get_footprint_radius(), 0.0)
+		var miss_spread := maxf(float(_card.get("grenade_miss_spread_max", 0.0)), 0.0)
 		var t: float = (roll - chance) / maxf(100.0 - chance, 1.0)
-		var side := 1.0 if squad.rng().randi_range(0, 1) == 0 else -1.0
-		impact += direction * side * lerpf(hit_spread, miss_spread, t)
+		var min_dist := target_radius + hit_spread
+		var max_dist := min_dist + miss_spread
+		var distance := lerpf(min_dist, max_dist, t)
+		# Нулевое направление — стрелок стоит в центре цели: берём мировой +X.
+		var side_dir := Vector3.RIGHT
+		if direction.length_squared() > 0.0:
+			var side := 1.0 if squad.rng().randi_range(0, 1) == 0 else -1.0
+			side_dir = Vector3(-direction.z, 0.0, direction.x) * side
+		var miss_dir := side_dir.rotated(Vector3.UP,
+			deg_to_rad(squad.rng().randf_range(-45.0, 45.0)))
+		impact = target.get_center() + miss_dir * distance
 	impact.y = 0.0
 
 	_ammo -= 1
