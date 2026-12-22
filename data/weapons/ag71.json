@@ -14,7 +14,11 @@
   "range_max": 300.0,
   "can_fire_on_move": false,
   "grenade_velocity": 80.0,
-  "grenade_arc_height": 0.1,
+  "grenade_mass_kg": 0.23,
+  "grenade_diameter_m": 0.040,
+  "grenade_drag_coeff": 0.30,
+  "grenade_air_density": 1.225,
+  "grenade_gravity": 9.81,
   "grenade_hit_spread": 2.0,
   "grenade_miss_spread_max": 8.0,
   "blast_radius": 4.0,
@@ -28,5 +32,6 @@
   "shrapnel_lifetime": 0.06,
   "shrapnel_hit_radius": 0.5,
   "shrapnel_morale_damage": 1.5,
-  "own_ammo": 24
+  "own_ammo": 24,
+  "_note": "Баллистика гранаты: масса, диаметр и коэффициент формы — как у 40-мм выстрела к подствольному гранатомёту; плотность воздуха — у земли. Торможение = (rho * Cd * S / 2m) * v^2, где S — площадь сечения. Угол возвышения подбирается по дальности до точки падения; из двух углов берётся МЕНЬШИЙ, а если цель дальше наибольшей настильной дальности — навесной."
 }

@@ -28,10 +28,16 @@ extends RefCounted
 ##     попал — круг grenade_hit_spread; промах — всегда вне круга отряда-цели с
 ##     запасом grenade_hit_spread, тем дальше, чем сильнее промах (до
 ##     grenade_miss_spread_max); направление — вбок или за цель. impact.y = 0.
-##  7) ВИЗУАЛ — сигнал squad.grenade_thrown (откуда, куда, время полёта);
-##     симуляция от визуала не зависит. ВЗРЫВ СЧИТАЕТСЯ ПО ПРИЛЁТУ: выстрел
-##     только кладёт гранату в _in_flight, а урон (ударная волна и осколки)
-##     наносится в момент прилёта — в _tick_flight по истечении времени полёта.
+##  7) ВИЗУАЛ — сигнал squad.grenade_thrown (откуда, куда, время полёта, точки
+##     траектории); симуляция от визуала не зависит. ВЗРЫВ СЧИТАЕТСЯ ПО ПРИЛЁТУ:
+##     выстрел только кладёт гранату в _in_flight, а урон (ударная волна и
+##     осколки) наносится в момент прилёта — в _tick_flight по истечении времени
+##     полёта.
+##  8) БАЛЛИСТИКА — внешняя, с сопротивлением воздуха: сила торможения
+##     (rho * Cd * S / 2m) * v^2 против скорости; угол возвышения подбирается по
+##     дальности до точки падения (настильный — меньший из двух углов). Числа —
+##     из карточки (grenade_mass_kg, grenade_diameter_m, grenade_drag_coeff,
+##     grenade_air_density, grenade_gravity).
 ##
 ## Raycast не используется: видимость — только GridData (через InfantryFire).
 
@@ -231,8 +237,11 @@ func _tick_flight(squad, fire, delta: float) -> void:
 # ==========================================================================
 
 ## Выстрел гранатой: прицельная точка, бросок попадания, расход БК и сигнал
-## визуалу. ВЗРЫВА ЗДЕСЬ НЕТ: граната кладётся в _in_flight и взрывается в
-## _tick_flight по истечении времени полёта (урон — в момент прилёта).
+## визуалу. Траектория — внешняя баллистика с сопротивлением воздуха: угол
+## возвышения подбирается по дальности до точки падения (solve_launch), время
+## полёта — из интегрирования; точки траектории уходят сигналу. ВЗРЫВА ЗДЕСЬ
+## НЕТ: граната кладётся в _in_flight и взрывается в _tick_flight по истечении
+## времени полёта (урон — в момент прилёта).
 ## Возвращает время полёта, с (0.0 — выстрела не было).
 func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 	var target = _target
@@ -288,13 +297,20 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 		impact = target.get_center() + miss_dir * distance
 	impact.y = 0.0
 
+	# Внешняя баллистика с сопротивлением воздуха: точка вылета — над носителем,
+	# угол возвышения и время полёта подбираются по дальности до точки падения.
+	var start := position + Vector3(0.0, LAUNCH_HEIGHT, 0.0)
+	var solution := solve_launch(start, impact, _card)
 	_ammo -= 1
 	squad.ammo_changed.emit()
-	# Полёт: время по начальной скорости гранаты карточки.
+	# Полёт: время из баллистического решения; решения нет — прежний расчёт по
+	# начальной скорости гранаты карточки.
 	var velocity: float = maxf(float(_card.get("grenade_velocity", 0.0)), 0.001)
 	var flight_time: float = squad.flat_distance(position, impact) / velocity
-	squad.grenade_thrown.emit(
-		position + Vector3(0.0, LAUNCH_HEIGHT, 0.0), impact, flight_time)
+	if not solution.is_empty():
+		flight_time = float(solution["time"])
+	var path: PackedVector3Array = solution.get("path", PackedVector3Array())
+	squad.grenade_thrown.emit(start, impact, flight_time, path)
 	# Урон НЕ сразу: граната летит, взрыв — по прилёту в _tick_flight.
 	_in_flight.append({"point": impact, "time_left": flight_time})
 	return flight_time
@@ -394,6 +410,162 @@ static func _circle_point(rng: RandomNumberGenerator, radius: float) -> Vector2:
 	var angle := rng.randf_range(0.0, TAU)
 	var distance := radius * sqrt(rng.randf())
 	return Vector2(cos(angle), sin(angle)) * distance
+
+
+# ==========================================================================
+# ВНЕШНЯЯ БАЛЛИСТИКА (расчёт траектории по карточке)
+# ==========================================================================
+
+## Шаг интегрирования траектории гранаты, с (фиксированный, const STEP).
+const STEP := 0.002
+## Предел времени полёта при интегрировании, с: дольше граната не летит.
+const MAX_FLIGHT_TIME := 30.0
+## Допуск подбора угла возвышения по дальности, м.
+const RANGE_TOLERANCE := 0.5
+## Перебор углов возвышения: от 1° до 89° шагом ELEVATION_STEP_DEG,
+## уточнение найденного угла ±1° шагом ELEVATION_FINE_STEP_DEG, градусы.
+const ELEVATION_MIN_DEG := 1.0
+const ELEVATION_MAX_DEG := 89.0
+const ELEVATION_STEP_DEG := 1.0
+const ELEVATION_FINE_STEP_DEG := 0.1
+
+
+## Коэффициент торможения k, 1/м: ускорение торможения = k * v^2, против скорости.
+## k = rho * Cd * S / (2m), S = π * (d/2)^2 — площадь сечения. Числа — из карточки:
+## grenade_air_density (rho), grenade_drag_coeff (Cd), grenade_diameter_m (d),
+## grenade_mass_kg (m). Масса или диаметр <= 0 — 0.0 (торможения нет).
+static func drag_coefficient(card: Dictionary) -> float:
+	var mass := float(card.get("grenade_mass_kg", 0.0))
+	var diameter := float(card.get("grenade_diameter_m", 0.0))
+	if mass <= 0.0 or diameter <= 0.0:
+		return 0.0
+	var density := float(card.get("grenade_air_density", 0.0))
+	var drag := float(card.get("grenade_drag_coeff", 0.0))
+	var radius := diameter * 0.5
+	var area := PI * radius * radius
+	return density * drag * area / (2.0 * mass)
+
+
+## Проинтегрировать траекторию гранаты от start со скоростью velocity.
+## k — коэффициент торможения (drag_coefficient), gravity — м/с², points — сколько
+## точек траектории вернуть. Шаг фиксированный STEP: скорость и положение
+## обновляются с ускорением g + торможение против скорости. Полёт кончается на
+## земле (pos.y <= 0, не раньше второго шага) или через MAX_FLIGHT_TIME.
+## Возврат: {"path": PackedVector3Array из points точек равномерно по времени
+## полёта (последняя — точка падения с y = 0), "time": T, "range": горизонтальная
+## дальность от start до точки падения, "apex": максимальная высота}.
+static func integrate_path(start: Vector3, velocity: Vector3, k: float,
+		gravity: float, points: int) -> Dictionary:
+	var pos := start
+	var vel := velocity
+	var t := 0.0
+	var apex := start.y
+	# Все шаги полёта: позиция после каждого шага STEP (t = (i+1) * STEP).
+	var steps: Array[Vector3] = []
+	while t < MAX_FLIGHT_TIME:
+		var speed := vel.length()
+		var acc := Vector3(0.0, -gravity, 0.0) - vel.normalized() * (k * speed * speed)
+		vel += acc * STEP
+		pos += vel * STEP
+		t += STEP
+		if pos.y > apex:
+			apex = pos.y
+		if pos.y <= 0.0 and t > STEP:
+			# Касание земли: точка падения ровно на y = 0.
+			pos.y = 0.0
+			steps.append(pos)
+			break
+		steps.append(pos)
+	var flight_time := t
+	var end_point: Vector3 = steps[steps.size() - 1] if not steps.is_empty() else start
+	var path := PackedVector3Array()
+	if points > 0 and not steps.is_empty():
+		var last := steps.size() - 1
+		# Точки равномерно по ВРЕМЕНИ полёта: t = i * (T / points), i = 1..points;
+		# последняя (i = points) — t = T, точка падения.
+		for sample in range(1, points + 1):
+			var sample_time := flight_time * float(sample) / float(points)
+			var index := clampi(roundi(sample_time / STEP), 0, last)
+			path.append(steps[index])
+		path[path.size() - 1] = end_point
+	var flat := Vector2(end_point.x - start.x, end_point.z - start.z)
+	return {
+		"path": path,
+		"time": flight_time,
+		"range": flat.length(),
+		"apex": apex,
+	}
+
+
+## Скорость вылета под углом возвышения angle_deg к горизонту вдоль dir_h.
+static func _launch_velocity(dir_h: Vector3, speed: float, angle_deg: float) -> Vector3:
+	var angle := deg_to_rad(angle_deg)
+	return (dir_h * cos(angle) + Vector3.UP * sin(angle)) * speed
+
+
+## Подобрать угол возвышения и траекторию гранаты от start до target по карточке.
+## speed — grenade_velocity, gravity — grenade_gravity (по умолчанию 9.81), k — из
+## drag_coefficient. goal — горизонтальная дальность от start до target.
+## Перебор 1°..89° шагом 1°: первый угол, у которого err = |range - goal| <=
+## RANGE_TOLERANCE, — настильная ветвь (меньший из двух углов); затем уточнение
+## ±1° шагом 0.1° (берётся угол с минимальной ошибкой). Ни один угол не дал
+## err <= RANGE_TOLERANCE — угол с минимальной ошибкой по всему перебору.
+## Возврат: {"path", "time", "apex", "angle"} (angle — угол возвышения, градусы);
+## скорость или дальность <= 0 — {}.
+static func solve_launch(start: Vector3, target: Vector3, card: Dictionary) -> Dictionary:
+	var speed := float(card.get("grenade_velocity", 0.0))
+	var flat := Vector3(target.x - start.x, 0.0, target.z - start.z)
+	var goal := flat.length()
+	if speed <= 0.0 or goal <= 0.0:
+		return {}
+	var dir_h := flat / goal
+	var k := drag_coefficient(card)
+	var gravity := float(card.get("grenade_gravity", 9.81))
+	# Грубый перебор 1°..89° шагом 1°.
+	var angle := -1.0
+	var angle_err := INF
+	var best_angle := ELEVATION_MIN_DEG
+	var best_err := INF
+	for degrees in range(int(ELEVATION_MIN_DEG), int(ELEVATION_MAX_DEG) + 1):
+		var candidate := float(degrees)
+		var run := integrate_path(start,
+			_launch_velocity(dir_h, speed, candidate), k, gravity, 2)
+		var err := absf(float(run["range"]) - goal)
+		if err < best_err:
+			best_err = err
+			best_angle = candidate
+		if err <= RANGE_TOLERANCE:
+			angle = candidate
+			angle_err = err
+			break
+	if angle < 0.0:
+		# Настильной ветви не нашлось — угол с минимальной ошибкой перебора.
+		angle = best_angle
+	else:
+		# Уточнение ±1° шагом 0.1° вокруг найденного угла.
+		var low := maxf(angle - 1.0, ELEVATION_MIN_DEG)
+		var high := minf(angle + 1.0, ELEVATION_MAX_DEG)
+		var fine_angle := angle
+		var fine_err := angle_err
+		var fine_steps := int(round((high - low) / ELEVATION_FINE_STEP_DEG))
+		for index in range(fine_steps + 1):
+			var candidate := low + float(index) * ELEVATION_FINE_STEP_DEG
+			var run := integrate_path(start,
+				_launch_velocity(dir_h, speed, candidate), k, gravity, 2)
+			var err := absf(float(run["range"]) - goal)
+			if err < fine_err:
+				fine_err = err
+				fine_angle = candidate
+		angle = fine_angle
+	# Итоговая траектория выбранного угла — 48 точек для визуала.
+	var final_run := integrate_path(start,
+		_launch_velocity(dir_h, speed, angle), k, gravity, 48)
+	return {
+		"path": final_run["path"],
+		"time": final_run["time"],
+		"apex": final_run["apex"],
+		"angle": angle,
+	}
 
 
 # ==========================================================================

@@ -90,9 +90,11 @@ signal round_fired(from: Vector3, to: Vector3, hit: bool, weapon_id: String,
 ## R1: изменился общий пул БК отряда (HUD обновляет счётчик).
 signal ammo_changed
 ## AG-71: граната вылетела. from — точка вылета (у ствола), to — точка падения
-## (impact), flight_time — время полёта, с. Визуал (ShotFx) подключает
+## (impact), flight_time — время полёта, с, path — точки траектории внешней
+## баллистики (последняя — точка падения). Визуал (ShotFx) подключает
 ## CombatDirector; расчёт боя от сигнала НЕ зависит (headless-тест не слушает).
-signal grenade_thrown(from: Vector3, to: Vector3, flight_time: float)
+signal grenade_thrown(from: Vector3, to: Vector3, flight_time: float,
+		path: PackedVector3Array)
 
 # --- Константы визуала/геометрии (доступ механикам: InfantryVisual/InfantryFormation) ---
 const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)

@@ -645,7 +645,8 @@ func show_shot(from_point: Vector3, to_point: Vector3, hit: bool,
 ## Запустить гранату «стрелок → точка»: визуал летит сам, время полёта задано
 ## расчётом (flight_time). Пул фиксированный: при переполнении вытесняется САМАЯ
 ## СТАРАЯ граната. Детонацию здесь не считаем — её уже посчитала симуляция.
-func show_grenade(from_point: Vector3, to_point: Vector3, flight_time: float) -> void:
+func show_grenade(from_point: Vector3, to_point: Vector3, flight_time: float,
+		path: PackedVector3Array) -> void:
 	_ensure_built()
 	if _grenade_multimesh == null:
 		return
@@ -656,6 +657,7 @@ func show_grenade(from_point: Vector3, to_point: Vector3, flight_time: float) ->
 		"end": to_point,
 		"time": 0.0,
 		"flight_time": maxf(flight_time, 0.001),
+		"path": path,
 	})
 	_push_grenade_transforms()
 

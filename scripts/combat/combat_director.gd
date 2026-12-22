@@ -157,12 +157,13 @@ func _on_round_fired(from_point: Vector3, to_point: Vector3, hit: bool,
 			target_radius, tracer)
 
 
-## Визуал гранаты AG-71: полёт start → end за flight_time. Детонацию посчитала
-## симуляция в момент выстрела — здесь только картинка (дуга, взрыв, пыль).
+## Визуал гранаты AG-71: полёт start → end за flight_time по точкам траектории
+## path (внешняя баллистика). Детонацию посчитала симуляция в момент выстрела —
+## здесь только картинка (дуга, взрыв, пыль).
 func _on_grenade_thrown(from_point: Vector3, to_point: Vector3,
-		flight_time: float) -> void:
+		flight_time: float, path: PackedVector3Array) -> void:
 	if shot_fx != null and is_instance_valid(shot_fx):
-		shot_fx.show_grenade(from_point, to_point, flight_time)
+		shot_fx.show_grenade(from_point, to_point, flight_time, path)
 
 
 ## Выкинуть освобождённые отряды (сцена/тест удалили узел).
