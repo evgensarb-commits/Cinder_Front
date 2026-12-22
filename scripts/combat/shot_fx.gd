@@ -110,12 +110,61 @@ const GRENADE_SIZE := Vector3(0.5, 0.5, 4.0)
 const GRENADE_ARC_HEIGHT := 0.1
 ## Цвет гранаты — тёплый жёлтый, как у попадания трассера.
 const COLOR_GRENADE := COLOR_HIT
-## Вспышка ВЗРЫВА: внешний квад EXPLOSION_FLASH_SIZE_OUTER и внутренний
-## EXPLOSION_FLASH_SIZE_INNER живут EXPLOSION_FLASH_LIFETIME — короче следа нет,
-## это «взрыв», а не вспышка ствола.
-const EXPLOSION_FLASH_LIFETIME := 0.35
-const EXPLOSION_FLASH_SIZE_OUTER := 6.0
-const EXPLOSION_FLASH_SIZE_INNER := 3.0
+# ==========================================================================
+# ВЗРЫВ В ПУСТЫНЕ (AG-71): огненный шар, столб пыли, куски земли
+# ==========================================================================
+
+## Размер пула огненных шаров взрыва: один взрыв — один шар, пул с запасом.
+const FIRE_POOL_SIZE := 16
+## Время жизни огненного шара взрыва, с.
+const EXPLOSION_FIRE_LIFETIME := 0.3
+## Размер огненного шара в начале жизни, м.
+const EXPLOSION_FIRE_SIZE_START := 1.5
+## Размер огненного шара в конце жизни, м.
+const EXPLOSION_FIRE_SIZE_END := 7.0
+## Подъём огненного шара над точкой взрыва в начале (0.6 м) и добавка к концу
+## жизни (1.4 м): pos.y + 0.6 + 1.4 * t.
+const EXPLOSION_FIRE_LIFT_START := 0.6
+const EXPLOSION_FIRE_LIFT_END := 1.4
+## Цвет огненного шара: в начале яркий жёлто-белый, к концу — оранжево-красный.
+const EXPLOSION_FIRE_COLOR_START := Color(1.0, 0.92, 0.6)
+const EXPLOSION_FIRE_COLOR_END := Color(0.85, 0.35, 0.08)
+## Сторона процедурной текстуры огненного шара, пикселей.
+const FIRE_TEX_SIZE := 128
+## Мягкость пятна огненного шара: больше — резче край, меньше — размытее.
+const FIRE_TEX_SOFTNESS := 1.6
+## Число облаков пыли в столбе взрыва.
+const EXPLOSION_DUST_PUFFS := 6
+## Радиус разброса облаков пыли вокруг точки взрыва, м.
+const EXPLOSION_DUST_RADIUS := 1.0
+## Масштаб облака пыли взрыва и его личный разброс (±).
+const EXPLOSION_DUST_SCALE := 1.3
+const EXPLOSION_DUST_SCALE_JITTER := 0.3
+## Во сколько раз подъём пыли взрыва выше обычной пыли (DUST_RISE × 2.5).
+const EXPLOSION_DUST_RISE_FACTOR := 2.5
+## Горизонтальный разлёт пыли взрыва от центра: скорость, м/с.
+const EXPLOSION_DUST_SPEED_MIN := 0.6
+const EXPLOSION_DUST_SPEED_MAX := 1.8
+## Размер пула кусков земли взрыва и их число в одном взрыве.
+const DEBRIS_POOL_SIZE := 64
+const EXPLOSION_DEBRIS_COUNT := 14
+## Коробка куска земли: 12 × 12 см в сечении, 35 см длиной (длина — по оси Z).
+const DEBRIS_SIZE := Vector3(0.12, 0.12, 0.35)
+## Время жизни куска земли, с.
+const DEBRIS_LIFETIME := 1.0
+## Горизонтальная скорость разлёта кусков (3–7 м/с) и вертикальная (6–12 м/с).
+const DEBRIS_SPEED_XZ_MIN := 3.0
+const DEBRIS_SPEED_XZ_MAX := 7.0
+const DEBRIS_SPEED_UP_MIN := 6.0
+const DEBRIS_SPEED_UP_MAX := 12.0
+## Гравитация визуала кусков (без физики), м/с².
+const DEBRIS_GRAVITY := 20.0
+## Высота, на которой кусок земли ложится на землю, м.
+const DEBRIS_GROUND_Y := 0.05
+## Жизнь лежащего куска (не больше остатка), с.
+const DEBRIS_REST_LIFETIME := 0.25
+## Цвет куска земли — тёмно-коричневый.
+const COLOR_DEBRIS := Color(0.28, 0.22, 0.16, 1.0)
 ## Размер пула осколков: один взрыв — до 20 искр, пул с запасом на несколько.
 const SHRAPNEL_POOL_SIZE := 200
 ## Коробка осколка: 0.1 × 0.1 м в сечении, 3 м длиной (ориентация — по vel).
@@ -164,6 +213,9 @@ const DUST_SIZE_JITTER := 0.2
 const DUST_ALPHA_START := 0.7
 ## Подъём облака пыли за жизнь, м (пыль «вспухает», а не висит на месте).
 const DUST_RISE := 1.5
+## Доля пути горизонтального разлёта облака за жизнь: vel * t * max_life * 0.6 —
+## облако тормозит, разлёт затухает. У обычной пыли vel нулевой.
+const DUST_SPREAD_FACTOR := 0.6
 ## Светлый песок пустоши; альфа задаётся отдельно (COLOR_DUST.a не используется).
 const COLOR_DUST := Color(0.72, 0.64, 0.50, 1.0)
 ## Сторона процедурной текстуры пыли (рыхлое пятно), пикселей.
@@ -240,9 +292,16 @@ var _shrapnel_fx: Array[Dictionary] = []
 ## Пул вспышек: MultiMesh + активные {"pos", "life", "max_life", "size", "roll"}.
 var _flash_multimesh: MultiMesh
 var _flashes: Array[Dictionary] = []
-## Пул пыли: MultiMesh + активные {"pos", "life", "max_life", "scale"}.
+## Пул пыли: MultiMesh + активные {"pos", "life", "max_life", "scale", "rise", "vel"}.
 var _dust_multimesh: MultiMesh
 var _dust: Array[Dictionary] = []
+## Пул огненных шаров взрыва: MultiMesh + активные {"pos", "life", "max_life", "roll"}.
+var _fire_multimesh: MultiMesh
+var _fire: Array[Dictionary] = []
+## Пул кусков земли взрыва: MultiMesh + активные
+## {"pos", "vel", "life", "max_life", "roll"}.
+var _debris_multimesh: MultiMesh
+var _debris: Array[Dictionary] = []
 ## Направление ветра карты в плоскости XZ (единичный вектор), кэш на бой:
 ## читается ОДИН раз из map_meta.json, а не каждый кадр.
 var _wind_dir_xz: Vector2 = Vector2.RIGHT
@@ -322,6 +381,10 @@ func _ensure_built() -> void:
 	# у PNG есть альфа-канал, фон прозрачный, additive не нужен.
 	_flash_multimesh = _build_billboard_pool(
 		"Flashes", FLASH_POOL_SIZE, _load_flash_texture(), false)
+	# --- ОГНЕННЫЙ ШАР ВЗРЫВА: плоский квад с процедурным мягким пятном; цвет
+	# (жёлто-белый → оранжево-красный) задаёт инстанс-цвет.
+	_fire_multimesh = _build_billboard_pool(
+		"ExplosionFire", FIRE_POOL_SIZE, _make_fire_texture(), false)
 	# --- ПЫЛЬ: квад с рыхлой текстурой облака; материал — ОБЩИЙ ShaderMaterial
 	# (сдвиг UV по ветру через INSTANCE_CUSTOM), а не StandardMaterial3D: см.
 	# DUST_SHADER_CODE. Обычная альфа, сквозь геометрию.
@@ -332,6 +395,9 @@ func _ensure_built() -> void:
 	_grenade_multimesh = _build_box_pool("Grenades", GRENADE_SIZE, GRENADE_POOL_SIZE)
 	_shrapnel_multimesh = _build_box_pool(
 		"Shrapnel", SHRAPNEL_SIZE, SHRAPNEL_POOL_SIZE)
+	# --- КУСКИ ЗЕМЛИ ВЗРЫВА: пул кубов, unshaded, цвет инстанса.
+	_debris_multimesh = _build_box_pool(
+		"ExplosionDebris", DEBRIS_SIZE, DEBRIS_POOL_SIZE)
 
 
 ## Пул плоских квадов: QuadMesh 1×1 м (реальный размер задаёт масштаб инстанса),
@@ -419,8 +485,9 @@ func _build_box_pool(node_name: String, mesh_size: Vector3, pool_size: int) -> M
 	return multimesh
 
 
-## Кадр: трассеры (полёт), вспышки (затухание), пыль (рост и затухание). Пустые
-## пулы не трогаем — в простое _process не делает ничего.
+## Кадр: трассеры (полёт), вспышки (затухание), пыль (рост и затухание),
+## огненный шар и куски земли взрыва. Пустые пулы не трогаем — в простое
+## _process не делает ничего.
 func _process(delta: float) -> void:
 	if not _shots.is_empty():
 		_tick_shots(delta)
@@ -428,6 +495,10 @@ func _process(delta: float) -> void:
 		_tick_flashes(delta)
 	if not _dust.is_empty():
 		_tick_dust(delta)
+	if not _fire.is_empty():
+		_tick_fire(delta)
+	if not _debris.is_empty():
+		_tick_debris(delta)
 	if not _grenades.is_empty():
 		_tick_grenades(delta)
 	if not _shrapnel_fx.is_empty():
@@ -468,8 +539,42 @@ func _tick_dust(delta: float) -> void:
 	_push_dust_transforms()
 
 
+## Кадр огненного шара взрыва: жизнь убывает, истёкшие сняты.
+func _tick_fire(delta: float) -> void:
+	for index in range(_fire.size() - 1, -1, -1):
+		var blob: Dictionary = _fire[index]
+		blob["life"] = float(blob.get("life", 0.0)) - delta
+		if float(blob["life"]) <= 0.0:
+			_fire.remove_at(index)
+	_push_fire_transforms()
+
+
+## Кадр кусков земли: простая формула без физики — pos += vel * delta,
+## vel.y -= 20 * delta; у земли (pos.y <= 0.05, vel.y < 0) кусок ложится:
+## pos.y = 0.05, vel = 0, жизнь не больше DEBRIS_REST_LIFETIME; далее life -= delta,
+## life <= 0 — кусок снят.
+func _tick_debris(delta: float) -> void:
+	for index in range(_debris.size() - 1, -1, -1):
+		var piece: Dictionary = _debris[index]
+		var position: Vector3 = piece.get("pos", Vector3.ZERO)
+		var velocity: Vector3 = piece.get("vel", Vector3.ZERO)
+		position += velocity * delta
+		velocity.y -= DEBRIS_GRAVITY * delta
+		if position.y <= DEBRIS_GROUND_Y and velocity.y < 0.0:
+			# Кусок лёг: останавливается, доживает короткий остаток и тает.
+			position.y = DEBRIS_GROUND_Y
+			velocity = Vector3.ZERO
+			piece["life"] = minf(float(piece.get("life", 0.0)), DEBRIS_REST_LIFETIME)
+		piece["pos"] = position
+		piece["vel"] = velocity
+		piece["life"] = float(piece.get("life", 0.0)) - delta
+		if float(piece["life"]) <= 0.0:
+			_debris.remove_at(index)
+	_push_debris_transforms()
+
+
 ## Кадр гранат: время растёт, t = time / flight_time. t >= 1 — граната дошла:
-## снята, в точке end — вспышка взрыва (два квада: 6 м и 3 м) и облако пыли.
+## снята, в точке end — взрыв в пустыне (огненный шар, столб пыли, куски земли).
 ## Иначе точка на прямой start → end, поднятая по дуге: в середине полёта граната
 ## выше прямой на GRENADE_ARC_HEIGHT * dist. Визуал летит сам — детонацию
 ## посчитала симуляция в момент выстрела, здесь только картинка.
@@ -482,7 +587,6 @@ func _tick_grenades(delta: float) -> void:
 			_grenades.remove_at(index)
 			var end: Vector3 = grenade.get("end", Vector3.ZERO)
 			_spawn_explosion(end)
-			_spawn_dust(end)
 	_push_grenade_transforms()
 
 
@@ -587,16 +691,21 @@ func dust_count() -> int:
 	return _dust.size()
 
 
-## Убрать трассеры, вспышки, пыль, гранаты и осколки (тесты/смена сцены).
+## Убрать трассеры, вспышки, пыль, огненный шар, куски земли, гранаты и осколки
+## (тесты/смена сцены).
 func clear_all() -> void:
 	_shots.clear()
 	_flashes.clear()
 	_dust.clear()
+	_fire.clear()
+	_debris.clear()
 	_grenades.clear()
 	_shrapnel_fx.clear()
 	_push_transforms()
 	_push_flash_transforms()
 	_push_dust_transforms()
+	_push_fire_transforms()
+	_push_debris_transforms()
 	_push_grenade_transforms()
 	_push_shrapnel_transforms()
 
@@ -624,8 +733,8 @@ func dust_pool_size() -> int:
 ## вытесняется САМАЯ СТАРАЯ вспышка (аллокаций нет). Угол поворота в плоскости
 ## билборда — СЛУЧАЙНЫЙ (randf() визуала, не RNG отряда): каждая вспышка
 ## «крутится» по-своему, одинаковых не бывает.
-## size/life — личные размер и время жизни: у выстрела умолчания (FLASH_SIZE,
-## FLASH_LIFETIME), у взрыва — EXPLOSION_FLASH_*.
+## size/life — личные размер и время жизни; у выстрела умолчания (FLASH_SIZE,
+## FLASH_LIFETIME).
 func _spawn_flash(point: Vector3, size: float = FLASH_SIZE,
 		life: float = FLASH_LIFETIME) -> void:
 	if _flash_multimesh == null:
@@ -642,29 +751,93 @@ func _spawn_flash(point: Vector3, size: float = FLASH_SIZE,
 	_push_flash_transforms()
 
 
-## Вспышка взрыва гранаты: два квада в точке детонации — внешний 6 м и внутренний
-## 3 м, оба живут EXPLOSION_FLASH_LIFETIME (0.35 с). Пыль рождает _spawn_dust.
+## ВЗРЫВ В ПУСТЫНЕ: огненный шар, столб пыли, куски земли.
+## Огненный шар — один квад-билборд (EXPLOSION_FIRE_LIFETIME), столб пыли —
+## EXPLOSION_DUST_PUFFS облаков (DUST_LIFETIME ± разброс), куски земли —
+## EXPLOSION_DEBRIS_COUNT коробок (DEBRIS_LIFETIME). Расчёт боя не трогаем:
+## это чистая картинка в точке детонации.
 func _spawn_explosion(point: Vector3) -> void:
-	_spawn_flash(point, EXPLOSION_FLASH_SIZE_OUTER, EXPLOSION_FLASH_LIFETIME)
-	_spawn_flash(point, EXPLOSION_FLASH_SIZE_INNER, EXPLOSION_FLASH_LIFETIME)
+	if _fire_multimesh != null:
+		while _fire.size() >= FIRE_POOL_SIZE:
+			_fire.remove_at(0)
+		_fire.append({
+			"pos": point,
+			"life": EXPLOSION_FIRE_LIFETIME,
+			"max_life": EXPLOSION_FIRE_LIFETIME,
+			"roll": randf() * TAU,
+		})
+		_push_fire_transforms()
+	_spawn_explosion_dust(point)
+	if _debris_multimesh == null:
+		return
+	for _i in range(EXPLOSION_DEBRIS_COUNT):
+		while _debris.size() >= DEBRIS_POOL_SIZE:
+			_debris.remove_at(0)
+		var azimuth := randf() * TAU
+		var horizontal := randf_range(DEBRIS_SPEED_XZ_MIN, DEBRIS_SPEED_XZ_MAX)
+		var upward := randf_range(DEBRIS_SPEED_UP_MIN, DEBRIS_SPEED_UP_MAX)
+		_debris.append({
+			"pos": point,
+			"vel": Vector3(cos(azimuth) * horizontal, upward, sin(azimuth) * horizontal),
+			"life": DEBRIS_LIFETIME,
+			"max_life": DEBRIS_LIFETIME,
+			"roll": randf() * TAU,
+		})
+	_push_debris_transforms()
 
 
-## Родить облако пыли в точке падения промаха. Пул фиксированный: при
-## переполнении вытесняется САМОЕ СТАРОЕ облако. Время жизни и размер — личные
-## (randf() визуала, НЕ RNG отряда): симуляция и расчёт боя не затрагиваются.
-func _spawn_dust(point: Vector3) -> void:
+## Столб пыли взрыва: EXPLOSION_DUST_PUFFS облаков вокруг точки. У каждого свой
+## сдвиг в круге радиуса EXPLOSION_DUST_RADIUS, своя жизнь (DUST_LIFETIME ±
+## разброс), свой масштаб (1.3 ± 0.3), подъём выше обычной пыли в 2.5 раза и свой
+## горизонтальный разлёт от центра (0.6–1.8 м/с).
+func _spawn_explosion_dust(point: Vector3) -> void:
+	for _i in range(EXPLOSION_DUST_PUFFS):
+		var offset_angle := randf() * TAU
+		var offset_radius := EXPLOSION_DUST_RADIUS * sqrt(randf())
+		var offset := Vector3(
+			cos(offset_angle) * offset_radius, 0.0, sin(offset_angle) * offset_radius)
+		var life := DUST_LIFETIME + randf_range(-DUST_LIFETIME_JITTER, DUST_LIFETIME_JITTER)
+		var scale := EXPLOSION_DUST_SCALE + randf_range(
+			-EXPLOSION_DUST_SCALE_JITTER, EXPLOSION_DUST_SCALE_JITTER)
+		var spread_angle := randf() * TAU
+		var spread_speed := randf_range(EXPLOSION_DUST_SPEED_MIN, EXPLOSION_DUST_SPEED_MAX)
+		var velocity := Vector3(
+			cos(spread_angle) * spread_speed, 0.0, sin(spread_angle) * spread_speed)
+		_append_dust(point + offset, life, scale,
+			DUST_RISE * EXPLOSION_DUST_RISE_FACTOR, velocity)
+	_push_dust_transforms()
+
+
+## Добавить облако пыли в пул: при переполнении вытесняется САМОЕ СТАРОЕ
+## (аллокаций нет). rise — подъём облака за жизнь, vel — горизонтальный разлёт:
+## у обычной пыли умолчания (DUST_RISE, Vector3.ZERO), у столба взрыва — свои.
+func _append_dust(point: Vector3, life: float, scale: float,
+		rise: float, velocity: Vector3) -> void:
 	if _dust_multimesh == null:
 		return
 	while _dust.size() >= DUST_POOL_SIZE:
 		_dust.remove_at(0)
-	var life := DUST_LIFETIME + randf_range(-DUST_LIFETIME_JITTER, DUST_LIFETIME_JITTER)
-	var scale := 1.0 + randf_range(-DUST_SIZE_JITTER, DUST_SIZE_JITTER)
 	_dust.append({
 		"pos": point,
 		"life": life,
 		"max_life": life,
 		"scale": scale,
+		"rise": rise,
+		"vel": velocity,
 	})
+
+
+## Родить облако пыли в точке падения промаха. Пул фиксированный: при
+## переполнении вытесняется САМОЕ СТАРОЕ облако. Время жизни и размер — личные
+## (randf() визуала, НЕ RNG отряда): симуляция и расчёт боя не затрагиваются.
+## Подъём и разлёт — умолчания обычной пыли (rise = DUST_RISE, vel = 0): облако
+## стоит на месте и вспухает вверх, как раньше.
+func _spawn_dust(point: Vector3) -> void:
+	if _dust_multimesh == null:
+		return
+	var life := DUST_LIFETIME + randf_range(-DUST_LIFETIME_JITTER, DUST_LIFETIME_JITTER)
+	var scale := 1.0 + randf_range(-DUST_SIZE_JITTER, DUST_SIZE_JITTER)
+	_append_dust(point, life, scale, DUST_RISE, Vector3.ZERO)
 	_push_dust_transforms()
 
 
@@ -783,6 +956,24 @@ func _load_flash_texture() -> Texture2D:
 	return texture
 
 
+## Процедурная текстура огненного шара: мягкое круглое пятно — ярко в центре,
+## плавный спад к краю, край прозрачный (альфа-канал). RGB — белый, цвет задаёт
+## инстанс-цвет (жёлто-белый → оранжево-красный). Детерминирована: от запуска к
+## запуску одинакова.
+func _make_fire_texture() -> ImageTexture:
+	var size := FIRE_TEX_SIZE
+	var image := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
+	var half := float(size) * 0.5
+	for y in range(size):
+		for x in range(size):
+			var px := (float(x) + 0.5 - half) / half
+			var py := (float(y) + 0.5 - half) / half
+			var radius := sqrt(px * px + py * py)
+			var alpha := pow(clampf(1.0 - radius, 0.0, 1.0), FIRE_TEX_SOFTNESS)
+			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, clampf(alpha, 0.0, 1.0)))
+	return ImageTexture.create_from_image(image)
+
+
 ## Процедурная текстура пыли: НЕ ровный круг, а рыхлое неровное пятно из нескольких
 ## сливающихся пятен (шум рвёт контур) в альфе. Цвет даёт инстанс-цвет (COLOR_DUST),
 ## поэтому квадрата и ровного края не видно — облако пустоши выглядит рыхлым.
@@ -884,7 +1075,7 @@ func _quad_transform_rolled(point: Vector3, size: float, roll: float) -> Transfo
 		Basis(planar.x * size, planar.y * size, planar.z * size), point)
 
 
-## Трансформы вспышек: ЛИЧНЫЙ размер (size, у взрыва 6 м и 3 м), случайный доворот
+## Трансформы вспышек: ЛИЧНЫЙ размер (size), случайный доворот
 ## в плоскости билборда, альфа гаснет к концу ЛИЧНОЙ жизни (max_life).
 func _push_flash_transforms() -> void:
 	if _flash_multimesh == null:
@@ -903,6 +1094,31 @@ func _push_flash_transforms() -> void:
 		var colour := COLOR_FLASH
 		colour.a = ratio
 		_flash_multimesh.set_instance_color(index, colour)
+
+
+## Трансформы огненного шара взрыва: t = доля прожитой жизни; размер растёт
+## EXPLOSION_FIRE_SIZE_START → EXPLOSION_FIRE_SIZE_END, цвет — от жёлто-белого к
+## оранжево-красному, альфа = (1 − t)², шар поднимается на 0.6 + 1.4 * t м.
+## Ориентация — билборд с личным доворотом roll (как у вспышки).
+func _push_fire_transforms() -> void:
+	if _fire_multimesh == null:
+		return
+	var count := _fire.size()
+	_fire_multimesh.visible_instance_count = count
+	for index in range(count):
+		var blob: Dictionary = _fire[index]
+		var max_life := maxf(float(blob.get("max_life", EXPLOSION_FIRE_LIFETIME)), 0.001)
+		var t := clampf(1.0 - float(blob.get("life", 0.0)) / max_life, 0.0, 1.0)
+		var size := lerpf(EXPLOSION_FIRE_SIZE_START, EXPLOSION_FIRE_SIZE_END, t)
+		var colour := EXPLOSION_FIRE_COLOR_START.lerp(EXPLOSION_FIRE_COLOR_END, t)
+		colour.a = (1.0 - t) * (1.0 - t)
+		var base: Vector3 = blob.get("pos", Vector3.ZERO)
+		var pos := base + Vector3(0.0,
+			EXPLOSION_FIRE_LIFT_START + EXPLOSION_FIRE_LIFT_END * t, 0.0)
+		var roll := float(blob.get("roll", 0.0))
+		_fire_multimesh.set_instance_transform(
+			index, _quad_transform_rolled(pos, size, roll))
+		_fire_multimesh.set_instance_color(index, colour)
 
 
 ## Точка гранаты на доле полёта t: прямая start → end, поднятая по дуге
@@ -970,6 +1186,38 @@ func _push_shrapnel_transforms() -> void:
 		_shrapnel_multimesh.set_instance_color(index, COLOR_SHRAPNEL)
 
 
+## Трансформы кусков земли: положение — pos (его ведёт _tick_debris), ориентация —
+## по vel (длина — по оси Z, её задаёт меш DEBRIS_SIZE). Кусок лёг (vel нулевой) —
+## фиксированный случайный поворот вокруг вертикали из личного roll. Цвет —
+## тёмно-коричневый COLOR_DEBRIS, альфа гаснет к концу жизни (life / max_life).
+func _push_debris_transforms() -> void:
+	if _debris_multimesh == null:
+		return
+	var count := _debris.size()
+	_debris_multimesh.visible_instance_count = count
+	for index in range(count):
+		var piece: Dictionary = _debris[index]
+		var point: Vector3 = piece.get("pos", Vector3.ZERO)
+		var velocity: Vector3 = piece.get("vel", Vector3.ZERO)
+		var direction := velocity.normalized()
+		var basis: Basis
+		if direction.length() < 0.001:
+			# Кусок лежит: случайный, но зафиксированный в элементе поворот.
+			basis = Basis(Vector3.UP, float(piece.get("roll", 0.0)))
+		else:
+			var right := direction.cross(Vector3.UP)
+			if right.length() < 0.001:
+				right = Vector3.RIGHT
+			right = right.normalized()
+			var up := right.cross(direction).normalized()
+			basis = Basis(right, up, direction)
+		_debris_multimesh.set_instance_transform(index, Transform3D(basis, point))
+		var max_life := maxf(float(piece.get("max_life", DEBRIS_LIFETIME)), 0.001)
+		var colour := COLOR_DEBRIS
+		colour.a = clampf(float(piece.get("life", 0.0)) / max_life, 0.0, 1.0)
+		_debris_multimesh.set_instance_color(index, colour)
+
+
 ## Трансформы пыли — ПЕРЕСЧИТЫВАЮТСЯ КАЖДЫЙ КАДР (t = доля прожитой жизни):
 ##   • ВСПУХАНИЕ (0…0.15): быстрый рост размера, альфа до пика;
 ##   • ДЕРЖАНИЕ (0.15…0.55): размер растёт медленно, альфа держится;
@@ -980,6 +1228,9 @@ func _push_shrapnel_transforms() -> void:
 ## направлению ветра, вытягивание — по проекции ветра на плоскость билборда
 ## (правый край квада вытягивается вдоль ветра); сдвиг текстуры внутри квада —
 ## через INSTANCE_CUSTOM (см. DUST_SHADER_CODE).
+## Смещение облака: base + vel * t * max_life * 0.6 + (0, rise * t, 0) + снос ветра.
+## rise и vel — личные поля облака (у обычной пыли DUST_RISE и Vector3.ZERO, у
+## столба взрыва — подъём выше и горизонтальный разлёт от центра).
 func _push_dust_transforms() -> void:
 	if _dust_multimesh == null:
 		return
@@ -994,7 +1245,11 @@ func _push_dust_transforms() -> void:
 		var base: Vector3 = puff.get("pos", Vector3.ZERO)
 		# Снос: молодая пыль почти стоит, старую несёт быстрее.
 		var drift := _dust_drift_distance(t, max_life)
-		var pos := base + Vector3(wind.x * drift, DUST_RISE * t, wind.y * drift)
+		var rise := float(puff.get("rise", DUST_RISE))
+		var velocity: Vector3 = puff.get("vel", Vector3.ZERO)
+		# Горизонтальный разлёт затухает: путь vel * t * max_life * 0.6.
+		var spread := velocity * t * max_life * DUST_SPREAD_FACTOR
+		var pos := base + spread + Vector3(wind.x * drift, rise * t, wind.y * drift)
 		# Размер по фазам: рывок на вспухании, медленный набор, добор на развеивании.
 		var size := lerpf(DUST_SIZE_START, DUST_SIZE_END, _dust_growth(t)) * scale
 		# Альфа: до пика на вспухании, держится, затем плавно к нулю.
