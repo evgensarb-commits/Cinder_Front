@@ -25,9 +25,13 @@ extends RefCounted
 ##     карточки, бросается ОДИН раз после выстрела (поле _pause), фаза 1.
 ##     Отсчёт идёт С МОМЕНТА ВЫСТРЕЛА: время полёта в паузу не входит, летящая
 ##     граната взрывается в _tick_flight независимо от цикла.
-##  5) ПРИСТРЕЛКА — ЛИЧНАЯ у сержанта-стрелка: шанс попадания считает
-##     InfantryFire.gunner_hit_chance (его завершённые очереди), здесь своего
-##     счётчика выстрелов нет.
+##  5) ПРИСТРЕЛКА — ЛИЧНАЯ по ВЫСТРЕЛАМ ИЗ ЭТОГО СТВОЛА: +ranging_step карточки
+##     за каждый завершённый выстрел до ranging_cap (при шаге 10 и капе 20 —
+##     полная пристрелка за 2 выстрела). Пункты считает get_ranging_points(),
+##     их передают в InfantryFire.gunner_hit_chance. Сброс — при смене
+##     отряда-цели и после ranging_lost_reset_s (data/combat.json) секунд без
+##     возможности стрелять по цели (нет цели/живых, цель дальше range_max, нет
+##     носителя). Сброс цикла (reset) пристрелку НЕ трогает.
 ##  6) ТОЧКА ПОПАДАНИЯ — прицельная точка aim (видимый боец цели, иначе центр):
 ##     попал — круг hit_spread карточки; промах — всегда вне круга отряда-цели с
 ##     запасом hit_spread, тем дальше, чем сильнее промах (до miss_spread_max);
@@ -98,6 +102,16 @@ var _target = null
 ## боеприпаса (ракета или граната — источник чисел взрыва). Выстрел только
 ## кладёт сюда боеприпас; взрыв (урон) считает _tick_flight в момент прилёта.
 var _in_flight: Array[Dictionary] = []
+## ПРИСТРЕЛКА (пункт 5): счётчик выстрелов ствола; растёт в _launch после расхода
+## БК. Сброс цикла (reset) его НЕ трогает — это не сброс пристрелки.
+var _ranging_bursts: int = 0        # завершённые выстрелы из этого ствола
+## ПРАВИЛО ПОТЕРИ ЦЕЛИ: сколько секунд ПОДРЯД ствол не может стрелять по цели
+## (нет цели/живых, цель дальше range_max или нет носителя), с.
+var _lost_time: float = 0.0         # время «не может стрелять по цели», с
+var _lost_target = null             # отряд-цель, на котором копится таймер
+## Выдержка ПРАВИЛА ПОТЕРИ ЦЕЛИ, с (data/combat.json: ranging_lost_reset_s).
+## ≤ 0 — правило выключено: пристрелка сбрасывается только при смене цели.
+var _ranging_lost_reset_s: float = 0.0
 
 
 # ==========================================================================
@@ -123,6 +137,14 @@ func setup(squad, weapons, forced_id: String = ""):
 	_ammo = 0
 	_loadout.clear()
 	_ammo_max = 0
+	# ПРИСТРЕЛКА: новый цикл — счётчик выстрелов, таймер потери цели и цель, на
+	# которой он копится, с нуля. Выдержка — из общих правил боя (combat.json);
+	# ≤ 0 — правило потери цели выключено.
+	_ranging_bursts = 0
+	_lost_time = 0.0
+	_lost_target = null
+	_ranging_lost_reset_s = maxf(float(
+		DataLoader.load_combat_config().get("ranging_lost_reset_s", 0.0)), 0.0)
 	# Новый цикл не наследует гранаты прошлого (иначе взорвались бы не в срок).
 	_in_flight.clear()
 	var roster: Array[Dictionary] = squad.soldiers_data()
@@ -207,6 +229,15 @@ func get_ammo_max() -> int:
 	return _ammo_max
 
 
+## ПРИСТРЕЛКА ствола в ПУНКТАХ процента: min(завершённых выстрелов этого ствола ×
+## ranging_step, ranging_cap) карточки ствола (_card). Личная — по выстрелам ИЗ
+## ЭТОГО ствола, от винтовочных очередей бойца не зависит.
+func get_ranging_points() -> float:
+	var step := maxf(float(_card.get("ranging_step", 0.0)), 0.0)
+	var cap := maxf(float(_card.get("ranging_cap", 0.0)), 0.0)
+	return minf(float(_ranging_bursts) * step, cap)
+
+
 ## Выбрать тип ракеты боезапаса (id из default_loadout). false — такого ключа в
 ## боезапасе нет (у ствола без боезапаса по типам — тоже false).
 func set_selected_rocket(rocket_id: String) -> bool:
@@ -253,6 +284,8 @@ func has_grenade_launcher() -> bool:
 
 
 ## Сброс цикла: наведение заново, цель забыта. БК не трогается.
+## Пристрелка (_ranging_bursts) и таймер её потери цели (пункт 5) НЕ сбрасываются:
+## сброс цикла — не сброс пристрелки.
 func reset() -> void:
 	_phase = PHASE_AIM
 	_timer = 0.0
@@ -280,17 +313,31 @@ func tick(squad, fire, delta: float) -> void:
 		return
 	# 3: носитель — первый живой включённый боец с этим оружием.
 	var gunner: int = _find_gunner(squad)
+	var target = fire.get_target_squad()
+	# ПРАВИЛО ПОТЕРИ ЦЕЛИ (пункт 5): ствол не может стрелять по цели, если нет
+	# носителя, нет цели/живых бойцов или цель дальше range_max карточки. Таймер
+	# копится на одном отряде-цели (_lost_target); выдержка — из data/combat.json.
+	var lost: bool = gunner < 0 \
+		or target == null or not is_instance_valid(target) \
+		or not target.has_alive_soldiers() \
+		or squad.flat_distance(squad.soldier_position(gunner),
+			target.get_center()) > _range_max()
+	_tick_lost_target(target, lost, delta)
 	if gunner < 0:
 		reset()
 		return
-	var target = fire.get_target_squad()
 	# 4: цели нет или в ней нет живых — цикл с нуля.
 	if target == null or not is_instance_valid(target) \
 			or not target.has_alive_soldiers():
 		reset()
 		return
-	# 5: смена цели-отряда — наведение заново.
+	# 5: смена цели-отряда — наведение заново. Старая цель была (не null) —
+	# ЛИЧНАЯ пристрелка этого ствола в ноль (пункт 5); потеря и повторное
+	# появление цели (старая — null) пристрелку не сбрасывают: её сбрасывает
+	# только выдержка потери цели.
 	if target != _target:
+		if _target != null:
+			_ranging_bursts = 0
 		_phase = PHASE_AIM
 		_timer = 0.0
 		_target = target
@@ -319,6 +366,25 @@ func tick(squad, fire, delta: float) -> void:
 	if _timer >= _pause:
 		_phase = PHASE_AIM
 		_timer = 0.0
+
+
+## ПРАВИЛО ПОТЕРИ ЦЕЛИ (пункт 5): таймер «ствол не может стрелять по цели»
+## копится на одном отряде-цели. Отряд-цель сменился (включая потерю и повторное
+## появление) — таймер с нуля. lost — ствол СЕЙЧАС не может стрелять по цели (нет
+## носителя, нет цели/живых, цель дальше range_max): таймер растёт, иначе — с
+## нуля. Таймер достиг ranging_lost_reset_s (data/combat.json) — пристрелка
+## ствола в ноль и таймер с нуля; выдержка ≤ 0 — правило выключено.
+func _tick_lost_target(target, lost: bool, delta: float) -> void:
+	if target != _lost_target:
+		_lost_target = target
+		_lost_time = 0.0
+	if not lost or _ranging_lost_reset_s <= 0.0:
+		_lost_time = 0.0
+		return
+	_lost_time += delta
+	if _lost_time >= _ranging_lost_reset_s:
+		_ranging_bursts = 0
+		_lost_time = 0.0
 
 
 # ==========================================================================
@@ -397,9 +463,11 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 			best_distance = distance
 			aim = point
 
-	# Шанс попадания — ЛИЧНАЯ пристрелка сержанта-стрелка (InfantryFire): карточка
-	# ствола этого экземпляра (_weapon_id) — у каждого ствола своя.
-	var chance: float = fire.gunner_hit_chance(squad, gunner, aim, _weapon_id)
+	# Шанс попадания — ЛИЧНАЯ пристрелка гранатомётчика по ВЫСТРЕЛАМ ИЗ ЭТОГО
+	# ствола (GrenadeFire.get_ranging_points), а не по винтовочным очередям
+	# бойца; карточка ствола этого экземпляра (_weapon_id) — у каждого ствола своя.
+	var chance: float = fire.gunner_hit_chance(squad, gunner, aim, _weapon_id,
+		get_ranging_points())
 	var roll: float = squad.rng().randf_range(0.0, 100.0)
 	# Направление на прицельную точку в плоскости XZ.
 	var flat := Vector3(aim.x - position.x, 0.0, aim.z - position.z)
@@ -444,6 +512,8 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 		_ammo -= 1
 	else:
 		_loadout[rocket_id] = maxi(int(_loadout.get(rocket_id, 0)) - 1, 0)
+	# ПРИСТРЕЛКА (пункт 5): выстрел из этого ствола завершён — +1 к счётчику.
+	_ranging_bursts += 1
 	squad.ammo_changed.emit()
 	# Полёт: время из баллистического решения; решения нет — прежний расчёт по
 	# начальной скорости боеприпаса карточки.

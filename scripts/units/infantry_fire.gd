@@ -1445,19 +1445,22 @@ func _mg_ranging() -> float:
 
 
 # ==========================================================================
-# ГРАНАТОМЁТ — шанс попадания (пристрелка ЛИЧНАЯ у сержанта-стрелка)
+# ГРАНАТОМЁТ — шанс попадания (пристрелка ЛИЧНАЯ у гранатомётчика)
 # ==========================================================================
 
 ## Шанс попадания гранатой/ракетой в точку target_point, пункты 0..100: та же
 ## формула, что у стрелков (_accuracy_percent), по карточке СТВОЛА weapon_id.
-## Пристрелка — ЛИЧНАЯ у носителя (gunner_index): его завершённые очереди, как у
-## стрелков. Несколько стволов в отряде — карточка берётся по id ствола.
+## Пристрелка — ЛИЧНАЯ у гранатомётчика по ВЫСТРЕЛАМ ИЗ ЭТОГО СТВОЛА
+## (GrenadeFire.get_ranging_points), а не по винтовочным очередям бойца:
+## ranging_points >= 0.0 — готовые пункты пристрелки ствола (передаёт
+## GrenadeFire); ranging_points < 0.0 — прежнее поведение (пристрелка бойца по
+## его очередям). Несколько стволов в отряде — карточка берётся по id ствола.
 func gunner_hit_chance(squad, gunner_index: int, target_point: Vector3,
-		weapon_id: String = "") -> float:
+		weapon_id: String = "", ranging_points: float = -1.0) -> float:
 	var distance: float = squad.flat_distance(
 		squad.soldier_position(gunner_index), target_point)
 	var percent: float = _accuracy_percent(squad, _shooter_accuracy(squad), distance,
-		gunner_index, _grenade_card(weapon_id))
+		gunner_index, _grenade_card(weapon_id), ranging_points)
 	return clampf(percent, 0.0, 100.0)
 
 
@@ -1572,10 +1575,16 @@ static func _is_tracer_round(round_index: int) -> bool:
 ## оружия отряда (обратная совместимость существующих вызовов). Дополнительно:
 ## штраф за ДВИЖУЩУЮСЯ цель (MOVING_TARGET_PENALTY) — общий для всех стволов,
 ## складывается со штрафом за собственное движение.
+## ranging_override >= 0.0 — готовые пункты пристрелки (гранатомёт: выстрелы из
+## ЕГО ствола, GrenadeFire.get_ranging_points) вместо _shooter_ranging стрелка;
+## < 0.0 — прежнее поведение (пристрелка по очередям бойца).
 func _accuracy_percent(squad, base_points: float, distance: float,
-		shooter_index: int, card: Dictionary = {}) -> float:
+		shooter_index: int, card: Dictionary = {},
+		ranging_override: float = -1.0) -> float:
 	var shooter_card: Dictionary = _rifle if card.is_empty() else card
-	var percent := base_points + _shooter_ranging(shooter_index, shooter_card)
+	var ranging := ranging_override if ranging_override >= 0.0 \
+		else _shooter_ranging(shooter_index, shooter_card)
+	var percent := base_points + ranging
 	percent += range_bonus_points(distance, shooter_card)
 	# Пункт 6: move = move_penalty, если отряд движется.
 	if squad.is_moving():
