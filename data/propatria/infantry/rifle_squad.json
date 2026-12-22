@@ -59,7 +59,7 @@
     0.32
   ],
   "soldiers": [
-    { "id": "sold_01", "name": "Боец 01", "rank": "placeholder", "role": "sergeant", "weapons": ["m2a1"] },
+    { "id": "sold_01", "name": "Боец 01", "rank": "placeholder", "role": "sergeant", "weapons": ["m2a1", "propatria_m200"] },
     { "id": "sold_02", "name": "Боец 02", "rank": "placeholder", "role": "mg_gunner_1", "key_role": "mg_gunner", "weapons": ["propatria_mg"] },
     { "id": "sold_03", "name": "Боец 04", "rank": "placeholder", "role": "marksman", "key_role": "marksman", "weapons": ["propatria_marksman_rifle"] },
     { "id": "sold_04", "name": "Боец 05", "rank": "placeholder", "role": "lat_1", "key_role": "lat", "weapons": ["m2a1", "propatria_law"] },
