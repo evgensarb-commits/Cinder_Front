@@ -1215,7 +1215,8 @@ func _mg_tile() -> Dictionary:
 
 ## v20: сетка оружейных плиток внутри W×Hc (без скролла).
 ## 1 — вся; 2 — две равные половины; 3 — две половины сверху + одна
-## на всю ширину снизу; 4 — четверти 2×2; N≥5 — 3 колонки, row-major снизу.
+## на всю ширину снизу; 4 — четверти 2×2; N≥5 — ряды по 3 сверху вниз;
+## последний ряд занимает всю ширину (2 → по половине, 1 → вся ширина).
 func _modern_weapon_tiles(n: int, w: float, h: float) -> Dictionary:
 	var rects: Array = []
 	var seps: Array = []
@@ -1247,25 +1248,23 @@ func _modern_weapon_tiles(n: int, w: float, h: float) -> Dictionary:
 		seps.append(Rect2(tw, 0.0, 1.0, h))
 		seps.append(Rect2(0.0, th, w, 1.0))
 	else:
-		var cols := 3
-		var rows := int(ceil(float(n) / float(cols)))
-		var tw := (w - float(cols - 1)) / float(cols)
+		# N≥5: ряды по 3 сверху вниз; последний ряд занимает всю ширину.
+		var rows := int(ceil(n / 3.0))
 		var th := (h - float(rows - 1)) / float(rows)
-		for i in n:
-			var row := i / cols
-			var col := i % cols
-			var x := float(col) * (tw + 1.0)
-			var y := h - float(row + 1) * th - float(row)
-			rects.append(Rect2(x, y, tw, th))
 		for row in rows:
-			var y_row := h - float(row + 1) * th - float(row)
-			for col in range(cols - 1):
-				var idx := row * cols + col
-				if idx + 1 < n:
-					var sx := float(col) * (tw + 1.0) + tw
-					seps.append(Rect2(sx, y_row, 1.0, th))
+			var k := 3
+			if row == rows - 1:
+				k = n - 3 * (rows - 1)
+			var tw := (w - float(k - 1)) / float(k)
+			var y := float(row) * (th + 1.0)
+			for col in k:
+				var x := float(col) * (tw + 1.0)
+				rects.append(Rect2(x, y, tw, th))
+			for col in range(k - 1):
+				var sx := float(col) * (tw + 1.0) + tw
+				seps.append(Rect2(sx, y, 1.0, th))
 			if row + 1 < rows:
-				seps.append(Rect2(0.0, y_row - 1.0, w, 1.0))
+				seps.append(Rect2(0.0, y + th, w, 1.0))
 	return {"rects": rects, "seps": seps}
 
 
