@@ -90,6 +90,8 @@ func register_squad(squad: InfantrySquad) -> void:
 		squad.fire.director = self
 	if shot_fx != null and not squad.round_fired.is_connected(_on_round_fired):
 		squad.round_fired.connect(_on_round_fired)
+	if shot_fx != null and not squad.grenade_thrown.is_connected(_on_grenade_thrown):
+		squad.grenade_thrown.connect(_on_grenade_thrown)
 
 
 func unregister_squad(squad: InfantrySquad) -> void:
@@ -99,6 +101,8 @@ func unregister_squad(squad: InfantrySquad) -> void:
 	# объект осталась бы висеть и звала визуал по мёртвому отряду).
 	if is_instance_valid(squad) and squad.round_fired.is_connected(_on_round_fired):
 		squad.round_fired.disconnect(_on_round_fired)
+	if is_instance_valid(squad) and squad.grenade_thrown.is_connected(_on_grenade_thrown):
+		squad.grenade_thrown.disconnect(_on_grenade_thrown)
 	_squads.erase(squad)
 
 
@@ -153,6 +157,14 @@ func _on_round_fired(from_point: Vector3, to_point: Vector3, hit: bool,
 			target_radius, tracer)
 
 
+## Визуал гранаты AG-71: полёт start → end за flight_time. Детонацию посчитала
+## симуляция в момент выстрела — здесь только картинка (дуга, взрыв, пыль).
+func _on_grenade_thrown(from_point: Vector3, to_point: Vector3,
+		flight_time: float) -> void:
+	if shot_fx != null and is_instance_valid(shot_fx):
+		shot_fx.show_grenade(from_point, to_point, flight_time)
+
+
 ## Выкинуть освобождённые отряды (сцена/тест удалили узел).
 func _prune() -> void:
 	for index in range(_squads.size() - 1, -1, -1):
@@ -172,6 +184,9 @@ func _prune() -> void:
 func add_shrapnel(list: Array) -> void:
 	for element in list:
 		_shrapnel.append(element)
+	# Визуал осколков: короткие белые искры в пуле трассеров (другая длина — свой пул).
+	if shot_fx != null and is_instance_valid(shot_fx):
+		shot_fx.show_shrapnel(list)
 
 
 ## ШАГ ОСКОЛКОВ: летят по прямой, гаснут о стены/землю и о живых бойцов.

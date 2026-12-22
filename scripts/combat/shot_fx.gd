@@ -96,6 +96,36 @@ const MAX_FLIGHT_RANGE := 400.0
 const MG_WEAPON_TYPE := "mg"
 
 # ==========================================================================
+# ГРАНАТА (AG-71) И ОСКОЛКИ ВЗРЫВА
+# ==========================================================================
+
+## Размер пула гранат (одновременных гранат в полёте на экране). Своё число —
+## гранат в воздухе на порядок меньше пуль, пул снарядов трассеров был бы велик.
+const GRENADE_POOL_SIZE := 16
+## Коробка гранаты: 0.5 × 0.5 м в сечении и 4 м длиной — жирный короткий отрезок
+## (длина меша задана по оси Z, масштаб инстанса её не трогает).
+const GRENADE_SIZE := Vector3(0.5, 0.5, 4.0)
+## Доля подъёма дуги от дистанции: p.y += GRENADE_ARC_HEIGHT * dist * 4 * t * (1 - t),
+## поэтому в середине полёта граната выше прямой на GRENADE_ARC_HEIGHT * dist.
+const GRENADE_ARC_HEIGHT := 0.1
+## Цвет гранаты — тёплый жёлтый, как у попадания трассера.
+const COLOR_GRENADE := COLOR_HIT
+## Вспышка ВЗРЫВА: внешний квад EXPLOSION_FLASH_SIZE_OUTER и внутренний
+## EXPLOSION_FLASH_SIZE_INNER живут EXPLOSION_FLASH_LIFETIME — короче следа нет,
+## это «взрыв», а не вспышка ствола.
+const EXPLOSION_FLASH_LIFETIME := 0.35
+const EXPLOSION_FLASH_SIZE_OUTER := 6.0
+const EXPLOSION_FLASH_SIZE_INNER := 3.0
+## Размер пула осколков: один взрыв — до 20 искр, пул с запасом на несколько.
+const SHRAPNEL_POOL_SIZE := 200
+## Коробка осколка: 0.1 × 0.1 м в сечении, 3 м длиной (ориентация — по vel).
+const SHRAPNEL_SIZE := Vector3(0.1, 0.1, 3.0)
+## Время жизни осколка на экране, с: короткая искра, а не трассер.
+const SHRAPNEL_LIFETIME := 0.1
+## Цвет осколка — белый: искры не спорят цветом с трассером.
+const COLOR_SHRAPNEL := Color(1.0, 1.0, 1.0, 1.0)
+
+# ==========================================================================
 # ВСПЫШКА ВЫСТРЕЛА (огневая «ромашка» у ствола)
 # ==========================================================================
 
@@ -201,7 +231,13 @@ var _camera: Camera3D = null
 ## Камеру искали и не нашли (или кэш ещё пуст): повторный поиск раз в N вспышек,
 ## чтобы не дёргать вьюпорт на каждый выстрел.
 var _camera_probe: int = 0
-## Пул вспышек: MultiMesh + активные {"pos", "life"}.
+## Пул гранат (AG-71): MultiMesh + активные {"start", "end", "time", "flight_time"}.
+var _grenade_multimesh: MultiMesh
+var _grenades: Array[Dictionary] = []
+## Пул осколков взрыва: MultiMesh + активные {"pos", "vel", "life"}.
+var _shrapnel_multimesh: MultiMesh
+var _shrapnel_fx: Array[Dictionary] = []
+## Пул вспышек: MultiMesh + активные {"pos", "life", "max_life", "size", "roll"}.
 var _flash_multimesh: MultiMesh
 var _flashes: Array[Dictionary] = []
 ## Пул пыли: MultiMesh + активные {"pos", "life", "max_life", "scale"}.
@@ -292,6 +328,10 @@ func _ensure_built() -> void:
 	var dust_texture := _make_dust_texture()
 	_dust_multimesh = _build_billboard_pool(
 		"Dust", DUST_POOL_SIZE, dust_texture, false, _make_dust_material(dust_texture))
+	# --- ГРАНАТА и ОСКОЛКИ: два пула кубов (unshaded, цвета инстансов, без теней).
+	_grenade_multimesh = _build_box_pool("Grenades", GRENADE_SIZE, GRENADE_POOL_SIZE)
+	_shrapnel_multimesh = _build_box_pool(
+		"Shrapnel", SHRAPNEL_SIZE, SHRAPNEL_POOL_SIZE)
 
 
 ## Пул плоских квадов: QuadMesh 1×1 м (реальный размер задаёт масштаб инстанса),
@@ -346,6 +386,39 @@ func _build_billboard_pool(node_name: String, pool_size: int, texture: Texture2D
 	return multimesh
 
 
+## Пул отрезков (BoxMesh) — по образцу пула трассеров: unshaded-материал с
+## vertex_color_use_as_albedo, топ-левел (мировые координаты), без теней и без
+## теста глубины. Размер задан МЕШЕМ (длина — по оси Z), масштаб инстанса длину
+## не меняет: базис ортогональный, единичный.
+func _build_box_pool(node_name: String, mesh_size: Vector3, pool_size: int) -> MultiMesh:
+	var mesh := BoxMesh.new()
+	mesh.size = mesh_size
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.vertex_color_use_as_albedo = true
+	material.albedo_color = Color.WHITE
+	material.disable_receive_shadows = true
+	material.no_depth_test = true
+	mesh.material = material
+
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_colors = true
+	multimesh.mesh = mesh
+	# ФИКСИРОВАННЫЙ размер пула — задаётся один раз и больше не меняется.
+	multimesh.instance_count = pool_size
+
+	var instance := MultiMeshInstance3D.new()
+	instance.name = node_name
+	instance.multimesh = multimesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	instance.top_level = true
+	add_child(instance)
+	multimesh.visible_instance_count = 0
+	return multimesh
+
+
 ## Кадр: трассеры (полёт), вспышки (затухание), пыль (рост и затухание). Пустые
 ## пулы не трогаем — в простое _process не делает ничего.
 func _process(delta: float) -> void:
@@ -355,6 +428,10 @@ func _process(delta: float) -> void:
 		_tick_flashes(delta)
 	if not _dust.is_empty():
 		_tick_dust(delta)
+	if not _grenades.is_empty():
+		_tick_grenades(delta)
+	if not _shrapnel_fx.is_empty():
+		_tick_shrapnel(delta)
 
 
 ## Кадр трассеров: каждая голова летит вперёд на speed * delta; хвост прошёл конец
@@ -389,6 +466,35 @@ func _tick_dust(delta: float) -> void:
 		if float(puff["life"]) <= 0.0:
 			_dust.remove_at(index)
 	_push_dust_transforms()
+
+
+## Кадр гранат: время растёт, t = time / flight_time. t >= 1 — граната дошла:
+## снята, в точке end — вспышка взрыва (два квада: 6 м и 3 м) и облако пыли.
+## Иначе точка на прямой start → end, поднятая по дуге: в середине полёта граната
+## выше прямой на GRENADE_ARC_HEIGHT * dist. Визуал летит сам — детонацию
+## посчитала симуляция в момент выстрела, здесь только картинка.
+func _tick_grenades(delta: float) -> void:
+	for index in range(_grenades.size() - 1, -1, -1):
+		var grenade: Dictionary = _grenades[index]
+		grenade["time"] = float(grenade.get("time", 0.0)) + delta
+		var flight_time := maxf(float(grenade.get("flight_time", 0.001)), 0.001)
+		if float(grenade["time"]) / flight_time >= 1.0:
+			_grenades.remove_at(index)
+			var end: Vector3 = grenade.get("end", Vector3.ZERO)
+			_spawn_explosion(end)
+			_spawn_dust(end)
+	_push_grenade_transforms()
+
+
+## Кадр осколков: короткие белые искры гаснут по времени жизни
+## (SHRAPNEL_LIFETIME), положение фиксировано, ориентация — по vel.
+func _tick_shrapnel(delta: float) -> void:
+	for index in range(_shrapnel_fx.size() - 1, -1, -1):
+		var spark: Dictionary = _shrapnel_fx[index]
+		spark["life"] = float(spark.get("life", 0.0)) - delta
+		if float(spark["life"]) <= 0.0:
+			_shrapnel_fx.remove_at(index)
+	_push_shrapnel_transforms()
 
 
 ## Запустить ОДИН выстрел «стрелок → цель» + вспышку у его старта. hit — цвет и
@@ -432,6 +538,41 @@ func show_shot(from_point: Vector3, to_point: Vector3, hit: bool,
 	_push_transforms()
 
 
+## Запустить гранату «стрелок → точка»: визуал летит сам, время полёта задано
+## расчётом (flight_time). Пул фиксированный: при переполнении вытесняется САМАЯ
+## СТАРАЯ граната. Детонацию здесь не считаем — её уже посчитала симуляция.
+func show_grenade(from_point: Vector3, to_point: Vector3, flight_time: float) -> void:
+	_ensure_built()
+	if _grenade_multimesh == null:
+		return
+	while _grenades.size() >= GRENADE_POOL_SIZE:
+		_grenades.remove_at(0)
+	_grenades.append({
+		"start": from_point,
+		"end": to_point,
+		"time": 0.0,
+		"flight_time": maxf(flight_time, 0.001),
+	})
+	_push_grenade_transforms()
+
+
+## Показать осколки взрыва: у каждого своя точка и скорость (расчёт дал список
+## {pos, vel, ...}). Короткая белая искра живёт SHRAPNEL_LIFETIME и не двигается.
+func show_shrapnel(list: Array) -> void:
+	_ensure_built()
+	if _shrapnel_multimesh == null:
+		return
+	for element in list:
+		while _shrapnel_fx.size() >= SHRAPNEL_POOL_SIZE:
+			_shrapnel_fx.remove_at(0)
+		_shrapnel_fx.append({
+			"pos": element.get("pos", Vector3.ZERO),
+			"vel": element.get("vel", Vector3.ZERO),
+			"life": SHRAPNEL_LIFETIME,
+		})
+	_push_shrapnel_transforms()
+
+
 func active_count() -> int:
 	return _shots.size()
 
@@ -446,14 +587,18 @@ func dust_count() -> int:
 	return _dust.size()
 
 
-## Убрать трассеры, вспышки и пыль (тесты/смена сцены).
+## Убрать трассеры, вспышки, пыль, гранаты и осколки (тесты/смена сцены).
 func clear_all() -> void:
 	_shots.clear()
 	_flashes.clear()
 	_dust.clear()
+	_grenades.clear()
+	_shrapnel_fx.clear()
 	_push_transforms()
 	_push_flash_transforms()
 	_push_dust_transforms()
+	_push_grenade_transforms()
+	_push_shrapnel_transforms()
 
 
 ## Размер пула трассеров (для самопроверки: активных больше пула быть не может).
@@ -479,17 +624,29 @@ func dust_pool_size() -> int:
 ## вытесняется САМАЯ СТАРАЯ вспышка (аллокаций нет). Угол поворота в плоскости
 ## билборда — СЛУЧАЙНЫЙ (randf() визуала, не RNG отряда): каждая вспышка
 ## «крутится» по-своему, одинаковых не бывает.
-func _spawn_flash(point: Vector3) -> void:
+## size/life — личные размер и время жизни: у выстрела умолчания (FLASH_SIZE,
+## FLASH_LIFETIME), у взрыва — EXPLOSION_FLASH_*.
+func _spawn_flash(point: Vector3, size: float = FLASH_SIZE,
+		life: float = FLASH_LIFETIME) -> void:
 	if _flash_multimesh == null:
 		return
 	while _flashes.size() >= FLASH_POOL_SIZE:
 		_flashes.remove_at(0)
 	_flashes.append({
 		"pos": point,
-		"life": FLASH_LIFETIME,
+		"life": life,
+		"max_life": maxf(life, 0.001),
+		"size": size,
 		"roll": randf() * TAU,
 	})
 	_push_flash_transforms()
+
+
+## Вспышка взрыва гранаты: два квада в точке детонации — внешний 6 м и внутренний
+## 3 м, оба живут EXPLOSION_FLASH_LIFETIME (0.35 с). Пыль рождает _spawn_dust.
+func _spawn_explosion(point: Vector3) -> void:
+	_spawn_flash(point, EXPLOSION_FLASH_SIZE_OUTER, EXPLOSION_FLASH_LIFETIME)
+	_spawn_flash(point, EXPLOSION_FLASH_SIZE_INNER, EXPLOSION_FLASH_LIFETIME)
 
 
 ## Родить облако пыли в точке падения промаха. Пул фиксированный: при
@@ -727,8 +884,8 @@ func _quad_transform_rolled(point: Vector3, size: float, roll: float) -> Transfo
 		Basis(planar.x * size, planar.y * size, planar.z * size), point)
 
 
-## Трансформы вспышек: размер FLASH_SIZE, случайный доворот в плоскости билборда,
-## альфа гаснет к концу жизни.
+## Трансформы вспышек: ЛИЧНЫЙ размер (size, у взрыва 6 м и 3 м), случайный доворот
+## в плоскости билборда, альфа гаснет к концу ЛИЧНОЙ жизни (max_life).
 func _push_flash_transforms() -> void:
 	if _flash_multimesh == null:
 		return
@@ -736,14 +893,81 @@ func _push_flash_transforms() -> void:
 	_flash_multimesh.visible_instance_count = count
 	for index in range(count):
 		var flash: Dictionary = _flashes[index]
-		var ratio := clampf(float(flash.get("life", 0.0)) / FLASH_LIFETIME, 0.0, 1.0)
+		var max_life := maxf(float(flash.get("max_life", FLASH_LIFETIME)), 0.001)
+		var ratio := clampf(float(flash.get("life", 0.0)) / max_life, 0.0, 1.0)
 		var pos: Vector3 = flash.get("pos", Vector3.ZERO)
 		var roll := float(flash.get("roll", 0.0))
+		var size := float(flash.get("size", FLASH_SIZE))
 		_flash_multimesh.set_instance_transform(
-			index, _quad_transform_rolled(pos, FLASH_SIZE, roll))
+			index, _quad_transform_rolled(pos, size, roll))
 		var colour := COLOR_FLASH
 		colour.a = ratio
 		_flash_multimesh.set_instance_color(index, colour)
+
+
+## Точка гранаты на доле полёта t: прямая start → end, поднятая по дуге
+## GRENADE_ARC_HEIGHT * dist * 4 * t * (1 − t) — в середине полёта подъём
+## наибольший, в концах нулевой.
+func _grenade_point(grenade: Dictionary, t: float) -> Vector3:
+	var start: Vector3 = grenade.get("start", Vector3.ZERO)
+	var end: Vector3 = grenade.get("end", Vector3.ZERO)
+	var point := start.lerp(end, t)
+	point.y += GRENADE_ARC_HEIGHT * start.distance_to(end) * 4.0 * t * (1.0 - t)
+	return point
+
+
+## Трансформы гранат: точка на дуге, базис — по направлению полёта (голова минус
+## текущая точка за малый шаг времени), длина — по оси Z (её задаёт меш).
+func _push_grenade_transforms() -> void:
+	if _grenade_multimesh == null:
+		return
+	var count := _grenades.size()
+	_grenade_multimesh.visible_instance_count = count
+	for index in range(count):
+		var grenade: Dictionary = _grenades[index]
+		var flight_time := maxf(float(grenade.get("flight_time", 0.001)), 0.001)
+		var t := clampf(float(grenade.get("time", 0.0)) / flight_time, 0.0, 1.0)
+		var point := _grenade_point(grenade, t)
+		var direction := _grenade_point(grenade, minf(t + 0.01, 1.0)) - point
+		if direction.length() < 0.001:
+			var start: Vector3 = grenade.get("start", Vector3.ZERO)
+			var end: Vector3 = grenade.get("end", Vector3.ZERO)
+			direction = end - start
+		if direction.length() < 0.001:
+			direction = Vector3.FORWARD
+		direction = direction.normalized()
+		var right := direction.cross(Vector3.UP)
+		if right.length() < 0.001:
+			right = Vector3.RIGHT
+		right = right.normalized()
+		var up := right.cross(direction).normalized()
+		_grenade_multimesh.set_instance_transform(
+			index, Transform3D(Basis(right, up, direction), point))
+		_grenade_multimesh.set_instance_color(index, COLOR_GRENADE)
+
+
+## Трансформы осколков: положение фиксировано (pos), ориентация — по vel
+## (длина — по оси Z, её задаёт меш 3 м).
+func _push_shrapnel_transforms() -> void:
+	if _shrapnel_multimesh == null:
+		return
+	var count := _shrapnel_fx.size()
+	_shrapnel_multimesh.visible_instance_count = count
+	for index in range(count):
+		var spark: Dictionary = _shrapnel_fx[index]
+		var point: Vector3 = spark.get("pos", Vector3.ZERO)
+		var velocity: Vector3 = spark.get("vel", Vector3.ZERO)
+		var direction := velocity.normalized()
+		if direction.length() < 0.001:
+			direction = Vector3.FORWARD
+		var right := direction.cross(Vector3.UP)
+		if right.length() < 0.001:
+			right = Vector3.RIGHT
+		right = right.normalized()
+		var up := right.cross(direction).normalized()
+		_shrapnel_multimesh.set_instance_transform(
+			index, Transform3D(Basis(right, up, direction), point))
+		_shrapnel_multimesh.set_instance_color(index, COLOR_SHRAPNEL)
 
 
 ## Трансформы пыли — ПЕРЕСЧИТЫВАЮТСЯ КАЖДЫЙ КАДР (t = доля прожитой жизни):
