@@ -1570,10 +1570,11 @@ func get_ammo_pool() -> int:
 
 
 ## Остаток ЛИЧНОГО БК оружия отряда (оружие с полем own_ammo в карточке); 0 —
-## у оружия личного БК нет. Счётчик на id оружия, не на бойца.
+## у оружия личного БК нет. Счётчик на id оружия, не на бойца. Гранатомётные
+## стволы (AG-71, M200, РПГ-7) живут в своих циклах GrenadeFire — по weapon_id.
 func get_own_ammo(id: String) -> int:
-	if fire.grenade != null and id == String(fire.grenade._weapon_id):
-		return fire.grenade.get_ammo()
+	if fire.has_grenade_launcher_id(id):
+		return fire.grenade_ammo_of(id)
 	return fire.get_own_ammo(id)
 
 
@@ -1813,11 +1814,16 @@ func get_ui_data() -> Dictionary:
 			# ОРУЖИЕ С ЛИЧНЫМ БК (own_ammo карточки): у него СВОЙ счётчик и свой
 			# максимум — общий пул автоматов не трогается.
 			var weapon_id := String(weapon["id"])
-			# AG-71: счётчик гранат — из механики гранатомёта (GrenadeFire), а не из
-			# общего пула винтовок. Максимум — own_ammo карточки гранатомёта.
-			if fire.grenade != null and weapon_id == String(fire.grenade._weapon_id):
-				state["ammo"] = fire.grenade.get_ammo()
-				state["ammo_max"] = int(fire.grenade._ammo_max)
+			# ГРАНАТОМЁТНЫЕ СТВОЛЫ (AG-71, M200, РПГ-7): БК — из их циклов GrenadeFire
+			# по weapon_id, а не из общего пула винтовок. Максимум — сумма
+			# get_ammo_max() ствола (default_loadout или own_ammo карточки).
+			if fire.has_grenade_launcher_id(weapon_id):
+				state["ammo"] = fire.grenade_ammo_of(weapon_id)
+				var grenade_max := 0
+				for launcher in fire.grenade_launchers:
+					if String(launcher._weapon_id) == weapon_id:
+						grenade_max += launcher.get_ammo_max()
+				state["ammo_max"] = grenade_max
 				state["own_ammo"] = true
 			elif fire.has_own_ammo(weapon_id):
 				state["ammo"] = fire.get_own_ammo(weapon_id)

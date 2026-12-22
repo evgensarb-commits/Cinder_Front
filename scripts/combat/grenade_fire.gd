@@ -11,9 +11,11 @@ extends RefCounted
 ## GrenadeFire, типизированный параметр замкнул бы разбор классов.
 ##
 ## Контракт:
-##  1) ВЫБОР ОРУЖИЯ — первое ВКЛЮЧЁННОЕ оружие с "type" из WEAPON_TYPES
-##     ("ugl" или "rpg") из данных, которое есть в списке "weapons" хоть одного
-##     бойца отряда. Нет такого — механики нет.
+##  1) ВЫБОР ОРУЖИЯ — свой ствол на каждый ЦИКЛ: InfantryFire держит по экземпляру
+##     GrenadeFire на каждое ВКЛЮЧЁННОЕ оружие с "type" из WEAPON_TYPES ("ugl"
+##     или "rpg"), которое есть в списке "weapons" хоть одного бойца отряда, и
+##     передаёт его id в setup (forced_id). Без forced_id — первый подходящий.
+##     Нет такого — механики нет.
 ##  2) НОСИТЕЛЬ — первый ЖИВОЙ ВКЛЮЧЁННЫЙ боец, у которого это оружие в списке
 ##     "weapons". Ищется каждый тик: погиб носитель — стреляет следующий.
 ##  3) НАВЕДЕНИЕ — ОДНО на отряд, aim_time карточки (фаза 0). Сброс при смене
@@ -67,10 +69,10 @@ var _card: Dictionary = {}
 ## Все карточки оружия (id -> карточка), переданные setup: из них берутся
 ## карточки ракет боезапаса (ракета -> числа взрыва blast_*, shrapnel_*).
 var _weapon_cards: Dictionary = {}
-## id гранатомёта отряда из данных; "" — гранатомёта в отряде нет.
+## id СВОЕГО ствола из данных (экземпляр цикла — один ствол); "" — ствола нет.
 var _weapon_id: String = ""
-## БК гранатомёта: одно число на отряд (own_ammo карточки) ИЛИ поклассный
-## остаток ракет (default_loadout карточки: id ракеты -> остаток).
+## БК ствола: одно число (own_ammo карточки) ИЛИ поклассный остаток ракет
+## (default_loadout карточки: id ракеты -> остаток).
 var _ammo: int = 0
 ## Остатки ракет по типам (id -> число) для оружия с default_loadout;
 ## пуст — у оружия одиночный счётчик _ammo.
@@ -95,9 +97,13 @@ var _in_flight: Array[Dictionary] = []
 # ИНИЦИАЛИЗАЦИЯ (зовёт InfantryFire.setup)
 # ==========================================================================
 
-## Найти гранатомёт отряда и поднять его БК. weapons — все карточки
+## Найти СВОЙ ствол отряда и поднять его БК. weapons — все карточки
 ## data/weapons/ (id -> карточка), уже загруженные машиной огня.
-func setup(squad, weapons):
+## Цикл — ОДИН на ствол: InfantryFire зовёт setup для каждого id отдельно.
+## forced_id не пуст — берётся ИМЕННО этот ствол (тип из WEAPON_TYPES, enabled и
+## есть в списке "weapons" хоть одного бойца); иначе — первый подходящий по
+## порядку weapons (прежний поиск).
+func setup(squad, weapons, forced_id: String = ""):
 	_target = null
 	_phase = PHASE_AIM
 	_timer = 0.0
@@ -111,20 +117,29 @@ func setup(squad, weapons):
 	# Новый цикл не наследует гранаты прошлого (иначе взорвались бы не в срок).
 	_in_flight.clear()
 	var roster: Array[Dictionary] = squad.soldiers_data()
-	# id оружия гранатомёта ищется В ДАННЫХ: первое включённое оружие с типом
-	# из WEAPON_TYPES ("ugl" или "rpg"), которое бойцы отряда реально носят
-	# (список "weapons" бойца).
-	for id in weapons:
-		var card: Dictionary = weapons[id]
-		if not WEAPON_TYPES.has(String(card.get("type", "")).to_lower()):
-			continue
-		if not bool(card.get("enabled", true)):
-			continue
-		if not _squad_carries(roster, String(id)):
-			continue
-		_weapon_id = String(id)
-		_card = card
-		break
+	# id оружия гранатомёта ищется В ДАННЫХ: включённое оружие с типом из
+	# WEAPON_TYPES ("ugl" или "rpg"), которое бойцы отряда реально носят (список
+	# "weapons" бойца). forced_id задаёт ствол явно (несколько стволов в отряде).
+	if not forced_id.is_empty():
+		var forced_card: Dictionary = weapons.get(forced_id, {})
+		if not forced_card.is_empty() \
+				and WEAPON_TYPES.has(String(forced_card.get("type", "")).to_lower()) \
+				and bool(forced_card.get("enabled", true)) \
+				and _squad_carries(roster, forced_id):
+			_weapon_id = forced_id
+			_card = forced_card
+	else:
+		for id in weapons:
+			var card: Dictionary = weapons[id]
+			if not WEAPON_TYPES.has(String(card.get("type", "")).to_lower()):
+				continue
+			if not bool(card.get("enabled", true)):
+				continue
+			if not _squad_carries(roster, String(id)):
+				continue
+			_weapon_id = String(id)
+			_card = card
+			break
 	if _weapon_id.is_empty():
 		return
 	# БК: у оружия с default_loadout — остатки ракет по типам, максимум — их
@@ -175,6 +190,12 @@ func get_ammo() -> int:
 	for id in _loadout:
 		total += maxi(int(_loadout[id]), 0)
 	return total
+
+
+## Стартовый максимум БК ствола: у оружия с default_loadout — сумма default_loadout,
+## иначе own_ammo карточки (0 — ствола нет).
+func get_ammo_max() -> int:
+	return _ammo_max
 
 
 ## Есть ли у отряда гранатомёт (иначе этой механики у отряда нет).
@@ -320,8 +341,9 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 			best_distance = distance
 			aim = point
 
-	# Шанс попадания — ЛИЧНАЯ пристрелка сержанта-стрелка (InfantryFire).
-	var chance: float = fire.gunner_hit_chance(squad, gunner, aim)
+	# Шанс попадания — ЛИЧНАЯ пристрелка сержанта-стрелка (InfantryFire): карточка
+	# ствола этого экземпляра (_weapon_id) — у каждого ствола своя.
+	var chance: float = fire.gunner_hit_chance(squad, gunner, aim, _weapon_id)
 	var roll: float = squad.rng().randf_range(0.0, 100.0)
 	# Направление на прицельную точку в плоскости XZ.
 	var flat := Vector3(aim.x - position.x, 0.0, aim.z - position.z)
@@ -493,11 +515,12 @@ static func _circle_point(rng: RandomNumberGenerator, radius: float) -> Vector2:
 const STEP := 0.01
 ## Предел времени полёта при интегрировании, с: дольше граната не летит.
 const MAX_FLIGHT_TIME := 30.0
-## Перебор углов возвышения: от 1° до 89° шагом ELEVATION_STEP_DEG — первый угол
+## Перебор углов возвышения: от −10° до 89° шагом ELEVATION_STEP_DEG — первый угол
 ## с дальностью >= цели (ранний выход); уточнение между предыдущим (недолёт) и
 ## найденным углом шагом ELEVATION_FINE_STEP_DEG — первый уточнённый угол с
-## дальностью >= цели. Градусы.
-const ELEVATION_MIN_DEG := 1.0
+## дальностью >= цели. Минимум отрицательный: настильная стрельба вниз (РПГ с
+## двигателем на 50–300 м), ствол можно опустить ниже горизонта. Градусы.
+const ELEVATION_MIN_DEG := -10.0
 const ELEVATION_MAX_DEG := 89.0
 const ELEVATION_STEP_DEG := 1.0
 const ELEVATION_FINE_STEP_DEG := 0.1

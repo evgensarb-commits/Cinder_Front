@@ -219,10 +219,12 @@ var _mg_roll_index := 0
 ## Начата ли первая очередь (первая после наведения — сразу, без паузы).
 var _mg_started := false
 
-# --- ГРАНАТОМЁТ (подствольник AG-71, type "ugl") ---
-## Цикл гранатомётчика (GrenadeFire): своё наведение, пауза, БК и точка
-## попадания. null — setup ещё не проходил.
-var grenade = null
+# --- ГРАНАТОМЁТЫ (подствольники AG-71/M200 "ugl", РПГ-7 "rpg") ---
+## Цикл КАЖДОГО ствола отряда (GrenadeFire): ПО ОДНОМУ экземпляру на id из
+## data/weapons/ с типом из GrenadeFire.WEAPON_TYPES, enabled и который носят
+## бойцы. У отделения НСР их два — AG-71 (сержант) и РПГ-7 (rpg_gunner): у
+## каждого своё наведение, пауза, БК и точка падения. Пуст — таких стволов нет.
+var grenade_launchers: Array = []
 
 # --- ВЗРЫВ (AG-71, часть 3): ВСЕ отряды поля и осколки ---
 ## Директор боя (CombatDirector): единственный, кто знает ВСЕ отряды поля и
@@ -364,10 +366,36 @@ func setup(squad) -> void:
 			continue
 		_own_ammo[id] = int(_own_ammo.get(id, 0)) + int(card.get("own_ammo", 0))
 	_own_ammo_max = _own_ammo.duplicate()
-	# ГРАНАТОМЁТ: цикл подствольника отряда (нет карточки типа "ugl" — механики нет).
-	grenade = GRENADE_SCRIPT.new()
-	grenade.setup(squad, weapons)
+	# ГРАНАТОМЁТЫ: цикл на КАЖДЫЙ ствол отряда — id из weapons с типом из
+	# WEAPON_TYPES, enabled и который есть в списке "weapons" хоть одного бойца.
+	# Экземпляр свой на ствол: setup получает id явно (forced_id).
+	grenade_launchers.clear()
+	for id in weapons:
+		var card: Dictionary = weapons[id]
+		if not GRENADE_SCRIPT.WEAPON_TYPES.has(String(card.get("type", "")).to_lower()):
+			continue
+		if not bool(card.get("enabled", true)):
+			continue
+		if not _squad_carries_weapon(squad, String(id)):
+			continue
+		var launcher = GRENADE_SCRIPT.new()
+		launcher.setup(squad, weapons, String(id))
+		grenade_launchers.append(launcher)
 	_fire_initialized = true
+
+
+## Есть ли оружие id в списке "weapons" хоть одного бойца отряда (данные ростера).
+func _squad_carries_weapon(squad, id: String) -> bool:
+	var roster: Array[Dictionary] = squad.soldiers_data()
+	for soldier in roster:
+		var raw: Variant = soldier.get("weapons", [])
+		if typeof(raw) != TYPE_ARRAY:
+			continue
+		var list: Array = raw
+		for entry in list:
+			if String(entry) == id:
+				return true
+	return false
 
 
 # ==========================================================================
@@ -427,8 +455,8 @@ func tick_fire(squad, delta: float, enemies: Array) -> void:
 		return
 	_tick_shooters(squad, delta)
 	_tick_mg(squad, delta)
-	if grenade != null:
-		grenade.tick(squad, self, delta)
+	for launcher in grenade_launchers:
+		launcher.tick(squad, self, delta)
 
 
 ## Разрешён ли автоогонь в текущем режиме. RETURN_FIRE — только после первого
@@ -1420,24 +1448,27 @@ func _mg_ranging() -> float:
 # ГРАНАТОМЁТ — шанс попадания (пристрелка ЛИЧНАЯ у сержанта-стрелка)
 # ==========================================================================
 
-## Шанс попадания гранатой в точку target_point, пункты 0..100: та же формула,
-## что у стрелков (_accuracy_percent), по карточке ГРАНАТОМЁТА. Пристрелка —
-## ЛИЧНАЯ у носителя (gunner_index): его завершённые очереди, как у стрелков.
-func gunner_hit_chance(squad, gunner_index: int, target_point: Vector3) -> float:
+## Шанс попадания гранатой/ракетой в точку target_point, пункты 0..100: та же
+## формула, что у стрелков (_accuracy_percent), по карточке СТВОЛА weapon_id.
+## Пристрелка — ЛИЧНАЯ у носителя (gunner_index): его завершённые очереди, как у
+## стрелков. Несколько стволов в отряде — карточка берётся по id ствола.
+func gunner_hit_chance(squad, gunner_index: int, target_point: Vector3,
+		weapon_id: String = "") -> float:
 	var distance: float = squad.flat_distance(
 		squad.soldier_position(gunner_index), target_point)
 	var percent: float = _accuracy_percent(squad, _shooter_accuracy(squad), distance,
-		gunner_index, _grenade_card())
+		gunner_index, _grenade_card(weapon_id))
 	return clampf(percent, 0.0, 100.0)
 
 
-## Карточка гранатомёта отряда (grenade._card); гранатомёта нет — пустой словарь
-## (тогда _accuracy_percent берёт карточку обычного оружия отряда).
-func _grenade_card() -> Dictionary:
-	if grenade == null:
-		return {}
-	var card: Dictionary = grenade._card
-	return card
+## Карточка гранатомёта с id weapon_id (экземпляр из grenade_launchers); ствола
+## нет — пустой словарь (тогда _accuracy_percent берёт карточку обычного оружия).
+func _grenade_card(weapon_id: String = "") -> Dictionary:
+	for launcher in grenade_launchers:
+		if String(launcher._weapon_id) == weapon_id:
+			var card: Dictionary = launcher._card
+			return card
+	return {}
 
 
 # ==========================================================================
@@ -1755,6 +1786,26 @@ func own_ammo_weapons() -> Array:
 	return _own_ammo.keys()
 
 
+# --- ГРАНАТОМЁТЫ: публичный API (HUD / отряд / сводка) ---
+
+## Остаток БК ствола с id weapon_id — сумма остатков экземпляров с этим
+## _weapon_id (ствол один, сумма — на случай повторов); 0 — ствола нет.
+func grenade_ammo_of(weapon_id: String) -> int:
+	var total := 0
+	for launcher in grenade_launchers:
+		if String(launcher._weapon_id) == weapon_id:
+			total += launcher.get_ammo()
+	return total
+
+
+## Есть ли у отряда гранатомётный ствол с id weapon_id (AG-71, M200, РПГ-7).
+func has_grenade_launcher_id(weapon_id: String) -> bool:
+	for launcher in grenade_launchers:
+		if String(launcher._weapon_id) == weapon_id:
+			return true
+	return false
+
+
 # --- ПУЛЕМЁТ: публичный API (HUD / контроллер / тест) ---
 
 ## Текущий режим пулемёта отряда ("long"/"short"); "" — пулемёта у отряда нет.
@@ -1821,6 +1872,10 @@ func get_mg_ranging() -> float:
 ## Сводка огня — для теста и лога боя. Винтовочные поля (rounds/hits/ammo/
 ## damage_*) — ТОЛЬКО винтовочные; пулемёт считается в отдельных ключах mg_*.
 func get_fire_summary() -> Dictionary:
+	# ГРАНАТОМЁТЫ: сумма остатков БК ВСЕХ стволов отряда (0 — стволов нет).
+	var grenades := 0
+	for launcher in grenade_launchers:
+		grenades += launcher.get_ammo()
 	return {
 		"rounds": _rounds_fired,
 		"hits": _hits,
@@ -1840,8 +1895,8 @@ func get_fire_summary() -> Dictionary:
 		# ТЕСТ/лог: индекс носителя (-1 — нет) и его пристрелка в пунктах.
 		"mg_gunner": _mg_index,
 		"mg_ranging": _mg_ranging(),
-		# ГРАНАТОМЁТ: остаток БК подствольника отряда (0 — гранатомёта нет).
-		"grenades": grenade.get_ammo() if grenade != null else 0,
+		# ГРАНАТОМЁТЫ: сумма остатков БК всех стволов отряда (0 — стволов нет).
+		"grenades": grenades,
 	}
 
 
