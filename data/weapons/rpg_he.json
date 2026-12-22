@@ -1,0 +1,7 @@
+{
+  "id": "rpg_he", "name": "ОГ-7В", "type": "rocket", "enabled": true, "caliber": "85 мм",
+  "blast_radius": 6.0, "blast_damage": 90.0, "blast_ap": 10, "blast_morale_damage": 6.0,
+  "shrapnel_count": 30, "shrapnel_speed": 350.0, "shrapnel_damage": 15.0, "shrapnel_ap": 6,
+  "shrapnel_lifetime": 0.08, "shrapnel_hit_radius": 0.5, "shrapnel_morale_damage": 2.0,
+  "_note": "Осколочная граната: широкий фугас и осколки, для работы по пехоте."
+}

@@ -1,0 +1,7 @@
+{
+  "id": "rpg_at", "name": "ПГ-7В", "type": "rocket", "enabled": true, "caliber": "85 мм",
+  "blast_radius": 2.5, "blast_damage": 150.0, "blast_ap": 30, "blast_morale_damage": 4.0,
+  "shrapnel_count": 0, "shrapnel_speed": 300.0, "shrapnel_damage": 10.0, "shrapnel_ap": 6,
+  "shrapnel_lifetime": 0.03, "shrapnel_hit_radius": 0.5, "shrapnel_morale_damage": 1.0,
+  "_note": "Противотанковая граната: кумулятивная, бьёт точечно — маленький радиус, без осколков."
+}

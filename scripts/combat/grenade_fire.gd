@@ -1,6 +1,7 @@
 class_name GrenadeFire
 extends RefCounted
-## ЦИКЛ ГРАНАТОМЁТЧИКА — подствольный гранатомёт отряда (AG-71, type "ugl").
+## ЦИКЛ ГРАНАТОМЁТЧИКА — гранатомёт отряда: подствольник AG-71 (type "ugl") и
+## РПГ-7 (type "rpg") — один общий механизм.
 ##
 ## Механика НЕ создаёт узлов и НЕ зависит от дерева сцены: тик зовёт машина огня
 ## отряда (InfantryFire.tick_fire) после пулемёта. Числа баланса — ТОЛЬКО в
@@ -10,8 +11,9 @@ extends RefCounted
 ## GrenadeFire, типизированный параметр замкнул бы разбор классов.
 ##
 ## Контракт:
-##  1) ВЫБОР ОРУЖИЯ — первое ВКЛЮЧЁННОЕ оружие с "type": "ugl" из данных, которое
-##     есть в списке "weapons" хоть одного бойца отряда. Нет такого — механики нет.
+##  1) ВЫБОР ОРУЖИЯ — первое ВКЛЮЧЁННОЕ оружие с "type" из WEAPON_TYPES
+##     ("ugl" или "rpg") из данных, которое есть в списке "weapons" хоть одного
+##     бойца отряда. Нет такого — механики нет.
 ##  2) НОСИТЕЛЬ — первый ЖИВОЙ ВКЛЮЧЁННЫЙ боец, у которого это оружие в списке
 ##     "weapons". Ищется каждый тик: погиб носитель — стреляет следующий.
 ##  3) НАВЕДЕНИЕ — ОДНО на отряд, aim_time карточки (фаза 0). Сброс при смене
@@ -25,9 +27,9 @@ extends RefCounted
 ##     InfantryFire.gunner_hit_chance (его завершённые очереди), здесь своего
 ##     счётчика выстрелов нет.
 ##  6) ТОЧКА ПОПАДАНИЯ — прицельная точка aim (видимый боец цели, иначе центр):
-##     попал — круг grenade_hit_spread; промах — всегда вне круга отряда-цели с
-##     запасом grenade_hit_spread, тем дальше, чем сильнее промах (до
-##     grenade_miss_spread_max); направление — вбок или за цель. impact.y = 0.
+##     попал — круг hit_spread карточки; промах — всегда вне круга отряда-цели с
+##     запасом hit_spread, тем дальше, чем сильнее промах (до miss_spread_max);
+##     направление — вбок или за цель. impact.y = 0.
 ##  7) ВИЗУАЛ — сигнал squad.grenade_thrown (откуда, куда, время полёта, точки
 ##     траектории); симуляция от визуала не зависит. ВЗРЫВ СЧИТАЕТСЯ ПО ПРИЛЁТУ:
 ##     выстрел только кладёт гранату в _in_flight, а урон (ударная волна и
@@ -35,15 +37,23 @@ extends RefCounted
 ##     полёта.
 ##  8) БАЛЛИСТИКА — внешняя, с сопротивлением воздуха: сила торможения
 ##     (rho * Cd * S / 2m) * v^2 против скорости; угол возвышения — НАИМЕНЬШИЙ,
-##     при котором граната долетает до точки падения. Не долетает ни один угол —
+##     при котором боеприпас долетает до точки падения. Не долетает ни один угол —
 ##     падение на предельной дальности (reached = false). Числа — из карточки
-##     (grenade_mass_kg, grenade_diameter_m, grenade_drag_coeff,
-##     grenade_air_density, grenade_gravity).
+##     оружия с префиксом "grenade_" (гранаты) или "rocket_" (ракеты): velocity,
+##     mass_kg, diameter_m, drag_coeff, air_density, gravity. У ракеты есть
+##     реактивный двигатель: boost_velocity и boost_distance (разгон на первых
+##     boost_distance метрах до boost_velocity, далее только торможение и
+##     гравитация).
+##  9) БК — одно число own_ammo карточки (AG-71, M200) ИЛИ боезапас по типам
+##     default_loadout (id ракеты -> остаток, РПГ-7). Ракета выбирается
+##     автоматически: первая из "rockets" с остатком > 0 и shrapnel_count > 0
+##     (противопехотная), иначе первая с остатком > 0. Числа взрыва — из
+##     карточки ракеты (blast_*, shrapnel_*), а не из карточки пусковой трубы.
 ##
 ## Raycast не используется: видимость — только GridData (через InfantryFire).
 
-## ТИП ОРУЖИЯ гранатомёта в данных (data/weapons/*.json: "type": "ugl").
-const WEAPON_TYPE := "ugl"
+## ТИПЫ ОРУЖИЯ гранатомёта в данных (data/weapons/*.json: "type": "ugl" | "rpg").
+const WEAPON_TYPES := ["ugl", "rpg"]
 
 ## Фазы цикла: 0 — наведение, 1 — пауза между выстрелами.
 const PHASE_AIM := 0
@@ -54,10 +64,17 @@ const LAUNCH_HEIGHT := 1.2
 
 ## Карточка гранатомёта ОТРЯДА (числа — из data/weapons/).
 var _card: Dictionary = {}
+## Все карточки оружия (id -> карточка), переданные setup: из них берутся
+## карточки ракет боезапаса (ракета -> числа взрыва blast_*, shrapnel_*).
+var _weapon_cards: Dictionary = {}
 ## id гранатомёта отряда из данных; "" — гранатомёта в отряде нет.
 var _weapon_id: String = ""
-## БК гранатомёта — ОДНО число на отряд (own_ammo карточки).
+## БК гранатомёта: одно число на отряд (own_ammo карточки) ИЛИ поклассный
+## остаток ракет (default_loadout карточки: id ракеты -> остаток).
 var _ammo: int = 0
+## Остатки ракет по типам (id -> число) для оружия с default_loadout;
+## пуст — у оружия одиночный счётчик _ammo.
+var _loadout: Dictionary = {}
 var _ammo_max: int = 0
 ## Текущая фаза и таймер фазы, с.
 var _phase: int = PHASE_AIM
@@ -67,9 +84,10 @@ var _timer: float = 0.0
 var _pause: float = 0.0
 ## Текущая цель-отряд (ссылка, не id: два отряда могут иметь один id).
 var _target = null
-## ЛЕТЯЩИЕ ГРАНАТЫ. Элемент — словарь {"point": Vector3, "time_left": float}:
-## точка прилёта и остаток времени полёта, с. Выстрел только кладёт сюда
-## гранату; взрыв (урон) считает _tick_flight в момент прилёта.
+## ЛЕТЯЩИЕ БОЕПРИПАСЫ. Элемент — словарь {"point": Vector3, "time_left": float,
+## "card": Dictionary}: точка прилёта, остаток времени полёта, с, и карточка
+## боеприпаса (ракета или граната — источник чисел взрыва). Выстрел только
+## кладёт сюда боеприпас; взрыв (урон) считает _tick_flight в момент прилёта.
 var _in_flight: Array[Dictionary] = []
 
 
@@ -86,16 +104,19 @@ func setup(squad, weapons):
 	_pause = 0.0
 	_weapon_id = ""
 	_card = {}
+	_weapon_cards = weapons
 	_ammo = 0
+	_loadout.clear()
 	_ammo_max = 0
 	# Новый цикл не наследует гранаты прошлого (иначе взорвались бы не в срок).
 	_in_flight.clear()
 	var roster: Array[Dictionary] = squad.soldiers_data()
 	# id оружия гранатомёта ищется В ДАННЫХ: первое включённое оружие с типом
-	# "ugl", которое бойцы отряда реально носят (список "weapons" бойца).
+	# из WEAPON_TYPES ("ugl" или "rpg"), которое бойцы отряда реально носят
+	# (список "weapons" бойца).
 	for id in weapons:
 		var card: Dictionary = weapons[id]
-		if String(card.get("type", "")).to_lower() != WEAPON_TYPE:
+		if not WEAPON_TYPES.has(String(card.get("type", "")).to_lower()):
 			continue
 		if not bool(card.get("enabled", true)):
 			continue
@@ -106,8 +127,18 @@ func setup(squad, weapons):
 		break
 	if _weapon_id.is_empty():
 		return
-	_ammo = maxi(int(_card.get("own_ammo", 0)), 0)
-	_ammo_max = _ammo
+	# БК: у оружия с default_loadout — остатки ракет по типам, максимум — их
+	# сумма; иначе — одно число own_ammo (AG-71, M200), как раньше.
+	var loadout_cfg: Variant = _card.get("default_loadout", null)
+	if loadout_cfg is Dictionary and not (loadout_cfg as Dictionary).is_empty():
+		var loadout: Dictionary = loadout_cfg
+		for key in loadout:
+			_loadout[String(key)] = maxi(int(loadout[key]), 0)
+		_ammo = 0
+		_ammo_max = get_ammo()
+	else:
+		_ammo = maxi(int(_card.get("own_ammo", 0)), 0)
+		_ammo_max = _ammo
 
 
 ## Есть ли оружие id в списке "weapons" хоть одного бойца отряда.
@@ -135,8 +166,15 @@ func _soldier_carries(soldier: Dictionary, id: String) -> bool:
 # ==========================================================================
 
 ## Остаток БК гранатомёта отряда (HUD/сводка); 0 — гранатомёта нет.
+## Оружие с боезапасом по типам (default_loadout) — сумма остатков ракет,
+## остальное — счётчик _ammo (own_ammo карточки).
 func get_ammo() -> int:
-	return _ammo
+	if _loadout.is_empty():
+		return _ammo
+	var total := 0
+	for id in _loadout:
+		total += maxi(int(_loadout[id]), 0)
+	return total
 
 
 ## Есть ли у отряда гранатомёт (иначе этой механики у отряда нет).
@@ -166,7 +204,7 @@ func tick(squad, fire, delta: float) -> void:
 	if _weapon_id.is_empty():
 		return
 	# 2: БК пуст, отряд отступает или тип оружия выключен игроком — цикл с нуля.
-	if _ammo <= 0 or squad.is_routed() \
+	if get_ammo() <= 0 or squad.is_routed() \
 			or squad.is_weapon_enabled(_weapon_id) == false:
 		reset()
 		return
@@ -227,29 +265,46 @@ func _tick_flight(squad, fire, delta: float) -> void:
 		if float(grenade["time_left"]) > 0.0:
 			continue
 		var point: Vector3 = grenade.get("point", Vector3.ZERO)
+		var ammo_card: Dictionary = grenade.get("card", {})
 		_in_flight.remove_at(index)
-		# ВЗРЫВ — урон в момент прилёта. Точка не меняется (её же рисует визуал),
-		# _card и _weapon_id к этому моменту те же, что при выстреле.
-		explode(squad, fire, point)
+		# ВЗРЫВ — урон в момент прилёта. Точка не меняется (её же рисует визуал);
+		# карточка боеприпаса (граната или ракета) сохранена в элементе полёта.
+		explode(squad, fire, point, ammo_card)
 
 
 # ==========================================================================
 # ВЫСТРЕЛ
 # ==========================================================================
 
-## Выстрел гранатой: прицельная точка, бросок попадания, расход БК и сигнал
-## визуалу. Траектория — внешняя баллистика с сопротивлением воздуха: угол
-## возвышения — наименьший, при котором граната долетает до точки падения
-## (solve_launch); время полёта — из интегрирования; точки траектории уходят
-## сигналу. Граната не долетела (reached = false) — точка прилёта и сигнала —
-## конец реальной траектории (последняя точка path), а не прицельная точка.
-## ВЗРЫВА ЗДЕСЬ НЕТ: граната кладётся в _in_flight и взрывается в _tick_flight
-## по истечении времени полёта (урон — в момент прилёта).
+## Выстрел: прицельная точка, бросок попадания, расход БК и сигнал визуалу.
+## Боеприпас: у оружия с default_loadout ракета выбирается автоматически
+## (_pick_rocket): первая противопехотная (shrapnel_count > 0) с остатком,
+## иначе первая с остатком; остатков нет — выстрела нет. У гранатомёта
+## (own_ammo) боеприпас — его собственная карточка _card.
+## Траектория — внешняя баллистика с сопротивлением воздуха: угол возвышения —
+## наименьший, при котором боеприпас долетает до точки падения (solve_launch);
+## время полёта — из интегрирования; точки траектории уходят сигналу. Не долетел
+## (reached = false) — точка прилёта и сигнала — конец реальной траектории
+## (последняя точка path), а не прицельная точка.
+## ВЗРЫВА ЗДЕСЬ НЕТ: боеприпас кладётся в _in_flight (с карточкой боеприпаса) и
+## взрывается в _tick_flight по истечении времени полёта (урон — по прилёту).
 ## Возвращает время полёта, с (0.0 — выстрела не было).
 func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 	var target = _target
 	if target == null or not is_instance_valid(target):
 		return 0.0
+	# Боеприпас выстрела. Ракета — из "rockets" карточки оружия: первая
+	# противопехотная с остатком, иначе первая с остатком; нет остатков — не
+	# стреляем. ammo_card — источник чисел взрыва (blast_*, shrapnel_*).
+	var ammo_card: Dictionary = _card
+	var rocket_id := ""
+	if not _loadout.is_empty():
+		rocket_id = _pick_rocket()
+		if rocket_id.is_empty():
+			return 0.0
+		var rocket_card: Variant = _weapon_cards.get(rocket_id, null)
+		if rocket_card is Dictionary and not (rocket_card as Dictionary).is_empty():
+			ammo_card = rocket_card
 	# Прицельная точка: ближайший ВИДИМЫЙ из позиции носителя живой боец цели по
 	# сетке; никого не видно — центр отряда-цели.
 	var aim: Vector3 = target.get_center()
@@ -272,20 +327,20 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 	var flat := Vector3(aim.x - position.x, 0.0, aim.z - position.z)
 	var direction := flat.normalized() if flat.length_squared() > 0.0 else Vector3.ZERO
 	var impact := aim
-	var hit_spread := maxf(float(_card.get("grenade_hit_spread", 0.0)), 0.0)
+	var hit_spread := maxf(_num("hit_spread"), 0.0)
 	if roll <= chance:
-		# Попал: точка в круге grenade_hit_spread (равномерно по площади).
+		# Попал: точка в круге hit_spread карточки (равномерно по площади).
 		var offset := _circle_point(squad.rng(), hit_spread)
 		impact.x += offset.x
 		impact.z += offset.y
 	else:
-		# Промах: точка ВСЕГДА вне круга отряда-цели с запасом grenade_hit_spread;
-		# дальше — тем сильнее промах (до grenade_miss_spread_max). Направление
+		# Промах: точка ВСЕГДА вне круга отряда-цели с запасом hit_spread;
+		# дальше — тем сильнее промах (до miss_spread_max). Направление
 		# боковое (перпендикуляр к линии «стрелок → цель», сторона по броску)
 		# плюс случайный угол ±45° вокруг вертикали: промахи ложатся веером сбоку
 		# от линии прицеливания и за целью, а не перед ней.
 		var target_radius := maxf(target.get_footprint_radius(), 0.0)
-		var miss_spread := maxf(float(_card.get("grenade_miss_spread_max", 0.0)), 0.0)
+		var miss_spread := maxf(_num("miss_spread_max"), 0.0)
 		var t: float = (roll - chance) / maxf(100.0 - chance, 1.0)
 		var min_dist := target_radius + hit_spread
 		var max_dist := min_dist + miss_spread
@@ -302,13 +357,19 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 
 	# Внешняя баллистика с сопротивлением воздуха: точка вылета — над носителем,
 	# угол возвышения и время полёта подбираются по дальности до точки падения.
+	# Префикс полей баллистики — по карточке оружия ("rocket_" у РПГ-7, иначе
+	# "grenade_"); у ракеты решает реактивный двигатель (boost_* карточки).
 	var start := position + Vector3(0.0, LAUNCH_HEIGHT, 0.0)
-	var solution := solve_launch(start, impact, _card)
-	_ammo -= 1
+	var solution := solve_launch(start, impact, _card, _ballistics_prefix())
+	# Расход БК: ракета — из поклассного остатка, иначе — одиночный счётчик.
+	if rocket_id.is_empty():
+		_ammo -= 1
+	else:
+		_loadout[rocket_id] = maxi(int(_loadout.get(rocket_id, 0)) - 1, 0)
 	squad.ammo_changed.emit()
 	# Полёт: время из баллистического решения; решения нет — прежний расчёт по
-	# начальной скорости гранаты карточки.
-	var velocity: float = maxf(float(_card.get("grenade_velocity", 0.0)), 0.001)
+	# начальной скорости боеприпаса карточки.
+	var velocity: float = maxf(_num("velocity"), 0.001)
 	var flight_time: float = squad.flat_distance(position, impact) / velocity
 	if not solution.is_empty():
 		flight_time = float(solution["time"])
@@ -319,8 +380,8 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 			and not path.is_empty():
 		impact = path[path.size() - 1]
 	squad.grenade_thrown.emit(start, impact, flight_time, path)
-	# Урон НЕ сразу: граната летит, взрыв — по прилёту в _tick_flight.
-	_in_flight.append({"point": impact, "time_left": flight_time})
+	# Урон НЕ сразу: боеприпас летит, взрыв — по прилёту в _tick_flight.
+	_in_flight.append({"point": impact, "time_left": flight_time, "card": ammo_card})
 	return flight_time
 
 
@@ -334,15 +395,17 @@ func _launch(squad, fire, gunner: int, position: Vector3) -> float:
 ## и своих), укрытия не учитываются. Расстояние — в плоскости XZ от точки
 ## прилёта до бойца; урон падает ЛИНЕЙНО от центра к краю радиуса, затем гасится
 ## бронёй отряда (CombatMath.ap_multiplier) и его построением.
-## Числа — только из карточки (blast_radius / blast_damage / blast_ap /
-## blast_morale_damage). Мораль теряется ОДИН раз на пострадавший отряд.
-func explode(squad, fire, point: Vector3) -> void:
-	var radius := maxf(float(_card.get("blast_radius", 0.0)), 0.0)
+## Числа — только из карточки боеприпаса ammo_card (blast_radius / blast_damage /
+## blast_ap / blast_morale_damage); пустой ammo_card — из _card (граната —
+## собственная карточка оружия). Мораль теряется ОДИН раз на пострадавший отряд.
+func explode(squad, fire, point: Vector3, ammo_card: Dictionary = {}) -> void:
+	var stats: Dictionary = ammo_card if not ammo_card.is_empty() else _card
+	var radius := maxf(float(stats.get("blast_radius", 0.0)), 0.0)
 	# Радиуса нет — бьёт только осколками (иначе деление на ноль в спаде урона).
 	if radius > 0.0:
-		var damage_max := maxf(float(_card.get("blast_damage", 0.0)), 0.0)
-		var ap := float(_card.get("blast_ap", 0))
-		var morale_damage := maxf(float(_card.get("blast_morale_damage", 0.0)), 0.0)
+		var damage_max := maxf(float(stats.get("blast_damage", 0.0)), 0.0)
+		var ap := float(stats.get("blast_ap", 0))
+		var morale_damage := maxf(float(stats.get("blast_morale_damage", 0.0)), 0.0)
 		var hit: Array = []
 		for s in fire.all_squads():
 			if s == null or not is_instance_valid(s):
@@ -365,7 +428,7 @@ func explode(squad, fire, point: Vector3) -> void:
 		for s in hit:
 			if is_instance_valid(s):
 				s.note_morale_hit(morale_damage)
-	spawn_shrapnel(squad, fire, point)
+	spawn_shrapnel(squad, fire, point, stats)
 
 
 ## Конус разлёта осколков по вертикали, градусы: от настильных (ниже горизонта)
@@ -379,17 +442,19 @@ const SHRAPNEL_ORIGIN_HEIGHT := 0.35
 ## ОСКОЛКИ: веер обломков из точки взрыва. Здесь только РОЖДЕНИЕ — элементы
 ## списка (позиция, скорость, время жизни, радиус, урон, AP, мораль); полёт,
 ## гашение о стены/землю и попадания ведёт CombatDirector._physics_process.
-## Числа — только из карточки (shrapnel_*).
-func spawn_shrapnel(squad, fire, point: Vector3) -> void:
-	var count := maxi(int(_card.get("shrapnel_count", 0)), 0)
+## Числа — только из карточки боеприпаса ammo_card (shrapnel_*); пустой
+## ammo_card — из _card (граната — собственная карточка оружия).
+func spawn_shrapnel(squad, fire, point: Vector3, ammo_card: Dictionary = {}) -> void:
+	var stats: Dictionary = ammo_card if not ammo_card.is_empty() else _card
+	var count := maxi(int(stats.get("shrapnel_count", 0)), 0)
 	if count <= 0:
 		return
-	var speed := maxf(float(_card.get("shrapnel_speed", 0.0)), 0.0)
-	var lifetime := maxf(float(_card.get("shrapnel_lifetime", 0.0)), 0.0)
-	var hit_radius := maxf(float(_card.get("shrapnel_hit_radius", 0.0)), 0.0)
-	var damage := maxf(float(_card.get("shrapnel_damage", 0.0)), 0.0)
-	var ap := float(_card.get("shrapnel_ap", 0))
-	var morale_damage := maxf(float(_card.get("shrapnel_morale_damage", 0.0)), 0.0)
+	var speed := maxf(float(stats.get("shrapnel_speed", 0.0)), 0.0)
+	var lifetime := maxf(float(stats.get("shrapnel_lifetime", 0.0)), 0.0)
+	var hit_radius := maxf(float(stats.get("shrapnel_hit_radius", 0.0)), 0.0)
+	var damage := maxf(float(stats.get("shrapnel_damage", 0.0)), 0.0)
+	var ap := float(stats.get("shrapnel_ap", 0))
+	var morale_damage := maxf(float(stats.get("shrapnel_morale_damage", 0.0)), 0.0)
 	var origin := point + Vector3(0.0, SHRAPNEL_ORIGIN_HEIGHT, 0.0)
 	var list: Array = []
 	for index in range(count):
@@ -439,25 +504,29 @@ const ELEVATION_FINE_STEP_DEG := 0.1
 
 
 ## Коэффициент торможения k, 1/м: ускорение торможения = k * v^2, против скорости.
-## k = rho * Cd * S / (2m), S = π * (d/2)^2 — площадь сечения. Числа — из карточки:
-## grenade_air_density (rho), grenade_drag_coeff (Cd), grenade_diameter_m (d),
-## grenade_mass_kg (m). Масса или диаметр <= 0 — 0.0 (торможения нет).
-static func drag_coefficient(card: Dictionary) -> float:
-	var mass := float(card.get("grenade_mass_kg", 0.0))
-	var diameter := float(card.get("grenade_diameter_m", 0.0))
+## k = rho * Cd * S / (2m), S = π * (d/2)^2 — площадь сечения. Числа — из карточки
+## с префиксом prefix: prefix+air_density (rho), prefix+drag_coeff (Cd),
+## prefix+diameter_m (d), prefix+mass_kg (m). Масса или диаметр <= 0 — 0.0.
+static func drag_coefficient(card: Dictionary, prefix: String = "grenade_") -> float:
+	var mass := float(card.get(prefix + "mass_kg", 0.0))
+	var diameter := float(card.get(prefix + "diameter_m", 0.0))
 	if mass <= 0.0 or diameter <= 0.0:
 		return 0.0
-	var density := float(card.get("grenade_air_density", 0.0))
-	var drag := float(card.get("grenade_drag_coeff", 0.0))
+	var density := float(card.get(prefix + "air_density", 0.0))
+	var drag := float(card.get(prefix + "drag_coeff", 0.0))
 	var radius := diameter * 0.5
 	var area := PI * radius * radius
 	return density * drag * area / (2.0 * mass)
 
 
-## Проинтегрировать траекторию гранаты от start со скоростью velocity.
+## Проинтегрировать траекторию боеприпаса от start со скоростью velocity.
 ## k — коэффициент торможения (drag_coefficient), gravity — м/с², points — сколько
 ## точек траектории вернуть. Шаг фиксированный STEP: скорость и положение
-## обновляются с ускорением g + торможение против скорости. Полёт кончается на
+## обновляются с ускорением g + торможение против скорости. РЕАКТИВНЫЙ ДВИГАТЕЛЬ
+## (ракета): пока пройденное от start расстояние меньше boost_distance и скорость
+## меньше boost_velocity, вдоль скорости добавляется постоянная тяга
+## a_boost = (boost_velocity^2 - v0^2) / (2 * boost_distance), v0 — начальная
+## скорость. Нули (по умолчанию) — двигателя нет (граната). Полёт кончается на
 ## земле (pos.y <= 0, не раньше второго шага) или через MAX_FLIGHT_TIME; точку
 ## касания земли уточняем линейно между prev_pos и pos: frac = y_prev / (y_prev - y),
 ## точка = prev_pos + (pos - prev_pos) * frac, y = 0.
@@ -465,17 +534,29 @@ static func drag_coefficient(card: Dictionary) -> float:
 ## полёта (последняя — точка падения с y = 0), "time": T, "range": горизонтальная
 ## дальность от start до точки падения, "apex": максимальная высота}.
 static func integrate_path(start: Vector3, velocity: Vector3, k: float,
-		gravity: float, points: int) -> Dictionary:
+		gravity: float, points: int, boost_velocity: float = 0.0,
+		boost_distance: float = 0.0) -> Dictionary:
 	var pos := start
 	var vel := velocity
 	var t := 0.0
 	var apex := start.y
+	var boost_speed := maxf(boost_velocity, 0.0)
+	var boost_len := maxf(boost_distance, 0.0)
+	var v0 := vel.length()
+	var boost_acc := 0.0
+	if boost_speed > v0 and boost_len > 0.0:
+		boost_acc = (boost_speed * boost_speed - v0 * v0) / (2.0 * boost_len)
 	# Все шаги полёта: позиция после каждого шага STEP (t = (i+1) * STEP).
 	var steps: Array[Vector3] = []
 	while t < MAX_FLIGHT_TIME:
 		var prev_pos := pos
 		var speed := vel.length()
 		var acc := Vector3(0.0, -gravity, 0.0) - vel.normalized() * (k * speed * speed)
+		# Тяга двигателя: вдоль текущей скорости, пока ракета не прошла
+		# boost_distance от start и не достигла boost_velocity.
+		if boost_acc > 0.0 and speed > 0.0 and speed < boost_speed \
+				and (pos - start).length() < boost_len:
+			acc += vel.normalized() * boost_acc
 		vel += acc * STEP
 		pos += vel * STEP
 		t += STEP
@@ -518,26 +599,32 @@ static func _launch_velocity(dir_h: Vector3, speed: float, angle_deg: float) -> 
 	return (dir_h * cos(angle) + Vector3.UP * sin(angle)) * speed
 
 
-## Подобрать угол возвышения и траекторию гранаты от start до target по карточке.
-## speed — grenade_velocity, gravity — grenade_gravity (по умолчанию 9.81), k — из
-## drag_coefficient. goal — горизонтальная дальность от start до target.
-## Правило — НАИМЕНЬШИЙ угол, при котором граната ДОЛЕТАЕТ (range >= goal):
+## Подобрать угол возвышения и траекторию боеприпаса от start до target по карточке.
+## prefix — префикс полей баллистики: "grenade_" (граната) или "rocket_" (ракета).
+## speed — prefix+velocity, gravity — prefix+gravity (по умолчанию 9.81), k — из
+## drag_coefficient(card, prefix). Реактивный двигатель — prefix+boost_velocity и
+## prefix+boost_distance (нет полей — двигателя нет). goal — горизонтальная
+## дальность от start до target.
+## Правило — НАИМЕНЬШИЙ угол, при котором боеприпас ДОЛЕТАЕТ (range >= goal):
 ## перебор ELEVATION_MIN_DEG..ELEVATION_MAX_DEG шагом ELEVATION_STEP_DEG до первого
 ## такого угла (ранний выход, остальные углы не считаются); запоминается и
 ## предыдущий (недолёт) угол. Уточнение между ними шагом ELEVATION_FINE_STEP_DEG:
 ## итог — первый уточнённый угол с range >= goal. Не долетает ни один угол (даже
 ## 89°) — берётся угол наибольшей дальности (навесной максимум), reached = false.
 ## Возврат: {"path", "time", "apex", "angle", "reached"} (angle — градусы; reached —
-## долетела ли граната до цели); скорость или дальность <= 0 — {}.
-static func solve_launch(start: Vector3, target: Vector3, card: Dictionary) -> Dictionary:
-	var speed := float(card.get("grenade_velocity", 0.0))
+## долетел ли боеприпас до цели); скорость или дальность <= 0 — {}.
+static func solve_launch(start: Vector3, target: Vector3, card: Dictionary,
+		prefix: String = "grenade_") -> Dictionary:
+	var speed := float(card.get(prefix + "velocity", 0.0))
 	var flat := Vector3(target.x - start.x, 0.0, target.z - start.z)
 	var goal := flat.length()
 	if speed <= 0.0 or goal <= 0.0:
 		return {}
 	var dir_h := flat / goal
-	var k := drag_coefficient(card)
-	var gravity := float(card.get("grenade_gravity", 9.81))
+	var k := drag_coefficient(card, prefix)
+	var gravity := float(card.get(prefix + "gravity", 9.81))
+	var boost_velocity := maxf(float(card.get(prefix + "boost_velocity", 0.0)), 0.0)
+	var boost_distance := maxf(float(card.get(prefix + "boost_distance", 0.0)), 0.0)
 	# Грубый перебор: от ELEVATION_MIN_DEG до ELEVATION_MAX_DEG шагом
 	# ELEVATION_STEP_DEG. Цель — ПЕРВЫЙ угол с range >= goal (граната долетает);
 	# на нём перебор прекращается. Запоминаем предыдущий (недолёт) угол и угол
@@ -552,7 +639,8 @@ static func solve_launch(start: Vector3, target: Vector3, card: Dictionary) -> D
 		var candidate := minf(ELEVATION_MIN_DEG + float(index) * ELEVATION_STEP_DEG,
 			ELEVATION_MAX_DEG)
 		var run := integrate_path(start,
-			_launch_velocity(dir_h, speed, candidate), k, gravity, 2)
+			_launch_velocity(dir_h, speed, candidate), k, gravity, 2,
+			boost_velocity, boost_distance)
 		var dist := float(run["range"])
 		if dist > best_range:
 			best_range = dist
@@ -571,7 +659,8 @@ static func solve_launch(start: Vector3, target: Vector3, card: Dictionary) -> D
 		for index in range(1, fine_steps + 1):
 			var candidate := minf(prev_angle + float(index) * ELEVATION_FINE_STEP_DEG, angle)
 			var run := integrate_path(start,
-				_launch_velocity(dir_h, speed, candidate), k, gravity, 2)
+				_launch_velocity(dir_h, speed, candidate), k, gravity, 2,
+				boost_velocity, boost_distance)
 			if float(run["range"]) >= goal:
 				refined = candidate
 				break
@@ -581,7 +670,8 @@ static func solve_launch(start: Vector3, target: Vector3, card: Dictionary) -> D
 		angle = best_angle
 	# Итоговая траектория выбранного угла — 48 точек для визуала.
 	var final_run := integrate_path(start,
-		_launch_velocity(dir_h, speed, angle), k, gravity, 48)
+		_launch_velocity(dir_h, speed, angle), k, gravity, 48,
+		boost_velocity, boost_distance)
 	return {
 		"path": final_run["path"],
 		"time": final_run["time"],
@@ -607,6 +697,46 @@ func _find_gunner(squad) -> int:
 		if _soldier_carries(roster[index], _weapon_id):
 			return index
 	return -1
+
+
+## Число из карточки оружия с заменой префикса: поле "grenade_"+name (гранаты
+## AG-71/M200), иначе "rocket_"+name (РПГ-7); нет обоих — default.
+func _num(name: String, default: float = 0.0) -> float:
+	if _card.has("grenade_" + name):
+		return float(_card.get("grenade_" + name, default))
+	if _card.has("rocket_" + name):
+		return float(_card.get("rocket_" + name, default))
+	return default
+
+
+## Префикс полей баллистики карточки: "rocket_" у РПГ-7 (есть rocket_velocity),
+## иначе "grenade_" (AG-71, M200).
+func _ballistics_prefix() -> String:
+	return "rocket_" if _card.has("rocket_velocity") else "grenade_"
+
+
+## Первая ракета из "rockets" карточки с остатком > 0 и shrapnel_count > 0
+## (противопехотная); нет такой — первая с остатком > 0; "" — ракет со
+## снарядами нет. Список ракет не задан — порядок берётся из боезапаса.
+func _pick_rocket() -> String:
+	var rockets: Array = []
+	var raw: Variant = _card.get("rockets", [])
+	if raw is Array:
+		rockets = raw
+	if rockets.is_empty():
+		rockets = _loadout.keys()
+	for entry in rockets:
+		var id := String(entry)
+		if int(_loadout.get(id, 0)) <= 0:
+			continue
+		var card: Dictionary = _weapon_cards.get(id, {})
+		if int(card.get("shrapnel_count", 0)) > 0:
+			return id
+	for entry in rockets:
+		var id := String(entry)
+		if int(_loadout.get(id, 0)) > 0:
+			return id
+	return ""
 
 
 ## Пауза между выстрелами — из карточки (burst_pause_min..burst_pause_max),
