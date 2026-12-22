@@ -2189,7 +2189,7 @@ func _layout() -> void:
 ## действия 0.76..1.0W. Виджеты — те же, что в legacy.
 func _layout_modern(vp: Vector2) -> void:
 	var h := vp.y
-	var strip_h := h * 0.22
+	var strip_h := h * 0.26
 	var y := h - strip_h
 	var width := vp.x
 
@@ -4044,12 +4044,15 @@ class WeaponsStrip extends Control:
 		var empty := ammo_total <= 0 and not reloading
 		var active := enabled and ammo_total > 0 and not reloading
 
-		# Имя оружия.
+		# Имя оружия — без подложки (не закрывает арт): обводка + основной текст.
 		var metrics := _tile_metrics(rect, w)
 		var backdrop := Color(0.0, 0.0, 0.0, 0.55)
-		canvas.draw_rect(Rect2(x, y, bw, float(metrics["name_font"]) + 4.0), backdrop)
 		var name_col := C_TEXT if enabled else Color(0.8, 1.0, 0.866667, 0.38)
-		canvas.draw_string(font, Vector2(x + 5.0, float(metrics["name_y"])), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, int(metrics["name_font"]), name_col)
+		var name_text := String(w.get("name", "?"))
+		var name_pos := Vector2(x + 5.0, float(metrics["name_y"]))
+		var name_font := int(metrics["name_font"])
+		canvas.draw_string(font, name_pos + Vector2(1.0, 1.0), name_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, name_font, Color(0.0, 0.0, 0.0, 0.8))
+		canvas.draw_string(font, name_pos, name_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, name_font, name_col)
 
 		# Индикатор режима MG (режимы — не отдельные оружия; переключаются в Б4).
 		if kind == "mg":
