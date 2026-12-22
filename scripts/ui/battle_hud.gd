@@ -3632,10 +3632,10 @@ class WeaponsStrip extends Control:
 		grad.offsets = PackedFloat32Array([0.0, 0.25, 0.5, 0.75, 1.0])
 		grad.colors = PackedColorArray([
 			Color(0.0, 0.0, 0.0, 0.0),
-			Color(0.02, 0.14, 0.06, 0.25),
-			Color(0.05, 0.32, 0.14, 0.50),
-			Color(0.09, 0.50, 0.22, 0.75),
-			Color(0.11, 0.62, 0.27, 0.95),
+			Color(0.017, 0.119, 0.051, 0.25),
+			Color(0.0425, 0.272, 0.119, 0.50),
+			Color(0.0765, 0.425, 0.187, 0.75),
+			Color(0.0935, 0.527, 0.2295, 0.95),
 		])
 		var tex := GradientTexture2D.new()
 		tex.gradient = grad
