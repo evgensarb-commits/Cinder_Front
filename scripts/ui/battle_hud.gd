@@ -3871,6 +3871,7 @@ class WeaponsStrip extends Control:
 		return Rect2(slot.position + (slot.size - fit) * 0.5, fit)
 
 	## v20: метрики текста/слота плитки в зависимости от её ширины.
+	## v21: арт масштабируется по всей плитке, текст поверх него на подложке.
 	func _tile_metrics(rect: Rect2, w: Dictionary) -> Dictionary:
 		var tw := rect.size.x
 		var name_font := 9 if tw >= 140.0 else (8 if tw >= 90.0 else 7)
@@ -3878,21 +3879,13 @@ class WeaponsStrip extends Control:
 		var counter_font := name_font
 		var name_y := rect.position.y + float(name_font) + 3.0
 		var mode_y := name_y + float(mode_font) + 4.0
-		var text_bottom := mode_y if String(w.get("kind", "rifle")) == "mg" else name_y
 		var counter_baseline := rect.position.y + rect.size.y - 5.0
-		var slot_top := text_bottom + 6.0
-		var bottom_limit := counter_baseline - float(counter_font) - 4.0
-		# v20: арт центрируется по центру ПЛИТКИ по обеим осям; слот при этом
-		# не заходит на текст сверху и счётчик снизу.
-		var tile_center_y := rect.position.y + rect.size.y * 0.5
-		var slot_bottom := minf(bottom_limit, 2.0 * tile_center_y - slot_top)
-		if slot_bottom < slot_top + 4.0:
-			slot_bottom = minf(bottom_limit, slot_top + 4.0)
+		# v21: слот арта не зависит от текста — вся плитка с отступами 4 px.
 		var slot := Rect2(
 			rect.position.x + 4.0,
-			slot_top,
+			rect.position.y + 4.0,
 			maxf(rect.size.x - 8.0, 4.0),
-			maxf(slot_bottom - slot_top, 4.0)
+			maxf(rect.size.y - 8.0, 4.0)
 		)
 		return {
 			"name_font": name_font,
@@ -3910,9 +3903,9 @@ class WeaponsStrip extends Control:
 	## ОДНИМ коэффициентом. Раньше каждая вписывалась в свой слот независимо,
 	## поэтому пулемёт (у него в плитке ещё строка режима, слот ниже) получался
 	## заметно мельче винтовки. Коэффициент = min по всем видам оружия блока из
-	## (доступная ширина / ширина картинки, доступная высота / высота картинки):
-	## каждая картинка целиком влезает в свою свободную от текста область и при
-	## этом максимально крупная. Центрирование — по центру доступной области.
+	## (ширина плитки / ширина картинки, высота плитки / высота картинки):
+	## каждая картинка целиком влезает в свою плитку (с отступами 4 px) и при
+	## этом максимально крупная. Центрирование — по центру плитки.
 	func _paint_art(canvas: CanvasItem) -> void:
 		var common_scale := _common_art_scale()
 		for i in weapons.size():
@@ -3925,7 +3918,7 @@ class WeaponsStrip extends Control:
 				continue
 			var fit: Rect2
 			if art_cropped:
-				# Слот между текстом сверху (имя/режим) и счётчиком снизу.
+				# Слот — вся плитка с отступами 4 px; текст рисуется поверх.
 				var slot: Rect2 = _tile_metrics(rect, w)["slot"]
 				var fit_size := Vector2(tex.get_size()) * common_scale
 				fit = Rect2(slot.position + (slot.size - fit_size) * 0.5, fit_size)
@@ -3965,8 +3958,8 @@ class WeaponsStrip extends Control:
 			)
 
 	## Юнит-2: единый коэффициент масштаба картинок блока (только Modern).
-	## min по всем видам оружия блока из вписывания в СВОБОДНУЮ от текста область
-	## каждой плитки. 1.0 — если картинок нет.
+	## min по всем видам оружия блока из вписывания в плитку (с отступами 4 px).
+	## 1.0 — если картинок нет.
 	func _common_art_scale() -> float:
 		if not art_cropped:
 			return 1.0
@@ -4053,17 +4046,21 @@ class WeaponsStrip extends Control:
 
 		# Имя оружия.
 		var metrics := _tile_metrics(rect, w)
+		var backdrop := Color(0.0, 0.0, 0.0, 0.55)
+		canvas.draw_rect(Rect2(x, y, bw, float(metrics["name_font"]) + 4.0), backdrop)
 		var name_col := C_TEXT if enabled else Color(0.8, 1.0, 0.866667, 0.38)
 		canvas.draw_string(font, Vector2(x + 5.0, float(metrics["name_y"])), String(w.get("name", "?")), HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, int(metrics["name_font"]), name_col)
 
 		# Индикатор режима MG (режимы — не отдельные оружия; переключаются в Б4).
 		if kind == "mg":
 			var mode_text := "РЕЖИМ: ДЛИННЫЕ" if String(w.get("mode", "long")) == "long" else "РЕЖИМ: КОРОТКИЕ"
+			canvas.draw_rect(Rect2(x, float(metrics["name_y"]) + 1.0, bw, float(metrics["mode_font"]) + 4.0), backdrop)
 			var mode_col := C_MAIN if enabled else Color(0.8, 1.0, 0.866667, 0.38)
 			canvas.draw_string(font, Vector2(x + 5.0, float(metrics["mode_y"])), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, int(metrics["mode_font"]), mode_col)
 
 		# Счётчик БК ВНУТРИ бокса.
 		var counter := _ammo_text(w)
+		canvas.draw_rect(Rect2(x, float(metrics["counter_baseline"]) - float(metrics["counter_font"]) - 2.0, bw, float(metrics["counter_font"]) + 4.0), backdrop)
 		var count_col := C_MAIN
 		if not enabled:
 			count_col = Color(0.8, 1.0, 0.866667, 0.38)
