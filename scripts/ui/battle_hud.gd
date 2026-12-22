@@ -3627,20 +3627,20 @@ class WeaponsStrip extends Control:
 	static func _gradient_style() -> StyleBoxTexture:
 		if _grad_style != null:
 			return _grad_style
-		# v10: тёмная полупрозрачная база + приглушённый зелёный снизу;
-		# мир сквозь верх бокса виден (~58% пропускания), но бокс не сливается
-		# с пустыней. Белый силуэт (blend_add) и ammo-заливка — как раньше.
+		# Градиент от чёрного вверху к зелёному внизу (плавный, 5 стопов).
 		var grad := Gradient.new()
-		grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+		grad.offsets = PackedFloat32Array([0.0, 0.25, 0.5, 0.75, 1.0])
 		grad.colors = PackedColorArray([
-			Color(0.016, 0.086, 0.039, 0.42),
-			Color(0.040, 0.160, 0.080, 0.40),
-			Color(0.090, 0.500, 0.230, 0.52),
+			Color(0.0, 0.0, 0.0, 0.0),
+			Color(0.02, 0.14, 0.06, 0.25),
+			Color(0.05, 0.32, 0.14, 0.50),
+			Color(0.09, 0.50, 0.22, 0.75),
+			Color(0.11, 0.62, 0.27, 0.95),
 		])
 		var tex := GradientTexture2D.new()
 		tex.gradient = grad
 		tex.width = 8
-		tex.height = 64
+		tex.height = 256
 		tex.fill_from = Vector2(0.0, 0.0)
 		tex.fill_to = Vector2(0.0, 1.0)
 		_grad_style = StyleBoxTexture.new()
@@ -3658,11 +3658,10 @@ class WeaponsStrip extends Control:
 		_art_layer = WeaponArtLayer.new()
 		_art_layer.name = "ArtLayer"
 		_art_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		# v13c: additive-слой с mipmaps, но яркость ниже 1.0: тело силуэта больше
-		# не «засвечивается» в белый, поэтому внутренние линии (меньшая alpha)
-		# остаются различимыми на полном БК.
+		# v22: обычное смешение (MIX), чтобы белый арт оставался белым, а не
+		# складывался с зелёным фоном; внутренние линии в текстуре прозрачные.
 		var mat := CanvasItemMaterial.new()
-		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+		mat.blend_mode = CanvasItemMaterial.BLEND_MODE_MIX
 		_art_layer.material = mat
 		_art_layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		_art_layer.set("strip", self)
@@ -3775,8 +3774,8 @@ class WeaponsStrip extends Control:
 		var bh := rect.size.y
 		var x := rect.position.x
 		var y := rect.position.y
-		# v8: градиент зелёный снизу → прозрачный сверху (StyleBoxTexture +
-		# вертикальный GradientTexture2D): без чёрного фона и резкой половины.
+		# v22: градиент от чёрного вверху к зелёному внизу (StyleBoxTexture +
+		# вертикальный GradientTexture2D), без тёмной «базы» и резкой половины.
 		draw_style_box(_gradient_style(), Rect2(x, y, bw, bh))
 
 	## v13: состояние заливки БК/перезарядки для ячейки (как в v12, без изменений).
@@ -3897,7 +3896,7 @@ class WeaponsStrip extends Control:
 			"slot": slot,
 		}
 
-	## Рисование артов на additive-слое (вызывается из WeaponArtLayer._draw).
+	## Рисование артов на слое MIX (вызывается из WeaponArtLayer._draw).
 	##
 	## Юнит-2: в Modern-режиме (art_cropped) ВСЕ картинки блока масштабируются
 	## ОДНИМ коэффициентом. Раньше каждая вписывалась в свой слот независимо,
@@ -3933,13 +3932,10 @@ class WeaponsStrip extends Control:
 			# Тусклый полный силуэт (кроме 100% БК / выключенного / пустого).
 			if bool(st["enabled"]) and not bool(st["empty"]) and not bool(st["reloading"]):
 				if not bool(st["full_cover"]):
-					canvas.draw_texture_rect(tex, fit, false, Color(0.8, 1.0, 0.866667, 0.22))
+					canvas.draw_texture_rect(tex, fit, false, Color(1.0, 1.0, 1.0, 0.16))
 			else:
-				var grey := (
-					Color(0.48, 0.50, 0.47, 0.34) if not bool(st["enabled"])
-					else Color(0.55, 0.57, 0.54, 0.6)
-				)
-				canvas.draw_texture_rect(tex, fit, false, grey)
+				# v22: белый однотонный арт; выключенное/пустое — серое.
+				canvas.draw_texture_rect(tex, fit, false, Color(0.62, 0.62, 0.62, 0.45))
 			# v13d: яркая часть СЛЕВА (заливка убывает справа налево,
 			# при перезарядке возвращается слева направо).
 			if not bool(st["enabled"]) and not bool(st["reloading"]):
@@ -3954,7 +3950,7 @@ class WeaponsStrip extends Control:
 				tex,
 				Rect2(vis_left, fit.position.y, vis_right - vis_left, fit.size.y),
 				Rect2(0.0, 0.0, src_w, tx_size.y),
-				Color(0.85, 1.0, 0.90, 0.70)
+				Color(1.0, 1.0, 1.0, 0.92)
 			)
 
 	## Юнит-2: единый коэффициент масштаба картинок блока (только Modern).
@@ -4046,7 +4042,6 @@ class WeaponsStrip extends Control:
 
 		# Имя оружия — без подложки (не закрывает арт): обводка + основной текст.
 		var metrics := _tile_metrics(rect, w)
-		var backdrop := Color(0.0, 0.0, 0.0, 0.55)
 		var name_col := C_TEXT if enabled else Color(0.8, 1.0, 0.866667, 0.38)
 		var name_text := String(w.get("name", "?"))
 		var name_pos := Vector2(x + 5.0, float(metrics["name_y"]))
@@ -4055,15 +4050,17 @@ class WeaponsStrip extends Control:
 		canvas.draw_string(font, name_pos, name_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, name_font, name_col)
 
 		# Индикатор режима MG (режимы — не отдельные оружия; переключаются в Б4).
+		# v22: без подложки — обводка + основной текст, как у имени.
 		if kind == "mg":
 			var mode_text := "РЕЖИМ: ДЛИННЫЕ" if String(w.get("mode", "long")) == "long" else "РЕЖИМ: КОРОТКИЕ"
-			canvas.draw_rect(Rect2(x, float(metrics["name_y"]) + 1.0, bw, float(metrics["mode_font"]) + 4.0), backdrop)
 			var mode_col := C_MAIN if enabled else Color(0.8, 1.0, 0.866667, 0.38)
-			canvas.draw_string(font, Vector2(x + 5.0, float(metrics["mode_y"])), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, int(metrics["mode_font"]), mode_col)
+			var mode_pos := Vector2(x + 5.0, float(metrics["mode_y"]))
+			var mode_font := int(metrics["mode_font"])
+			canvas.draw_string(font, mode_pos + Vector2(1.0, 1.0), mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, mode_font, Color(0.0, 0.0, 0.0, 0.8))
+			canvas.draw_string(font, mode_pos, mode_text, HORIZONTAL_ALIGNMENT_LEFT, bw - 10.0, mode_font, mode_col)
 
-		# Счётчик БК ВНУТРИ бокса.
+		# Счётчик БК ВНУТРИ бокса (v22: без подложки — обводка + основной текст).
 		var counter := _ammo_text(w)
-		canvas.draw_rect(Rect2(x, float(metrics["counter_baseline"]) - float(metrics["counter_font"]) - 2.0, bw, float(metrics["counter_font"]) + 4.0), backdrop)
 		var count_col := C_MAIN
 		if not enabled:
 			count_col = Color(0.8, 1.0, 0.866667, 0.38)
@@ -4073,7 +4070,13 @@ class WeaponsStrip extends Control:
 			count_col = Color(0.95, 1.0, 0.97, 0.95)
 		elif not active:
 			count_col = C_DEAD
+		var counter_pos := Vector2(x + 5.0, float(metrics["counter_baseline"]))
+		var counter_font := int(metrics["counter_font"])
 		canvas.draw_string(
-			font, Vector2(x + 5.0, float(metrics["counter_baseline"])), counter,
-			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, int(metrics["counter_font"]), count_col
+			font, counter_pos + Vector2(1.0, 1.0), counter,
+			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, counter_font, Color(0.0, 0.0, 0.0, 0.8)
+		)
+		canvas.draw_string(
+			font, counter_pos, counter,
+			HORIZONTAL_ALIGNMENT_RIGHT, bw - 10.0, counter_font, count_col
 		)
