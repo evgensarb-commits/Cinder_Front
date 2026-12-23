@@ -7,6 +7,7 @@ const SETTINGS_WINDOW_SCENE := preload("res://scenes/ui/settings_window.tscn")
 const WIP_SCREEN_SCENE := preload("res://scenes/ui/wip_screen.tscn")
 const ARMY_PAINTER_SCENE := preload("res://scenes/ui/army_painter.tscn")
 const SKIRMISH_SETUP_SCENE := preload("res://scenes/ui/skirmish_setup.tscn")
+const ROSTER_SETUP_SCENE := preload("res://scenes/ui/roster_setup.tscn")
 
 @onready var continue_button: Button = %ContinueButton
 @onready var skirmish_button: Button = %SkirmishButton
@@ -36,9 +37,13 @@ func _open_wip(section_title: String) -> void:
 		wip.set_title(section_title)
 
 
+## Пункт меню «Армии»: экран roster_setup в режиме MODE_ARMIES (список
+## сохранённых ростеров, сборка армии, встроенный просмотр бойца).
+## Режим ставится ДО add_child — по нему строится интерфейс в _ready.
 func _open_army_painter() -> void:
-	var painter := ARMY_PAINTER_SCENE.instantiate()
-	add_child(painter)
+	var inst := ROSTER_SETUP_SCENE.instantiate()
+	inst.set("mode", 1)
+	add_child(inst)
 
 
 func _open_settings() -> void:

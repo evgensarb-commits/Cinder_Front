@@ -1,7 +1,10 @@
 extends Control
 ## A14 — экран «Покраска армии» v1: 3D-вьювер бойца в терминальном каркасе.
 ## Покраски пока нет: только просмотр (вращение/масштаб/сброс) и выход.
-## Инстансится из main_menu.gd как полноэкранный оверлей поверх меню.
+## Полноэкранный оверлей поверх меню — embedded = false (по умолчанию).
+## embedded = true — вставлен как панель в экран «Армии» (roster_setup.gd):
+## без полноэкранного затемнения и сканов, без НАЗАД и Esc, с обрезкой по
+## собственному прямоугольнику (anchors рамки уже относительно родителя).
 ##
 ## Юнит-1: вместо рига солдата — ЗАГЛУШКА-БОКС 0.6×1.75×0.45 (тот же размер,
 ## что у бойцов в бою), пивот как у прежнего рига — ступни на y=0. Цвет бокса
@@ -14,6 +17,11 @@ extends Control
 ##   колесо — дистанция [1.2, 4.0] м; R — сброс (yaw 0, pitch 10°, dist 2.2);
 ##   Esc / НАЗАД — закрыть экран (нода освобождается, инстанс вьюпорта тоже).
 ## Курсор захватывается только на время драга; инерции нет.
+##
+## embedded = true — вьювер встроен в экран «Армии» (roster_setup.gd) как
+## дочерний узел панели: НАЗАД скрыта, нет полноэкранного затемнения и
+## скан-линий (перекрыли бы соседние панели), Esc не закрывает экран, а
+## освобождается вьювер вместе с родителем.
 ##
 ## Вьювер: SubViewport = 50% размера экрана, update_mode = WHEN_VISIBLE,
 ## собственный мир; бокс-заглушка в origin, пивот y=0.95;
@@ -33,6 +41,9 @@ const PITCH_DEFAULT := deg_to_rad(10.0)
 const SQUAD_DEF_ID := "squad_nsr_rifle"
 const FALLBACK_PAINT_COLOR := Color(0.36, 0.42, 0.28, 1.0)
 
+## Встроенный режим (экран «Армии»): ставится вызывающим ДО add_child.
+var embedded: bool = false
+
 @onready var viewport_container: SubViewportContainer = %ViewportContainer
 @onready var viewer: SubViewport = %Viewport
 @onready var pivot: Node3D = %Pivot
@@ -51,17 +62,23 @@ var _paint_color: Color = FALLBACK_PAINT_COLOR
 
 func _ready() -> void:
 	UISkin.decorate(self)
-	UISkin.add_scanlines(self)
-	# Сканлайны — над фоном, но ПОД вьювером/текстом: additive-зелёные линии
-	# не должны подкрашивать 3D-картинку (честный цвет атласа во вьюере).
-	var scanlines := get_node_or_null("Scanlines")
-	if scanlines != null:
-		move_child(scanlines, 1)
-	back_button.pressed.connect(_close)
-	_focus_before = get_viewport().gui_get_focus_owner()
-	if _focus_before != null and not _focus_before.is_inside_tree():
-		_focus_before = null
-	back_button.grab_focus()
+	if embedded:
+		# Встроен в панель экрана «Армии»: без НАЗАД, без полноэкранного
+		# затемнения и скан-линий (они перекрыли бы соседние панели).
+		back_button.visible = false
+		clip_contents = true
+	else:
+		UISkin.add_scanlines(self)
+		# Сканлайны — над фоном, но ПОД вьювером/текстом: additive-зелёные линии
+		# не должны подкрашивать 3D-картинку (честный цвет атласа во вьюере).
+		var scanlines := get_node_or_null("Scanlines")
+		if scanlines != null:
+			move_child(scanlines, 1)
+		back_button.pressed.connect(_close)
+		_focus_before = get_viewport().gui_get_focus_owner()
+		if _focus_before != null and not _focus_before.is_inside_tree():
+			_focus_before = null
+		back_button.grab_focus()
 	# Юнит-1: цвет заглушки = схема покраски (пока одна — accent_color отряда).
 	_paint_color = _default_paint_color()
 	set_paint_color(_paint_color)
@@ -122,10 +139,14 @@ func _enforce_when_visible() -> void:
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		if event.pressed and not event.echo:
+			# Встроенный режим: не перехватывать клавиши, пока фокус в поле ввода
+			# (иначе R/сброс съедает буквы имени ростера в экране «Армии»).
+			if embedded and get_viewport().gui_get_focus_owner() is LineEdit:
+				return
 			if event.keycode == KEY_R or event.physical_keycode == KEY_R:
 				get_viewport().set_input_as_handled()
 				_reset_view()
-			elif event.is_action_pressed("ui_cancel"):
+			elif event.is_action_pressed("ui_cancel") and not embedded:
 				get_viewport().set_input_as_handled()
 				_close()
 		return
@@ -154,15 +175,23 @@ func _on_mouse_button(event: InputEventMouseButton) -> void:
 				Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 				get_viewport().set_input_as_handled()
 		MOUSE_BUTTON_WHEEL_UP:
-			if event.pressed:
+			if event.pressed and _wheel_owns(event):
 				_distance = clampf(_distance - DIST_STEP, DIST_MIN, DIST_MAX)
 				_apply_view()
 				get_viewport().set_input_as_handled()
 		MOUSE_BUTTON_WHEEL_DOWN:
-			if event.pressed:
+			if event.pressed and _wheel_owns(event):
 				_distance = clampf(_distance + DIST_STEP, DIST_MIN, DIST_MAX)
 				_apply_view()
 				get_viewport().set_input_as_handled()
+
+
+## Встроенный вьювер не должен перехватывать колесо над соседними панелями
+## (список ростеров); полноэкранный режим — как раньше.
+func _wheel_owns(event: InputEventMouseButton) -> bool:
+	if not embedded:
+		return true
+	return viewport_container.get_global_rect().has_point(event.position)
 
 
 ## yaw — поворот солдата (pivot.rotation.y), pitch — возвышение камеры на рычаге

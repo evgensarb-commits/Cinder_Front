@@ -1,20 +1,32 @@
 extends Control
-## Экран сборки ростера между выбором карты и боем.
+## Экран сборки ростера между выбором карты и боем, а также экран «Армии» из
+## главного меню (режим mode).
 ##
 ## Левая панель «СТОРОНЫ»: вкладки ШВАРЦВАЛЬДЕН / ПРОПАТРИЯ, список отрядов
 ## стороны строками «<название> — <цена>», счётчик «<потрачено> / <лимит>» и
 ## кнопки ДОБАВИТЬ ОТРЯД / УДАЛИТЬ / ЗАКАЧКА... Сверху — лимит очков
 ## (ArmyRoster.limit), внизу справа — В БОЙ, слева — СБРОС.
 ##
-## Открывается из skirmish_setup.gd после выбора карты (MapSelection уже задан),
-## «НАЗАД» возвращает к выбору карты. Ростер живёт в ArmyRoster (static) и
-## остаётся заполненным при переходе в бой.
+## MODE_BEFORE_BATTLE: открывается из skirmish_setup.gd после выбора карты
+## (MapSelection уже задан), «НАЗАД» возвращает к выбору карты. Ростер живёт в
+## ArmyRoster (static) и остаётся заполненным при переходе в бой.
+##
+## MODE_ARMIES: открывается оверлеем из главного меню (main_menu.gd). Слева —
+## панель сохранённых ростеров (RosterStorage), справа — просмотр бойца
+## (army_painter.tscn в embedded-режиме); «СОХРАНИТЬ» пишет ArmyRoster в файл,
+## «НАЗАД» просто закрывает экран (текущий ростер сам не сохраняется).
 ##
 ## Отряды для добавления — по одному типу на сторону (в игре пока два отряда).
+
+const MODE_BEFORE_BATTLE := 0
+const MODE_ARMIES := 1
 
 const BATTLE_SCENE := "res://scenes/battle/battle.tscn"
 const MAP_SETUP_SCENE := "res://scenes/ui/skirmish_setup.tscn"
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
+const ARMY_PAINTER_SCENE := preload("res://scenes/ui/army_painter.tscn")
+## Имя ростера по умолчанию, если поле имени пустое.
+const DEFAULT_ROSTER_NAME := "Новый ростер"
 
 const SIDE_PLAYER := 0
 const SIDE_ENEMY := 1
@@ -30,10 +42,15 @@ const LIMIT_MIN := 500
 const LIMIT_MAX := 10000
 const LIMIT_STEP := 100
 
+## Режим экрана: ставить до add_child (по умолчанию — как перед боем).
+var mode: int = MODE_BEFORE_BATTLE
+
 var _weapons: Dictionary = {}
 var _side := SIDE_PLAYER
 var _selected_index := -1
 var _loadout_window: Node = null
+## Имя текущего ростера (СОЗДАТЬ / ЗАГРУЗИТЬ / СОХРАНИТЬ).
+var _roster_name: String = ""
 
 var _tabs: TabContainer = null
 var _squad_list: ItemList = null
@@ -42,12 +59,15 @@ var _limit_spin: SpinBox = null
 var _add_button: Button = null
 var _remove_button: Button = null
 var _loadout_button: Button = null
+var _roster_list: ItemList = null
+var _roster_name_edit: LineEdit = null
 
 
 func _ready() -> void:
 	_weapons = DataLoader.load_weapons()
 	_build_ui()
 	UISkin.decorate(self)
+	_refresh_roster_list()
 	_refresh_side()
 
 
@@ -80,7 +100,7 @@ func _build_ui() -> void:
 
 	var title := Label.new()
 	title.name = "HeaderLabel"
-	title.text = "СБОРКА РОСТЕРА"
+	title.text = "АРМИИ" if mode == MODE_ARMIES else "СБОРКА РОСТЕРА"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 24)
 	root_box.add_child(title)
@@ -92,14 +112,77 @@ func _build_ui() -> void:
 	main_row.add_theme_constant_override("separation", 12)
 	main_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root_box.add_child(main_row)
+	if mode == MODE_ARMIES:
+		main_row.add_child(_build_rosters_panel())
 	main_row.add_child(_build_sides_panel())
-
-	var filler := Control.new()
-	filler.name = "Filler"
-	filler.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	main_row.add_child(filler)
+	if mode == MODE_ARMIES:
+		# Просмотр бойца — содержимое army_painter.tscn в embedded-режиме
+		# (без полноэкранного затемнения и сканов, НАЗАД скрыта).
+		var painter := ARMY_PAINTER_SCENE.instantiate()
+		painter.set("embedded", true)
+		main_row.add_child(painter)
+		painter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		painter.custom_minimum_size = Vector2(360, 0)
+	else:
+		# Перед боем просмотра нет: «Filler» прижимает панели влево.
+		var filler := Control.new()
+		filler.name = "Filler"
+		filler.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		main_row.add_child(filler)
 
 	root_box.add_child(_build_bottom_row())
+
+
+## Панель сохранённых ростеров (MODE_ARMIES): список файлов RosterStorage,
+## поле имени, СОЗДАТЬ / ЗАГРУЗИТЬ / УДАЛИТЬ. Двойной клик по строке = ЗАГРУЗИТЬ.
+func _build_rosters_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "RostersPanel"
+	panel.custom_minimum_size = Vector2(240, 0)
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+
+	var margin := MarginContainer.new()
+	margin.name = "PanelMargin"
+	margin.add_theme_constant_override("margin_left", 14)
+	margin.add_theme_constant_override("margin_top", 14)
+	margin.add_theme_constant_override("margin_right", 14)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	panel.add_child(margin)
+
+	var box := VBoxContainer.new()
+	box.name = "RostersBox"
+	box.add_theme_constant_override("separation", 10)
+	margin.add_child(box)
+
+	var rosters_label := Label.new()
+	rosters_label.name = "RostersLabel"
+	rosters_label.text = "РОСТЕРЫ"
+	box.add_child(rosters_label)
+
+	_roster_list = ItemList.new()
+	_roster_list.name = "RosterList"
+	_roster_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_roster_list.custom_minimum_size = Vector2(0, 220)
+	_roster_list.item_activated.connect(_on_roster_activated)
+	box.add_child(_roster_list)
+
+	_roster_name_edit = LineEdit.new()
+	_roster_name_edit.name = "RosterName"
+	_roster_name_edit.placeholder_text = "Имя ростера"
+	box.add_child(_roster_name_edit)
+
+	var create_button := _make_button("СОЗДАТЬ")
+	create_button.pressed.connect(_on_roster_create_pressed)
+	box.add_child(create_button)
+
+	var load_button := _make_button("ЗАГРУЗИТЬ")
+	load_button.pressed.connect(_on_roster_load_pressed)
+	box.add_child(load_button)
+
+	var delete_button := _make_button("УДАЛИТЬ")
+	delete_button.pressed.connect(_on_roster_delete_pressed)
+	box.add_child(delete_button)
+	return panel
 
 
 ## «ЛИМИТ ОЧКОВ»: SpinBox 500..10000, шаг 100; меняет ArmyRoster.limit.
@@ -198,6 +281,12 @@ func _build_bottom_row() -> HBoxContainer:
 	reset_button.pressed.connect(_on_reset_pressed)
 	row.add_child(reset_button)
 
+	if mode == MODE_ARMIES:
+		# В «Армиях» боя нет: СОХРАНИТЬ пишет ArmyRoster в файл (RosterStorage).
+		var save_button := _make_button("СОХРАНИТЬ")
+		save_button.pressed.connect(_on_save_pressed)
+		row.add_child(save_button)
+
 	var spacer := Control.new()
 	spacer.name = "Spacer"
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -207,9 +296,10 @@ func _build_bottom_row() -> HBoxContainer:
 	back_button.pressed.connect(_on_back_pressed)
 	row.add_child(back_button)
 
-	var fight_button := _make_button("В БОЙ")
-	fight_button.pressed.connect(_on_fight_pressed)
-	row.add_child(fight_button)
+	if mode != MODE_ARMIES:
+		var fight_button := _make_button("В БОЙ")
+		fight_button.pressed.connect(_on_fight_pressed)
+		row.add_child(fight_button)
 	return row
 
 
@@ -333,6 +423,103 @@ func _on_limit_changed(value: float) -> void:
 	_refresh_side()
 
 
+# ==========================================================================
+# СОХРАНЁННЫЕ РОСТЕРЫ (MODE_ARMIES)
+# ==========================================================================
+
+## Перестроить список сохранённых ростеров и выделить строку _roster_name.
+## В списке — имена файлов (RosterStorage заменяет пробелы на «_»), поэтому
+## _roster_name сравнивается в том же виде, что и путь файла.
+func _refresh_roster_list() -> void:
+	if _roster_list == null:
+		return
+	_roster_list.clear()
+	var names := RosterStorage.list_names()
+	for item_name in names:
+		_roster_list.add_item(item_name)
+	if _roster_name.is_empty():
+		return
+	var stored_name := RosterStorage.path_for(_roster_name).get_file().get_basename()
+	var selected := names.find(stored_name)
+	if selected >= 0:
+		_roster_list.select(selected)
+
+
+## Имя выбранной строки списка ростеров ("" — строка не выбрана).
+func _selected_roster_name() -> String:
+	if _roster_list == null:
+		return ""
+	var selected := _roster_list.get_selected_items()
+	if selected.is_empty():
+		return ""
+	var index := selected[0]
+	if index < 0 or index >= _roster_list.item_count:
+		return ""
+	return _roster_list.get_item_text(index)
+
+
+## «СОЗДАТЬ»: новый пустой ростер с лимитом 1000 и именем из поля RosterName.
+func _on_roster_create_pressed() -> void:
+	var roster_name := _roster_name_edit.text.strip_edges()
+	if roster_name.is_empty():
+		roster_name = DEFAULT_ROSTER_NAME
+	ArmyRoster.reset()
+	ArmyRoster.limit = 1000
+	_roster_name = roster_name
+	_selected_index = -1
+	_limit_spin.set_value_no_signal(ArmyRoster.limit)
+	_refresh_roster_list()
+	_refresh_side()
+
+
+## «ЗАГРУЗИТЬ» / двойной клик: прочитать файл в ArmyRoster и обновить экран.
+func _on_roster_load_pressed() -> void:
+	var roster_name := _selected_roster_name()
+	if roster_name.is_empty():
+		return
+	if not RosterStorage.load_into(roster_name):
+		return
+	_roster_name = roster_name
+	_selected_index = -1
+	_limit_spin.set_value_no_signal(ArmyRoster.limit)
+	_refresh_side()
+
+
+func _on_roster_activated(index: int) -> void:
+	if index < 0 or index >= _roster_list.item_count:
+		return
+	_on_roster_load_pressed()
+
+
+## «УДАЛИТЬ»: стереть выбранный файл; если он был текущим — очистить ArmyRoster.
+func _on_roster_delete_pressed() -> void:
+	var roster_name := _selected_roster_name()
+	if roster_name.is_empty():
+		return
+	if not RosterStorage.erase(roster_name):
+		return
+	if roster_name == _roster_name:
+		ArmyRoster.reset()
+		_roster_name = ""
+		_selected_index = -1
+		_refresh_side()
+	_refresh_roster_list()
+
+
+## «СОХРАНИТЬ»: имя из поля RosterName, иначе выбранной строки, иначе
+## DEFAULT_ROSTER_NAME; записать ArmyRoster в файл и обновить список.
+func _on_save_pressed() -> void:
+	var roster_name := _roster_name_edit.text.strip_edges()
+	if roster_name.is_empty():
+		roster_name = _selected_roster_name()
+	if roster_name.is_empty():
+		roster_name = DEFAULT_ROSTER_NAME
+	if not RosterStorage.save(roster_name):
+		return
+	_roster_name = roster_name
+	_refresh_roster_list()
+
+
 func _on_reset_pressed() -> void:
 	ArmyRoster.reset()
 	ArmyRoster.default_army()
@@ -347,7 +534,12 @@ func _on_fight_pressed() -> void:
 ## «НАЗАД» — к выбору карты. Экран открыт оверлеем поверх выбора карты,
 ## поэтому достаточно освободить себя; при прямом запуске сцены — перейти
 ## обратно на экран выбора карты.
+## В MODE_ARMIES экран открыт оверлеем из главного меню: просто закрыть,
+## текущий ростер автоматически НЕ сохраняется.
 func _on_back_pressed() -> void:
+	if mode == MODE_ARMIES:
+		queue_free()
+		return
 	if get_tree().current_scene == self:
 		get_tree().change_scene_to_file(MAP_SETUP_SCENE)
 	else:
