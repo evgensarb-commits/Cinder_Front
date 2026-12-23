@@ -1,0 +1,17 @@
+{
+  "_meta": { "note": "Слоты закачки отряда для сборки ростера. primary — основное оружие (id карточек); underbarrel_by_primary — что ставится в суб-слот основной винтовки (пусто — суб-слота нет); special_count — число слотов спецоружия; special_pool — какое спецоружие можно ставить в слоты спецоружия; default — штатная закачка." },
+  "squad_nsr_rifle": {
+    "primary_pool": ["sg71", "m2a1"],
+    "underbarrel_by_primary": { "sg71": ["ag71"], "m2a1": ["propatria_m200"] },
+    "special_count": 2,
+    "special_pool": ["mg71", "rpg_placeholder", "propatria_mg", "propatria_marksman_rifle", "propatria_law"],
+    "default": { "primary": "sg71", "underbarrel": "ag71", "special": ["mg71", "rpg_placeholder"] }
+  },
+  "propatria_rifle_squad": {
+    "primary_pool": ["sg71", "m2a1"],
+    "underbarrel_by_primary": { "sg71": ["ag71"], "m2a1": ["propatria_m200"] },
+    "special_count": 3,
+    "special_pool": ["mg71", "rpg_placeholder", "propatria_mg", "propatria_marksman_rifle", "propatria_law"],
+    "default": { "primary": "m2a1", "underbarrel": "propatria_m200", "special": ["propatria_mg", "propatria_marksman_rifle", "propatria_law"] }
+  }
+}
