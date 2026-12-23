@@ -26,5 +26,6 @@
   "range_short_end": 500.0,
   "range_medium_end": 650.0,
   "range_max": 750.0,
-  "own_ammo": 120
+  "own_ammo": 120,
+  "cost": 18
 }

@@ -27,5 +27,6 @@
   "rocket_miss_spread_max": 8.0,
   "default_loadout": { "rpg_at": 3, "rpg_he": 2 },
   "rockets": ["rpg_at", "rpg_he"],
+  "cost": 40,
   "_note": "РПГ-7: реактивная противотанковая граната. Скорость на срезе ствола — rocket_velocity; на первых rocket_boost_distance метрах двигатель разгоняет ракету до rocket_boost_velocity, далее только торможение и гравитация. Боезапас — default_loadout (id ракеты -> число)."
 }

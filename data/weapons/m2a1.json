@@ -24,5 +24,6 @@
   "range_short_end": 200.0,
   "range_medium_end": 300.0,
   "range_max": 500.0,
-  "ammo_per_soldier": 180
+  "ammo_per_soldier": 180,
+  "cost": 5
 }

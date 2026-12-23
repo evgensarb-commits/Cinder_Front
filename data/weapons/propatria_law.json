@@ -25,5 +25,6 @@
   "range_close_bonus_from": 50.0,
   "range_short_end": 350.0,
   "range_medium_end": 550.0,
-  "range_max": 600.0
+  "range_max": 600.0,
+  "cost": 12
 }
