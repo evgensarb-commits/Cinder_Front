@@ -1,0 +1,343 @@
+extends Control
+## Модальное окно закачки одного отряда (перед боем).
+##
+## Открывается из roster_setup.gd кнопкой «ЗАКАЧКА...» для выбранного отряда
+## стороны. Работает с КОПИЕЙ закачки: «ГОТОВО» записывает её в выбранную
+## запись ArmyRoster, только если новая цена стороны не выходит за лимит
+## (иначе сообщение, изменения не сохраняются). Esc — закрыть без сохранения.
+##
+## Слоты — из data/roster_slots.json (RosterLoadout.slots_for):
+##   • ОСНОВНОЕ ОРУЖИЕ — primary_pool;
+##   • СУБ-СЛОТ — underbarrel_by_primary[primary] («— нет —» — пусто);
+##   • СПЕЦОРУЖИЕ — special_count слотов из special_pool (дубликаты разрешены).
+## Цена и счётчик стороны считаются RosterLoadout.cost / ArmyRoster.total_cost.
+
+signal saved
+
+## Заполняются вызывающим до add_child (см. roster_setup.gd).
+var side: int = 0
+var entry_index: int = -1
+var weapons: Dictionary = {}
+var squad_title: String = ""
+
+var _base_id := ""
+var _loadout: Dictionary = {}
+var _original_price := 0
+
+var _primary_option: OptionButton = null
+var _underbarrel_option: OptionButton = null
+var _special_options: Array[OptionButton] = []
+var _primary_ids: Array[String] = []
+var _underbarrel_ids: Array[String] = []
+var _special_ids: Array = []
+var _price_label: Label = null
+var _spent_label: Label = null
+var _message_label: Label = null
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if weapons.is_empty():
+		weapons = DataLoader.load_weapons()
+	var entries := ArmyRoster.entries(side)
+	if entry_index < 0 or entry_index >= entries.size():
+		queue_free()
+		return
+	var entry: Dictionary = entries[entry_index]
+	_base_id = str(entry.get("base_id", ""))
+	if squad_title.is_empty():
+		squad_title = _base_id
+	var raw_loadout: Variant = entry.get("loadout", {})
+	var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
+	_loadout = RosterLoadout.sanitize(loadout, _base_id)
+	_original_price = RosterLoadout.cost(_loadout, ArmyRoster._base_def(_base_id), weapons)
+	_build_ui()
+	UISkin.decorate(self)
+	_refresh_primary_options()
+	_refresh_underbarrel_options()
+	_refresh_special_options()
+	_refresh_totals()
+
+
+# ==========================================================================
+# ИНТЕРФЕЙС
+# ==========================================================================
+
+func _build_ui() -> void:
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.01, 0.015, 0.012, 0.92)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "CenterContainer"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.name = "Panel"
+	panel.custom_minimum_size = Vector2(680, 520)
+	center.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.name = "Margin"
+	margin.add_theme_constant_override("margin_left", 14)
+	margin.add_theme_constant_override("margin_top", 14)
+	margin.add_theme_constant_override("margin_right", 14)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	panel.add_child(margin)
+
+	var box := VBoxContainer.new()
+	box.name = "Box"
+	box.add_theme_constant_override("separation", 12)
+	margin.add_child(box)
+
+	var header := Label.new()
+	header.name = "HeaderLabel"
+	header.text = "ЗАКАЧКА ОТРЯДА"
+	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	header.add_theme_font_size_override("font_size", 24)
+	box.add_child(header)
+
+	var squad_label := Label.new()
+	squad_label.name = "SquadLabel"
+	squad_label.text = squad_title
+	squad_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(squad_label)
+
+	_primary_option = OptionButton.new()
+	_primary_option.name = "PrimaryOption"
+	_primary_option.item_selected.connect(_on_primary_selected)
+	box.add_child(_make_row("ОСНОВНОЕ ОРУЖИЕ", _primary_option))
+
+	_underbarrel_option = OptionButton.new()
+	_underbarrel_option.name = "UnderbarrelOption"
+	_underbarrel_option.item_selected.connect(_on_underbarrel_selected)
+	box.add_child(_make_row("СУБ-СЛОТ", _underbarrel_option))
+
+	var special_label := Label.new()
+	special_label.name = "SpecialLabel"
+	special_label.text = "СПЕЦОРУЖИЕ"
+	box.add_child(special_label)
+
+	var special_count := _special_count()
+	for slot in range(special_count):
+		var option := OptionButton.new()
+		option.name = "SpecialOption%d" % slot
+		option.item_selected.connect(_on_special_selected.bind(slot))
+		_special_options.append(option)
+		_special_ids.append([])
+		box.add_child(_make_row("Слот %d" % (slot + 1), option))
+
+	var spacer := Control.new()
+	spacer.name = "Spacer"
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_child(spacer)
+
+	_price_label = Label.new()
+	_price_label.name = "PriceLabel"
+	box.add_child(_price_label)
+
+	_spent_label = Label.new()
+	_spent_label.name = "SpentLabel"
+	box.add_child(_spent_label)
+
+	_message_label = Label.new()
+	_message_label.name = "MessageLabel"
+	_message_label.visible = false
+	_message_label.add_theme_color_override("font_color", Color(1.0, 0.45, 0.35))
+	box.add_child(_message_label)
+
+	var buttons := HBoxContainer.new()
+	buttons.name = "ButtonsRow"
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 12)
+	var done_button := Button.new()
+	done_button.name = "DoneButton"
+	done_button.text = "ГОТОВО"
+	done_button.pressed.connect(_on_done_pressed)
+	buttons.add_child(done_button)
+	box.add_child(buttons)
+
+
+func _make_row(text: String, option: OptionButton) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var label := Label.new()
+	label.text = text
+	label.custom_minimum_size = Vector2(220, 0)
+	row.add_child(label)
+	option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(option)
+	return row
+
+
+# ==========================================================================
+# СЛОТЫ
+# ==========================================================================
+
+func _refresh_primary_options() -> void:
+	_primary_ids.clear()
+	_primary_option.clear()
+	var slots := RosterLoadout.slots_for(_base_id)
+	var pool := _string_list(slots.get("primary_pool", []))
+	for weapon_id in pool:
+		_primary_ids.append(weapon_id)
+		_primary_option.add_item(_weapon_label(weapon_id))
+	_select_option(_primary_option, _primary_ids, str(_loadout.get("primary", "")))
+
+
+func _refresh_underbarrel_options() -> void:
+	_underbarrel_ids.clear()
+	_underbarrel_option.clear()
+	_underbarrel_option.add_item("— нет —")
+	_underbarrel_ids.append("")
+	var primary := str(_loadout.get("primary", ""))
+	for weapon_id in _underbarrel_pool(primary):
+		_underbarrel_ids.append(weapon_id)
+		_underbarrel_option.add_item(_weapon_label(weapon_id))
+	_select_option(_underbarrel_option, _underbarrel_ids, str(_loadout.get("underbarrel", "")))
+
+
+func _refresh_special_options() -> void:
+	var slots := RosterLoadout.slots_for(_base_id)
+	var pool := _string_list(slots.get("special_pool", []))
+	var special: Variant = _loadout.get("special", [])
+	for slot in range(_special_options.size()):
+		var option: OptionButton = _special_options[slot]
+		var ids: Array[String] = [""]
+		option.clear()
+		option.add_item("— пусто —")
+		for weapon_id in pool:
+			ids.append(weapon_id)
+			option.add_item(_weapon_label(weapon_id))
+		_special_ids[slot] = ids
+		var current := ""
+		if typeof(special) == TYPE_ARRAY and slot < (special as Array).size():
+			current = str((special as Array)[slot])
+		_select_option(option, ids, current)
+
+
+## Выбрать в OptionButton пункт, чей id == current (0 — «— нет —» / первый).
+func _select_option(option: OptionButton, ids: Array[String], current: String) -> void:
+	var selected := 0
+	for index in range(ids.size()):
+		if ids[index] == current:
+			selected = index
+			break
+	option.select(selected)
+
+
+func _on_primary_selected(index: int) -> void:
+	if index < 0 or index >= _primary_ids.size():
+		return
+	_loadout = RosterLoadout.set_primary(_loadout, _base_id, _primary_ids[index])
+	_refresh_underbarrel_options()
+	_refresh_totals()
+
+
+func _on_underbarrel_selected(index: int) -> void:
+	if index < 0 or index >= _underbarrel_ids.size():
+		return
+	_loadout = RosterLoadout.set_underbarrel(_loadout, _base_id, _underbarrel_ids[index])
+	_refresh_totals()
+
+
+## item_index — пункт OptionButton; slot — номер слота спецоружия (bind).
+func _on_special_selected(item_index: int, slot: int) -> void:
+	if slot < 0 or slot >= _special_ids.size():
+		return
+	var ids: Array[String] = _special_ids[slot]
+	if item_index < 0 or item_index >= ids.size():
+		return
+	_loadout = RosterLoadout.set_special(_loadout, _base_id, slot, ids[item_index])
+	_refresh_totals()
+
+
+# ==========================================================================
+# ЦЕНА И СОХРАНЕНИЕ
+# ==========================================================================
+
+func _refresh_totals() -> void:
+	_message_label.visible = false
+	_price_label.text = "Цена отряда: %d" % _current_price()
+	_spent_label.text = "Потрачено / лимит: %d / %d" % [_side_total(), ArmyRoster.limit]
+
+
+func _current_price() -> int:
+	return RosterLoadout.cost(_loadout, ArmyRoster._base_def(_base_id), weapons)
+
+
+## Цена стороны с учётом новой закачки вместо старой.
+func _side_total() -> int:
+	return ArmyRoster.total_cost(side, weapons) - _original_price + _current_price()
+
+
+func _on_done_pressed() -> void:
+	var total := _side_total()
+	if total > ArmyRoster.limit:
+		_message_label.text = "Лимит превышен: %d / %d — изменения не сохранены" % [
+			total, ArmyRoster.limit
+		]
+		_message_label.visible = true
+		return
+	var entries := ArmyRoster.entries(side)
+	if entry_index < 0 or entry_index >= entries.size():
+		queue_free()
+		return
+	var entry: Dictionary = entries[entry_index]
+	entry["loadout"] = _loadout.duplicate(true)
+	saved.emit()
+	queue_free()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel"):
+		get_viewport().set_input_as_handled()
+		queue_free()
+
+
+# ==========================================================================
+# ВСПОМОГАТЕЛЬНОЕ
+# ==========================================================================
+
+func _special_count() -> int:
+	var slots := RosterLoadout.slots_for(_base_id)
+	return maxi(int(slots.get("special_count", 0)), 0)
+
+
+## Разрешённые варианты суб-слота для основного оружия primary.
+func _underbarrel_pool(primary: String) -> Array[String]:
+	var result: Array[String] = []
+	var slots := RosterLoadout.slots_for(_base_id)
+	var by_primary: Variant = slots.get("underbarrel_by_primary", {})
+	if typeof(by_primary) != TYPE_DICTIONARY:
+		return result
+	var allowed: Variant = (by_primary as Dictionary).get(primary, [])
+	if typeof(allowed) != TYPE_ARRAY:
+		return result
+	for weapon_id in allowed:
+		result.append(str(weapon_id))
+	return result
+
+
+## Пункт списка: название оружия (без суффикса «(placeholder)») + цена.
+func _weapon_label(weapon_id: String) -> String:
+	var title := weapon_id
+	var card: Variant = weapons.get(weapon_id, {})
+	if typeof(card) == TYPE_DICTIONARY:
+		title = str((card as Dictionary).get("name", weapon_id))
+	title = title.replace(" (placeholder)", "").replace("(placeholder)", "").strip_edges()
+	return "%s — %d" % [title, RosterCost.weapon_cost(weapon_id, weapons)]
+
+
+## Список строк из значения JSON (не-массив — пустой).
+func _string_list(raw: Variant) -> Array[String]:
+	var result: Array[String] = []
+	if typeof(raw) != TYPE_ARRAY:
+		return result
+	for value in raw:
+		result.append(str(value))
+	return result

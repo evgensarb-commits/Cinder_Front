@@ -1,9 +1,10 @@
 extends Control
 ## Выбор карты для схватки (MAP-1). Сканирует res://maps/*/.
-## Далее передаёт выбранную карту в battle.tscn через MapSelection.
+## Далее передаёт выбранную карту в MapSelection и открывает экран сборки
+## ростера; в бой ведёт уже roster_setup.gd.
 
 const MAPS_DIR := "res://maps"
-const BATTLE_SCENE := "res://scenes/battle/battle.tscn"
+const ROSTER_SETUP_SCENE := preload("res://scenes/ui/roster_setup.tscn")
 const THUMB_FILE := "thumb.png"
 
 @onready var map_list: ItemList = %MapList
@@ -71,7 +72,8 @@ func _on_next_pressed() -> void:
 	if index < 0 or index >= _map_dirs.size():
 		return
 	MapSelection.selected_map_dir = _map_dirs[index]
-	get_tree().change_scene_to_file(BATTLE_SCENE)
+	var roster := ROSTER_SETUP_SCENE.instantiate()
+	add_child(roster)
 
 
 func _on_back_pressed() -> void:
