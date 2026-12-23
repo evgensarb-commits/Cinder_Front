@@ -1,16 +1,14 @@
 extends Control
 ## Главное меню Cinder Front (v1).
-## Продолжить неактивна без user://save_slot_1; остальные пункты открывают
-## окно настроек или экран-заглушку WIP. Геймплейной логики нет.
+## «Кампания» открывает экран-заглушку до появления режима; остальные пункты
+## открывают окно настроек или экран-заглушку WIP. Геймплейной логики нет.
 
 const SETTINGS_WINDOW_SCENE := preload("res://scenes/ui/settings_window.tscn")
 const WIP_SCREEN_SCENE := preload("res://scenes/ui/wip_screen.tscn")
 const ARMY_PAINTER_SCENE := preload("res://scenes/ui/army_painter.tscn")
 const SKIRMISH_SETUP_SCENE := preload("res://scenes/ui/skirmish_setup.tscn")
-const SAVE_SLOT_PATH := "user://save_slot_1"
 
 @onready var continue_button: Button = %ContinueButton
-@onready var campaign_button: Button = %CampaignButton
 @onready var skirmish_button: Button = %SkirmishButton
 @onready var paint_button: Button = %PaintButton
 @onready var settings_button: Button = %SettingsButton
@@ -19,9 +17,7 @@ const SAVE_SLOT_PATH := "user://save_slot_1"
 
 func _ready() -> void:
 	UISkin.decorate(self)
-	continue_button.disabled = not FileAccess.file_exists(SAVE_SLOT_PATH)
 	continue_button.pressed.connect(_on_continue_pressed)
-	campaign_button.pressed.connect(_open_wip.bind("ДИНАМИЧЕСКАЯ КАМПАНИЯ"))
 	skirmish_button.pressed.connect(_open_skirmish)
 	paint_button.pressed.connect(_open_army_painter)
 	settings_button.pressed.connect(_open_settings)
@@ -29,8 +25,8 @@ func _ready() -> void:
 
 
 func _on_continue_pressed() -> void:
-	# Загрузка сохранения появится вместе с геймплеем.
-	pass
+	# Кампания: экран-заглушка до появления режима.
+	_open_wip("КАМПАНИЯ")
 
 
 func _open_wip(section_title: String) -> void:
