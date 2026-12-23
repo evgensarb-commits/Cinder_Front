@@ -63,10 +63,27 @@ var _paint_color: Color = FALLBACK_PAINT_COLOR
 func _ready() -> void:
 	UISkin.decorate(self)
 	if embedded:
-		# Встроен в панель экрана «Армии»: без НАЗАД, без полноэкранного
-		# затемнения и скан-линий (они перекрыли бы соседние панели).
+		# Как панель: без полноэкранных якорей, не перехватывает мышь мимо детей.
+		set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		size_flags_vertical = Control.SIZE_FILL
+		mouse_filter = Control.MOUSE_FILTER_PASS
+		var dim := get_node_or_null("Dim")
+		if dim != null:
+			dim.visible = false
 		back_button.visible = false
 		clip_contents = true
+		# Дочерние узлы с полноэкранными якорями оставляем растянутыми,
+		# но клики сквозь них не ловим: мышь нужна только вьюпорту.
+		for child in get_children():
+			var control := child as Control
+			if control == null or control == viewport_container:
+				continue
+			if control.anchor_right == 1.0 and control.anchor_bottom == 1.0:
+				control.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				control.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		# У вьюпорта мышь нужна для вращения.
+		viewport_container.mouse_filter = Control.MOUSE_FILTER_STOP
 	else:
 		UISkin.add_scanlines(self)
 		# Сканлайны — над фоном, но ПОД вьювером/текстом: additive-зелёные линии

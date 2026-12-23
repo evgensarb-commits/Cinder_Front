@@ -77,6 +77,9 @@ func _ready() -> void:
 
 ## Каркас экрана строится кодом: в .tscn только корневой Control.
 func _build_ui() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+
 	var dim := ColorRect.new()
 	dim.name = "Dim"
 	dim.color = Color(0.01, 0.015, 0.012, 0.92)
