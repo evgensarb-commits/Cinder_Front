@@ -88,9 +88,11 @@ var _footprint_radius := InfantrySquad.DEFAULT_FOOTPRINT_RADIUS
 
 ## R1: карточка вражеского отряда (data/propatria/infantry/rifle_squad.json).
 var _enemy_squad_def: Dictionary = {}
-## РОСТЕР: очередь вызова на сторону — массив {"definition": Dictionary}.
-## Заполняется в _init_deploy_queues() из ArmyRoster (собранный ростер); сторона
-## без собранных отрядов получает одну штатную карточку (прежнее поведение).
+## РОСТЕР: очередь вызова на сторону — массив
+## {"definition": Dictionary, "label": String} (label — «<название> №<n>» для
+## суб-меню вызова). Заполняется в _init_deploy_queues() из ArmyRoster (собранный
+## ростер); сторона без собранных отрядов получает одну штатную карточку
+## (прежнее поведение).
 var _deploy_queue: Dictionary = {SIDE_PLAYER: [], SIDE_ENEMY: []}
 ## РОСТЕР: индекс следующего невызванного отряда стороны.
 var _deploy_next: Dictionary = {SIDE_PLAYER: 0, SIDE_ENEMY: 0}
@@ -233,6 +235,24 @@ func setup(
 	_init_deploy_queues()
 
 
+## Названия отрядов по id карточки — ТЕ ЖЕ, что на экране сборки армии
+## (scripts/ui/roster_setup.gd: SQUAD_TITLES). Названия — контент автора,
+## в этой задаче новые не придумываются.
+const SQUAD_TITLES := {
+	"squad_nsr_rifle": "Стрелковое отделение НСР",
+	"propatria_rifle_squad": "Пехотное отделение Пропатрии",
+}
+
+
+## РОСТЕР: подпись отряда в списке вызова — «<название> №<n>», где n — порядковый
+## номер отряда в очереди стороны (с 1). Названия — из SQUAD_TITLES; id без
+## названия показывается как есть.
+func _deploy_label(definition: Dictionary, number: int) -> String:
+	var base_id := String(definition.get("id", ""))
+	var title := String(SQUAD_TITLES.get(base_id, base_id))
+	return "%s №%d" % [title, number]
+
+
 ## РОСТЕР: построить очередь вызова каждой стороны из ArmyRoster (собранный
 ## ростер). Карточка отряда собирается из базовой по закачке: team — по стороне
 ## (player/enemy). Ростер стороны пуст (экран сборки не открывался) — очередь
@@ -249,11 +269,17 @@ func _init_deploy_queues() -> void:
 			var definition := RosterLoadout.build_definition(
 				base_id, loadout, ArmyRoster._base_def(base_id), weapons)
 			definition["team"] = "player" if side == SIDE_PLAYER else "enemy"
-			queue.append({"definition": definition})
+			queue.append({
+				"definition": definition,
+				"label": _deploy_label(definition, queue.size() + 1),
+			})
 		if queue.is_empty():
 			var standard := _enemy_squad_def if side == SIDE_ENEMY else _squad_def
 			if not standard.is_empty():
-				queue.append({"definition": standard})
+				queue.append({
+					"definition": standard,
+					"label": _deploy_label(standard, 1),
+				})
 		_deploy_queue[side] = queue
 		_deploy_next[side] = 0
 		print("[РОСТЕР] сторона %s: %d отрядов, стоимость %d из %d" % [
@@ -504,6 +530,44 @@ func pending_count(side: int) -> int:
 ## РОСТЕР: можно ли войти в режим вызова стороны (в очереди есть отряд).
 func can_begin_placement(side: int) -> bool:
 	return has_deployable(side)
+
+
+## РОСТЕР: список НЕВЫЗВАННЫХ отрядов стороны для суб-меню вызова —
+## [{"queue_index": int, "label": String}, ...] по порядку очереди от
+## _deploy_next[side] до конца. Отряды, вызванные ранее, в список не попадают.
+func pending_entries(side: int) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var queue: Array = _deploy_queue.get(side, [])
+	var next: int = int(_deploy_next.get(side, 0))
+	for index in range(maxi(next, 0), queue.size()):
+		var entry: Variant = queue[index]
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		result.append({
+			"queue_index": index,
+			"label": String((entry as Dictionary).get("label", "")),
+		})
+	return result
+
+
+## РОСТЕР: вызвать ИМЕННО отряд с индексом queue_index очереди стороны.
+## false — индекса нет в очереди или отряд уже вызван (queue_index < _deploy_next).
+## Спавна здесь НЕТ: элемент с queue_index переставляется на позицию
+## _deploy_next[side] (swap внутри очереди), дальше работает обычный порядок —
+## при спавне по ЛКМ (_spawn_squad) в очередь берётся именно он. Сторона
+## ставится ДО begin_placement: её читает _spawn_squad. Возвращает результат
+## begin_placement() — true, если режим вызова начался.
+func deploy_at(side: int, queue_index: int) -> bool:
+	var queue: Array = _deploy_queue.get(side, [])
+	var next: int = int(_deploy_next.get(side, 0))
+	if queue_index < next or queue_index >= queue.size():
+		return false
+	if queue_index != next:
+		var chosen: Variant = queue[queue_index]
+		queue[queue_index] = queue[next]
+		queue[next] = chosen
+	set_side(side)
+	return begin_placement()
 
 
 ## Команда, которой можно отдавать приказы: только своей стороне.

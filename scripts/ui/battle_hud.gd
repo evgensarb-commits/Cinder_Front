@@ -158,6 +158,11 @@ var _rocket_menu: PopupMenu = null
 ## id оружия и записи боезапаса, для которых открыто меню (id_pressed → выбор).
 var _rocket_menu_weapon_id := ""
 var _rocket_menu_entries: Array = []
+## СУБ-МЕНЮ ВЫЗОВА (РОСТЕР): PopupMenu списка невызванных отрядов стороны.
+var _deploy_menu: PopupMenu = null
+## Сторона и записи pending_entries, для которых открыто меню (id_pressed → выбор).
+var _deploy_menu_side := ReinforcementController.SIDE_PLAYER
+var _deploy_menu_entries: Array = []
 var _fire_icon: IconButton = null
 var _stop_icon: IconButton = null
 var _mg_icon: IconButton = null
@@ -558,6 +563,9 @@ func set_reinforcement_controller(ctrl: ReinforcementController) -> void:
 	# плитку в панели состава (режим группы).
 	if _reinforcements != null and not _reinforcements.hovered_squad_changed.is_connected(_on_hovered_squad_changed):
 		_reinforcements.hovered_squad_changed.connect(_on_hovered_squad_changed)
+	# РОСТЕР: кнопки вызова disabled, если у стороны нет невызванных отрядов
+	# (сразу после привязки контроллера, не дожидаясь тика HUD).
+	_tick_deploy_buttons()
 
 
 ## ПОДСВЕТКА: сменился отряд под курсором в игре — подсветить его плитку в
@@ -594,31 +602,109 @@ func set_placement_active(active: bool) -> void:
 	_layout()
 
 
+## РОСТЕР: кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — вызов своей стороны. Отжатие кнопки —
+## отмена режима вызова (как раньше).
 func _on_reinforce_toggled(pressed: bool) -> void:
-	if _reinforcements == null:
-		if _reinforce_btn != null:
-			_reinforce_btn.set_pressed_no_signal(false)
-		return
-	if pressed:
-		if not _reinforcements.begin_player_placement():
-			if _reinforce_btn != null:
-				_reinforce_btn.set_pressed_no_signal(false)
-	else:
-		_reinforcements.cancel_placement()
+	_on_deploy_button_toggled(pressed, ReinforcementController.SIDE_PLAYER, _reinforce_btn)
 
 
 ## R1: кнопка «ВЫЗОВ ВРАГА» — тот же режим вызова, но вражеский def.
 func _on_enemy_toggled(pressed: bool) -> void:
+	_on_deploy_button_toggled(pressed, ReinforcementController.SIDE_ENEMY, _enemy_btn)
+
+
+## РОСТЕР: клик по кнопке вызова (своя или вражеская сторона). Нажатие открывает
+## выбор отряда, отжатие — отмена режима вызова:
+##   • > 1 невызванного — суб-меню списком pending_entries (по строке на отряд);
+##     выбор строки — _reinforcements.deploy_at(side, queue_index);
+##   • ровно 1 — сразу режим вызова этого отряда, без меню;
+##   • 0 — ничего не делаем (кнопка disabled в _tick_deploy_buttons).
+func _on_deploy_button_toggled(pressed: bool, side: int, button: Button) -> void:
 	if _reinforcements == null:
-		if _enemy_btn != null:
-			_enemy_btn.set_pressed_no_signal(false)
+		if button != null:
+			button.set_pressed_no_signal(false)
 		return
-	if pressed:
-		if not _reinforcements.begin_enemy_placement():
-			if _enemy_btn != null:
-				_enemy_btn.set_pressed_no_signal(false)
-	else:
+	if not pressed:
 		_reinforcements.cancel_placement()
+		return
+	var entries: Array = _reinforcements.pending_entries(side)
+	if entries.is_empty():
+		if button != null:
+			button.set_pressed_no_signal(false)
+		return
+	if entries.size() > 1:
+		# Режим вызова ещё не начат: кнопку возвращаем в отжатое состояние —
+		# отряд поставит выбранный пункт меню (deploy_at → begin_placement).
+		if button != null:
+			button.set_pressed_no_signal(false)
+		_open_deploy_menu(side, entries, button)
+		return
+	var queue_index := int((entries[0] as Dictionary).get("queue_index", 0))
+	if not _reinforcements.deploy_at(side, queue_index):
+		if button != null:
+			button.set_pressed_no_signal(false)
+
+
+## РОСТЕР: открыть PopupMenu со списком невызванных отрядов стороны НАД кнопкой
+## вызова (образец оформления — _rocket_menu: тема проекта, положение у кнопки).
+func _open_deploy_menu(side: int, entries: Array, button: Button) -> void:
+	if _root == null:
+		return
+	if _deploy_menu == null or not is_instance_valid(_deploy_menu):
+		_deploy_menu = PopupMenu.new()
+		_deploy_menu.name = "DeployMenu"
+		_deploy_menu.theme = _root.theme
+		_root.add_child(_deploy_menu)
+		_deploy_menu.id_pressed.connect(_on_deploy_menu_id_pressed)
+	_deploy_menu_side = side
+	_deploy_menu_entries = entries
+	_deploy_menu.clear()
+	for i in range(entries.size()):
+		var entry: Dictionary = entries[i]
+		_deploy_menu.add_item(String(entry.get("label", "")), i)
+	_deploy_menu.reset_size()
+	_deploy_menu.position = _deploy_menu_position(button)
+	_deploy_menu.popup()
+
+
+## Позиция меню вызова: у кнопки вызова (под её глобальным rect). Rect кнопки
+## недоступен — запасной вариант: под курсором.
+func _deploy_menu_position(button: Button) -> Vector2i:
+	if button == null or not is_instance_valid(button):
+		var mouse := get_viewport().get_mouse_position()
+		return Vector2i(roundi(mouse.x), roundi(mouse.y))
+	var rect := button.get_global_rect()
+	return Vector2i(roundi(rect.position.x),
+		roundi(rect.end.y + ROCKET_MENU_GAP))
+
+
+## Выбор строки меню вызова: поставить ИМЕННО этот отряд (deploy_at помечает его
+## следующим и включает режим вызова), меню скрыть.
+func _on_deploy_menu_id_pressed(id: int) -> void:
+	var side := _deploy_menu_side
+	var entries: Array = _deploy_menu_entries
+	_deploy_menu_entries = []
+	if _deploy_menu != null and is_instance_valid(_deploy_menu):
+		_deploy_menu.hide()
+	if id < 0 or id >= entries.size():
+		return
+	if _reinforcements == null:
+		return
+	var queue_index := int((entries[id] as Dictionary).get("queue_index", 0))
+	_reinforcements.deploy_at(side, queue_index)
+
+
+## РОСТЕР: состояние кнопок вызова — disabled, когда у стороны не осталось
+## невызванных отрядов (pending_count == 0). Частота — общий тик HUD (~4 Гц).
+func _tick_deploy_buttons() -> void:
+	if _reinforcements == null:
+		return
+	if _reinforce_btn != null:
+		_reinforce_btn.disabled = _reinforcements.pending_count(
+			ReinforcementController.SIDE_PLAYER) == 0
+	if _enemy_btn != null:
+		_enemy_btn.disabled = _reinforcements.pending_count(
+			ReinforcementController.SIDE_ENEMY) == 0
 
 
 # --- ЛЕВЫЙ БЛОК: позывной + портрет + 3 вертикальные шкалы ------------------
@@ -1819,6 +1905,9 @@ func _tick_ammo_refresh(delta: float) -> void:
 	_refresh_mg_tile_from_squad()
 	# МОРАЛЬ: доступность кнопки/плитки спринта и остаток в подсказке (~4 Гц).
 	_tick_sprint_button()
+	# РОСТЕР: кнопки вызова — disabled, когда у стороны не осталось невызванных
+	# отрядов (~4 Гц, тот же троттлинг).
+	_tick_deploy_buttons()
 	# МОРАЛЬ: шкала морали и подпись состояния меняются от боя — обновляем их тем
 	# же троттлингом, если выделен отряд (не пересобираем панель).
 	_refresh_morale_from_squad()
