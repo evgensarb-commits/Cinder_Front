@@ -22,6 +22,15 @@ const LAW_WEAPON := "propatria_law"
 const LAW_CARRIERS := 3
 ## Сержант (index 0) спецоружие не получает: у него суб-слот подствольника.
 const SERGEANT_INDEX := 0
+## Спецоружие -> роли бойцов-кандидатов (роль бойца: key_role, иначе role;
+## совпадение точное или по префиксу: "mg_gunner_1" подходит к "mg_gunner").
+const ROLE_MATCH := {
+	"mg71": ["mg_gunner"],
+	"propatria_mg": ["mg_gunner", "mg_gunner_1"],
+	"rpg_placeholder": ["rpg_gunner"],
+	"propatria_marksman_rifle": ["marksman"],
+	"propatria_law": ["lat", "lat_1", "lat_2", "lat_3"],
+}
 
 static var _slots_cache: Dictionary = {}
 static var _slots_loaded := false
@@ -148,11 +157,14 @@ static func set_special(loadout: Dictionary, squad_id: String, index: int, id: S
 ##   1. primary — ВСЕМ бойцам, кроме получивших спецоружие как единственное;
 ##      первым элементом weapons стоит primary;
 ##   2. underbarrel (если не "") — ВТОРЫМ элементом weapons ПЕРВОГО бойца (сержант);
-##   3. special: каждый непустой слот выдаётся отдельному бойцу, начиная с
-##      ПОСЛЕДНЕГО бойца в обратном порядке (сержант спецоружие не получает).
-##      Пулемёт (type "mg") — единственное оружие бойца [спецоружие]; остальное —
-##      [primary, спецоружие]. LAW — исключение: один слот выдаёт LAW_CARRIERS
-##      бойцов, каждому [primary, "propatria_law"].
+##   3. special: каждый непустой слот сначала выдаётся бойцам подходящих ролей
+##      (ROLE_MATCH; роль бойца — key_role, иначе role; совпадение точное или по
+##      префиксу), затем — с ПОСЛЕДНЕГО свободного бойца назад (сержант
+##      спецоружие не получает). Если спецоружие — основное оружие бойца в
+##      base_def (стоит первым в его weapons) или пулемёт (type "mg"), оно
+##      единственное: [спецоружие]; иначе — [primary, спецоружие]. LAW —
+##      исключение: один слот выдаёт LAW_CARRIERS бойцов, каждому
+##      [primary, "propatria_law"].
 ## Лишнее спецоружие, не поместившееся на свободных бойцов, молча не выдаётся.
 ## role и key_role бойцов НЕ меняются (правило потерь Пропатрии опирается на key_role).
 static func build_definition(base_id: String, loadout: Dictionary, base_def: Dictionary,
@@ -179,7 +191,8 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 			list.append(underbarrel)
 		weapons_by_soldier.append(list)
 
-	# 3) Спецоружие — с последнего бойца назад, сержанта не трогаем.
+	# 3) Спецоружие — сначала по ролям бойцов, затем с последнего свободного назад.
+	var occupied: Dictionary = {}
 	var cursor := count - 1
 	for value in special:
 		var special_id := str(value)
@@ -187,15 +200,56 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 			continue
 		var carriers := LAW_CARRIERS if special_id == LAW_WEAPON else 1
 		var only_weapon := _weapon_type(special_id, weapons) == "mg"
-		for _carrier in range(carriers):
-			if cursor <= SERGEANT_INDEX:
+		var candidates: Array = ROLE_MATCH.get(special_id, [])
+		var assigned := 0
+		for index in range(SERGEANT_INDEX + 1, count):
+			if assigned >= carriers:
 				break
-			var list: Array = []
-			if only_weapon:
-				list = [special_id]
+			if occupied.has(index):
+				continue
+			var soldier: Variant = soldiers[index]
+			if typeof(soldier) != TYPE_DICTIONARY:
+				continue
+			var role := str((soldier as Dictionary).get("key_role", ""))
+			if role.is_empty():
+				role = str((soldier as Dictionary).get("role", ""))
+			var matched := false
+			for candidate in candidates:
+				var expected := str(candidate)
+				if expected.is_empty():
+					continue
+				if role == expected or role.begins_with(expected):
+					matched = true
+					break
+			if not matched:
+				continue
+			var base_weapons: Variant = (soldier as Dictionary).get("weapons", [])
+			var alone := only_weapon
+			if not alone and typeof(base_weapons) == TYPE_ARRAY and not (base_weapons as Array).is_empty():
+				alone = str((base_weapons as Array)[0]) == special_id
+			if alone:
+				weapons_by_soldier[index] = [special_id]
 			else:
-				list = [primary, special_id]
-			weapons_by_soldier[cursor] = list
+				weapons_by_soldier[index] = [primary, special_id]
+			occupied[index] = true
+			assigned += 1
+		while assigned < carriers and cursor > SERGEANT_INDEX:
+			if occupied.has(cursor):
+				cursor -= 1
+				continue
+			var fallback_entry: Variant = soldiers[cursor]
+			var fallback_weapons: Variant = {}
+			if typeof(fallback_entry) == TYPE_DICTIONARY:
+				fallback_weapons = (fallback_entry as Dictionary).get("weapons", [])
+			var alone := only_weapon
+			if not alone and typeof(fallback_weapons) == TYPE_ARRAY and not (fallback_weapons as Array).is_empty():
+				alone = str((fallback_weapons as Array)[0]) == special_id
+			if alone:
+				weapons_by_soldier[cursor] = [special_id]
+			else:
+				weapons_by_soldier[cursor] = [primary, special_id]
+			occupied[cursor] = true
+			assigned += 1
 			cursor -= 1
 
 	for index in range(count):
