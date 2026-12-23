@@ -47,6 +47,8 @@ extends Node
 ## его плитку в панели состава (режим группы). null — наведение ушло с отряда.
 signal hovered_squad_changed(squad)
 
+const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
+const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const SQUAD_DEF_ID := "squad_nsr_rifle"
 ## R1 — ВТОРАЯ КНОПКА: вражеский отряд — пехотное отделение Пропатрии
 ## (карточка data/propatria/infantry/rifle_squad.json), team="enemy" приходит
@@ -258,16 +260,16 @@ func _deploy_label(definition: Dictionary, number: int) -> String:
 ## (player/enemy). Ростер стороны пуст (экран сборки не открывался) — очередь
 ## из ОДНОЙ штатной карточки стороны, чтобы игра работала и без сборки.
 func _init_deploy_queues() -> void:
-	ArmyRoster.default_army()
+	ARMY_ROSTER.default_army()
 	var weapons := DataLoader.load_weapons()
 	for side in [SIDE_PLAYER, SIDE_ENEMY]:
 		var queue: Array = []
-		for entry in ArmyRoster.entries(side):
+		for entry in ARMY_ROSTER.entries(side):
 			var base_id := str(entry.get("base_id", ""))
 			var raw_loadout: Variant = entry.get("loadout", {})
 			var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-			var definition := RosterLoadout.build_definition(
-				base_id, loadout, ArmyRoster._base_def(base_id), weapons)
+			var definition := ROSTER_LOADOUT.build_definition(
+				base_id, loadout, ARMY_ROSTER._base_def(base_id), weapons)
 			definition["team"] = "player" if side == SIDE_PLAYER else "enemy"
 			queue.append({
 				"definition": definition,
@@ -284,7 +286,7 @@ func _init_deploy_queues() -> void:
 		_deploy_next[side] = 0
 		print("[РОСТЕР] сторона %s: %d отрядов, стоимость %d из %d" % [
 			"игрок" if side == SIDE_PLAYER else "враг", queue.size(),
-			ArmyRoster.total_cost(side, weapons), ArmyRoster.limit])
+			ARMY_ROSTER.total_cost(side, weapons), ARMY_ROSTER.limit])
 
 
 func _process(_delta: float) -> void:

@@ -11,6 +11,8 @@ extends RefCounted
 ## Числа баланса — только в data/*.json: здесь лишь лимит очков стороны (по
 ## постановке задачи) и штатный состав по умолчанию.
 
+const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
+
 ## Лимит очков на сторону (общий на игрока и врага).
 static var limit: int = 1000
 ## Отряды игрока: [{"base_id": String, "loadout": Dictionary}].
@@ -53,7 +55,7 @@ static func total_cost(side: int, weapons: Dictionary) -> int:
 		var base_id := str(entry.get("base_id", ""))
 		var raw_loadout: Variant = entry.get("loadout", {})
 		var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-		total += RosterLoadout.cost(loadout, _base_def(base_id), weapons)
+		total += ROSTER_LOADOUT.cost(loadout, _base_def(base_id), weapons)
 	return total
 
 
@@ -80,9 +82,9 @@ static func default_army() -> void:
 	for index in range(DEFAULT_SQUADS):
 		player_entries.append({
 			"base_id": "squad_nsr_rifle",
-			"loadout": RosterLoadout.default_loadout("squad_nsr_rifle"),
+			"loadout": ROSTER_LOADOUT.default_loadout("squad_nsr_rifle"),
 		})
 		enemy_entries.append({
 			"base_id": "propatria_rifle_squad",
-			"loadout": RosterLoadout.default_loadout("propatria_rifle_squad"),
+			"loadout": ROSTER_LOADOUT.default_loadout("propatria_rifle_squad"),
 		})

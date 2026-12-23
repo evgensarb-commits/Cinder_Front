@@ -5,6 +5,7 @@ extends RefCounted
 ## Формат файла: {"name", "limit", "player", "enemy"}; player/enemy — массивы
 ## записей стороны ({"base_id": String, "loadout": Dictionary}).
 
+const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const DIR := "user://rosters"
 const EXT := ".json"
 
@@ -37,9 +38,9 @@ static func save(name: String) -> bool:
 	ensure_dir()
 	var data := {
 		"name": name,
-		"limit": ArmyRoster.limit,
-		"player": ArmyRoster.player_entries,
-		"enemy": ArmyRoster.enemy_entries,
+		"limit": ARMY_ROSTER.limit,
+		"player": ARMY_ROSTER.player_entries,
+		"enemy": ARMY_ROSTER.enemy_entries,
 	}
 	var file := FileAccess.open(path_for(name), FileAccess.WRITE)
 	if file == null:
@@ -64,13 +65,13 @@ static func load_into(name: String) -> bool:
 	var raw_limit: Variant = data.get("limit", null)
 	var player: Array = _entries_of(data.get("player", []))
 	var enemy: Array = _entries_of(data.get("enemy", []))
-	ArmyRoster.reset()
+	ARMY_ROSTER.reset()
 	if typeof(raw_limit) == TYPE_INT or typeof(raw_limit) == TYPE_FLOAT:
-		ArmyRoster.limit = int(raw_limit)
+		ARMY_ROSTER.limit = int(raw_limit)
 	for entry in player:
-		ArmyRoster.player_entries.append(entry)
+		ARMY_ROSTER.player_entries.append(entry)
 	for entry in enemy:
-		ArmyRoster.enemy_entries.append(entry)
+		ARMY_ROSTER.enemy_entries.append(entry)
 	return true
 
 

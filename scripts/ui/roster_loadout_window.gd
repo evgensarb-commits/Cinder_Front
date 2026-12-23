@@ -12,6 +12,10 @@ extends Control
 ##   • СПЕЦОРУЖИЕ — special_count слотов из special_pool (дубликаты разрешены).
 ## Цена и счётчик стороны считаются RosterLoadout.cost / ArmyRoster.total_cost.
 
+const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
+const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
+const ROSTER_COST := preload("res://scripts/data/roster_cost.gd")
+
 signal saved
 
 ## Заполняются вызывающим до add_child (см. roster_setup.gd).
@@ -39,7 +43,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	if weapons.is_empty():
 		weapons = DataLoader.load_weapons()
-	var entries := ArmyRoster.entries(side)
+	var entries := ARMY_ROSTER.entries(side)
 	if entry_index < 0 or entry_index >= entries.size():
 		queue_free()
 		return
@@ -49,8 +53,8 @@ func _ready() -> void:
 		squad_title = _base_id
 	var raw_loadout: Variant = entry.get("loadout", {})
 	var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-	_loadout = RosterLoadout.sanitize(loadout, _base_id)
-	_original_price = RosterLoadout.cost(_loadout, ArmyRoster._base_def(_base_id), weapons)
+	_loadout = ROSTER_LOADOUT.sanitize(loadout, _base_id)
+	_original_price = ROSTER_LOADOUT.cost(_loadout, ARMY_ROSTER._base_def(_base_id), weapons)
 	_build_ui()
 	UISkin.decorate(self)
 	_refresh_primary_options()
@@ -181,7 +185,7 @@ func _make_row(text: String, option: OptionButton) -> HBoxContainer:
 func _refresh_primary_options() -> void:
 	_primary_ids.clear()
 	_primary_option.clear()
-	var slots := RosterLoadout.slots_for(_base_id)
+	var slots := ROSTER_LOADOUT.slots_for(_base_id)
 	var pool := _string_list(slots.get("primary_pool", []))
 	for weapon_id in pool:
 		_primary_ids.append(weapon_id)
@@ -202,7 +206,7 @@ func _refresh_underbarrel_options() -> void:
 
 
 func _refresh_special_options() -> void:
-	var slots := RosterLoadout.slots_for(_base_id)
+	var slots := ROSTER_LOADOUT.slots_for(_base_id)
 	var pool := _string_list(slots.get("special_pool", []))
 	var special: Variant = _loadout.get("special", [])
 	for slot in range(_special_options.size()):
@@ -233,7 +237,7 @@ func _select_option(option: OptionButton, ids: Array[String], current: String) -
 func _on_primary_selected(index: int) -> void:
 	if index < 0 or index >= _primary_ids.size():
 		return
-	_loadout = RosterLoadout.set_primary(_loadout, _base_id, _primary_ids[index])
+	_loadout = ROSTER_LOADOUT.set_primary(_loadout, _base_id, _primary_ids[index])
 	_refresh_underbarrel_options()
 	_refresh_totals()
 
@@ -241,7 +245,7 @@ func _on_primary_selected(index: int) -> void:
 func _on_underbarrel_selected(index: int) -> void:
 	if index < 0 or index >= _underbarrel_ids.size():
 		return
-	_loadout = RosterLoadout.set_underbarrel(_loadout, _base_id, _underbarrel_ids[index])
+	_loadout = ROSTER_LOADOUT.set_underbarrel(_loadout, _base_id, _underbarrel_ids[index])
 	_refresh_totals()
 
 
@@ -252,7 +256,7 @@ func _on_special_selected(item_index: int, slot: int) -> void:
 	var ids: Array[String] = _special_ids[slot]
 	if item_index < 0 or item_index >= ids.size():
 		return
-	_loadout = RosterLoadout.set_special(_loadout, _base_id, slot, ids[item_index])
+	_loadout = ROSTER_LOADOUT.set_special(_loadout, _base_id, slot, ids[item_index])
 	_refresh_totals()
 
 
@@ -263,27 +267,27 @@ func _on_special_selected(item_index: int, slot: int) -> void:
 func _refresh_totals() -> void:
 	_message_label.visible = false
 	_price_label.text = "Цена отряда: %d" % _current_price()
-	_spent_label.text = "Потрачено / лимит: %d / %d" % [_side_total(), ArmyRoster.limit]
+	_spent_label.text = "Потрачено / лимит: %d / %d" % [_side_total(), ARMY_ROSTER.limit]
 
 
 func _current_price() -> int:
-	return RosterLoadout.cost(_loadout, ArmyRoster._base_def(_base_id), weapons)
+	return ROSTER_LOADOUT.cost(_loadout, ARMY_ROSTER._base_def(_base_id), weapons)
 
 
 ## Цена стороны с учётом новой закачки вместо старой.
 func _side_total() -> int:
-	return ArmyRoster.total_cost(side, weapons) - _original_price + _current_price()
+	return ARMY_ROSTER.total_cost(side, weapons) - _original_price + _current_price()
 
 
 func _on_done_pressed() -> void:
 	var total := _side_total()
-	if total > ArmyRoster.limit:
+	if total > ARMY_ROSTER.limit:
 		_message_label.text = "Лимит превышен: %d / %d — изменения не сохранены" % [
-			total, ArmyRoster.limit
+			total, ARMY_ROSTER.limit
 		]
 		_message_label.visible = true
 		return
-	var entries := ArmyRoster.entries(side)
+	var entries := ARMY_ROSTER.entries(side)
 	if entry_index < 0 or entry_index >= entries.size():
 		queue_free()
 		return
@@ -304,14 +308,14 @@ func _unhandled_input(event: InputEvent) -> void:
 # ==========================================================================
 
 func _special_count() -> int:
-	var slots := RosterLoadout.slots_for(_base_id)
+	var slots := ROSTER_LOADOUT.slots_for(_base_id)
 	return maxi(int(slots.get("special_count", 0)), 0)
 
 
 ## Разрешённые варианты суб-слота для основного оружия primary.
 func _underbarrel_pool(primary: String) -> Array[String]:
 	var result: Array[String] = []
-	var slots := RosterLoadout.slots_for(_base_id)
+	var slots := ROSTER_LOADOUT.slots_for(_base_id)
 	var by_primary: Variant = slots.get("underbarrel_by_primary", {})
 	if typeof(by_primary) != TYPE_DICTIONARY:
 		return result
@@ -330,7 +334,7 @@ func _weapon_label(weapon_id: String) -> String:
 	if typeof(card) == TYPE_DICTIONARY:
 		title = str((card as Dictionary).get("name", weapon_id))
 	title = title.replace(" (placeholder)", "").replace("(placeholder)", "").strip_edges()
-	return "%s — %d" % [title, RosterCost.weapon_cost(weapon_id, weapons)]
+	return "%s — %d" % [title, ROSTER_COST.weapon_cost(weapon_id, weapons)]
 
 
 ## Список строк из значения JSON (не-массив — пустой).

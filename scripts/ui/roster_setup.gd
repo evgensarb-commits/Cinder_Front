@@ -18,6 +18,9 @@ extends Control
 ##
 ## Отряды для добавления — по одному типу на сторону (в игре пока два отряда).
 
+const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
+const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
+
 const MODE_BEFORE_BATTLE := 0
 const MODE_ARMIES := 1
 
@@ -206,7 +209,7 @@ func _build_limit_row() -> HBoxContainer:
 	_limit_spin.min_value = LIMIT_MIN
 	_limit_spin.max_value = LIMIT_MAX
 	_limit_spin.step = LIMIT_STEP
-	_limit_spin.set_value_no_signal(ArmyRoster.limit)
+	_limit_spin.set_value_no_signal(ARMY_ROSTER.limit)
 	_limit_spin.custom_minimum_size = Vector2(170, 0)
 	_limit_spin.value_changed.connect(_on_limit_changed)
 	row.add_child(_limit_spin)
@@ -332,12 +335,12 @@ func _refresh_side() -> void:
 	var keep := _selected_index
 	_squad_list.clear()
 	_selected_index = -1
-	var entries := ArmyRoster.entries(_side)
+	var entries := ARMY_ROSTER.entries(_side)
 	for entry in entries:
 		var base_id := str(entry.get("base_id", ""))
 		var raw_loadout: Variant = entry.get("loadout", {})
 		var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-		var price := RosterLoadout.cost(loadout, ArmyRoster._base_def(base_id), _weapons)
+		var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
 		_squad_list.add_item("%s — %d" % [_squad_title(base_id), price])
 	if keep >= 0 and keep < entries.size():
 		_squad_list.select(keep)
@@ -347,11 +350,11 @@ func _refresh_side() -> void:
 
 
 func _refresh_points() -> void:
-	_points_label.text = "%d / %d" % [ArmyRoster.total_cost(_side, _weapons), ArmyRoster.limit]
+	_points_label.text = "%d / %d" % [ARMY_ROSTER.total_cost(_side, _weapons), ARMY_ROSTER.limit]
 
 
 func _update_buttons() -> void:
-	var has_selection := _selected_index >= 0 and _selected_index < ArmyRoster.entries(_side).size()
+	var has_selection := _selected_index >= 0 and _selected_index < ARMY_ROSTER.entries(_side).size()
 	_remove_button.disabled = not has_selection
 	_loadout_button.disabled = not has_selection
 	_add_button.disabled = not _can_add_squad()
@@ -365,9 +368,9 @@ func _on_squad_selected(index: int) -> void:
 ## Можно ли добавить отряд стороны: total_cost стороны + цена нового <= limit.
 func _can_add_squad() -> bool:
 	var base_id: String = SIDE_SQUAD_IDS[_side]
-	var loadout := RosterLoadout.default_loadout(base_id)
-	var price := RosterLoadout.cost(loadout, ArmyRoster._base_def(base_id), _weapons)
-	return ArmyRoster.total_cost(_side, _weapons) + price <= ArmyRoster.limit
+	var loadout := ROSTER_LOADOUT.default_loadout(base_id)
+	var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+	return ARMY_ROSTER.total_cost(_side, _weapons) + price <= ARMY_ROSTER.limit
 
 
 # ==========================================================================
@@ -378,17 +381,17 @@ func _on_add_pressed() -> void:
 	if not _can_add_squad():
 		return
 	var base_id: String = SIDE_SQUAD_IDS[_side]
-	var entries := ArmyRoster.entries(_side)
+	var entries := ARMY_ROSTER.entries(_side)
 	entries.append({
 		"base_id": base_id,
-		"loadout": RosterLoadout.default_loadout(base_id),
+		"loadout": ROSTER_LOADOUT.default_loadout(base_id),
 	})
 	_selected_index = entries.size() - 1
 	_refresh_side()
 
 
 func _on_remove_pressed() -> void:
-	var entries := ArmyRoster.entries(_side)
+	var entries := ARMY_ROSTER.entries(_side)
 	if _selected_index < 0 or _selected_index >= entries.size():
 		return
 	entries.remove_at(_selected_index)
@@ -397,7 +400,7 @@ func _on_remove_pressed() -> void:
 
 
 func _on_loadout_pressed() -> void:
-	var entries := ArmyRoster.entries(_side)
+	var entries := ARMY_ROSTER.entries(_side)
 	if _selected_index < 0 or _selected_index >= entries.size():
 		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):
@@ -423,7 +426,7 @@ func _on_loadout_window_closed() -> void:
 
 
 func _on_limit_changed(value: float) -> void:
-	ArmyRoster.limit = int(value)
+	ARMY_ROSTER.limit = int(value)
 	_refresh_side()
 
 
@@ -467,11 +470,11 @@ func _on_roster_create_pressed() -> void:
 	var roster_name := _roster_name_edit.text.strip_edges()
 	if roster_name.is_empty():
 		roster_name = DEFAULT_ROSTER_NAME
-	ArmyRoster.reset()
-	ArmyRoster.limit = 1000
+	ARMY_ROSTER.reset()
+	ARMY_ROSTER.limit = 1000
 	_roster_name = roster_name
 	_selected_index = -1
-	_limit_spin.set_value_no_signal(ArmyRoster.limit)
+	_limit_spin.set_value_no_signal(ARMY_ROSTER.limit)
 	_refresh_roster_list()
 	_refresh_side()
 
@@ -485,7 +488,7 @@ func _on_roster_load_pressed() -> void:
 		return
 	_roster_name = roster_name
 	_selected_index = -1
-	_limit_spin.set_value_no_signal(ArmyRoster.limit)
+	_limit_spin.set_value_no_signal(ARMY_ROSTER.limit)
 	_refresh_side()
 
 
@@ -503,7 +506,7 @@ func _on_roster_delete_pressed() -> void:
 	if not ROSTER_STORAGE.erase(roster_name):
 		return
 	if roster_name == _roster_name:
-		ArmyRoster.reset()
+		ARMY_ROSTER.reset()
 		_roster_name = ""
 		_selected_index = -1
 		_refresh_side()
@@ -525,8 +528,8 @@ func _on_save_pressed() -> void:
 
 
 func _on_reset_pressed() -> void:
-	ArmyRoster.reset()
-	ArmyRoster.default_army()
+	ARMY_ROSTER.reset()
+	ARMY_ROSTER.default_army()
 	_selected_index = -1
 	_refresh_side()
 
