@@ -24,6 +24,7 @@ const MODE_ARMIES := 1
 const BATTLE_SCENE := "res://scenes/battle/battle.tscn"
 const MAP_SETUP_SCENE := "res://scenes/ui/skirmish_setup.tscn"
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
+const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
 const ARMY_PAINTER_SCENE := preload("res://scenes/ui/army_painter.tscn")
 ## Имя ростера по умолчанию, если поле имени пустое.
 const DEFAULT_ROSTER_NAME := "Новый ростер"
@@ -437,12 +438,12 @@ func _refresh_roster_list() -> void:
 	if _roster_list == null:
 		return
 	_roster_list.clear()
-	var names := RosterStorage.list_names()
+	var names := ROSTER_STORAGE.list_names()
 	for item_name in names:
 		_roster_list.add_item(item_name)
 	if _roster_name.is_empty():
 		return
-	var stored_name := RosterStorage.path_for(_roster_name).get_file().get_basename()
+	var stored_name := ROSTER_STORAGE.path_for(_roster_name).get_file().get_basename()
 	var selected := names.find(stored_name)
 	if selected >= 0:
 		_roster_list.select(selected)
@@ -480,7 +481,7 @@ func _on_roster_load_pressed() -> void:
 	var roster_name := _selected_roster_name()
 	if roster_name.is_empty():
 		return
-	if not RosterStorage.load_into(roster_name):
+	if not ROSTER_STORAGE.load_into(roster_name):
 		return
 	_roster_name = roster_name
 	_selected_index = -1
@@ -499,7 +500,7 @@ func _on_roster_delete_pressed() -> void:
 	var roster_name := _selected_roster_name()
 	if roster_name.is_empty():
 		return
-	if not RosterStorage.erase(roster_name):
+	if not ROSTER_STORAGE.erase(roster_name):
 		return
 	if roster_name == _roster_name:
 		ArmyRoster.reset()
@@ -517,7 +518,7 @@ func _on_save_pressed() -> void:
 		roster_name = _selected_roster_name()
 	if roster_name.is_empty():
 		roster_name = DEFAULT_ROSTER_NAME
-	if not RosterStorage.save(roster_name):
+	if not ROSTER_STORAGE.save(roster_name):
 		return
 	_roster_name = roster_name
 	_refresh_roster_list()
