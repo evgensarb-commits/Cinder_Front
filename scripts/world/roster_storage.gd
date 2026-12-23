@@ -1,0 +1,115 @@
+class_name RosterStorage
+extends RefCounted
+## Сохранение/загрузка ростера ArmyRoster в JSON-файл в user://rosters.
+##
+## Формат файла: {"name", "limit", "player", "enemy"}; player/enemy — массивы
+## записей стороны ({"base_id": String, "loadout": Dictionary}).
+
+const DIR := "user://rosters"
+const EXT := ".json"
+
+
+## Создать каталог DIR, если его ещё нет.
+static func ensure_dir() -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(DIR))
+
+
+## Безопасное имя файла: буквы, цифры, «-», «_», пробелы → «_»; пусто → "roster".
+static func _safe_name(name: String) -> String:
+	var safe := ""
+	for ch in name:
+		if ch == " ":
+			safe += "_"
+		elif (ch.to_lower() != ch.to_upper()) or (ch >= "0" and ch <= "9") or ch == "-" or ch == "_":
+			safe += ch
+	if safe.is_empty():
+		return "roster"
+	return safe
+
+
+## Путь к файлу ростера по имени (имя санируется).
+static func path_for(name: String) -> String:
+	return DIR + "/" + _safe_name(name) + EXT
+
+
+## Записать текущий ArmyRoster в файл. false — ошибка записи.
+static func save(name: String) -> bool:
+	ensure_dir()
+	var data := {
+		"name": name,
+		"limit": ArmyRoster.limit,
+		"player": ArmyRoster.player_entries,
+		"enemy": ArmyRoster.enemy_entries,
+	}
+	var file := FileAccess.open(path_for(name), FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify(data, "\t"))
+	var err := file.get_error()
+	file.close()
+	return err == OK
+
+
+## Прочитать файл ростера и заполнить ArmyRoster. false — файла нет или он не
+## читается как JSON-словарь. Записи стороны без "base_id" и "loadout" пропускаются.
+static func load_into(name: String) -> bool:
+	var path := path_for(name)
+	if not FileAccess.file_exists(path):
+		return false
+	var text := FileAccess.get_file_as_string(path)
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return false
+	var data: Dictionary = parsed
+	var raw_limit: Variant = data.get("limit", null)
+	var player: Array = _entries_of(data.get("player", []))
+	var enemy: Array = _entries_of(data.get("enemy", []))
+	ArmyRoster.reset()
+	if typeof(raw_limit) == TYPE_INT or typeof(raw_limit) == TYPE_FLOAT:
+		ArmyRoster.limit = int(raw_limit)
+	for entry in player:
+		ArmyRoster.player_entries.append(entry)
+	for entry in enemy:
+		ArmyRoster.enemy_entries.append(entry)
+	return true
+
+
+## Отфильтровать записи стороны: только словари с "base_id" и "loadout".
+static func _entries_of(raw: Variant) -> Array:
+	var result: Array = []
+	if typeof(raw) != TYPE_ARRAY:
+		return result
+	for entry in raw:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		if not entry.has("base_id") or not entry.has("loadout"):
+			continue
+		result.append(entry.duplicate(true))
+	return result
+
+
+## Имена сохранённых ростеров (без расширения), по алфавиту.
+static func list_names() -> Array[String]:
+	var names: Array[String] = []
+	var dir := DirAccess.open(DIR)
+	if dir == null:
+		return names
+	for file_name in dir.get_files():
+		if file_name.get_extension().to_lower() != "json":
+			continue
+		names.append(file_name.get_basename())
+	names.sort()
+	return names
+
+
+## Есть ли сохранённый ростер с таким именем.
+static func exists(name: String) -> bool:
+	return FileAccess.file_exists(path_for(name))
+
+
+## Удалить сохранённый ростер. false — файла нет или удалить не удалось.
+static func erase(name: String) -> bool:
+	var path := path_for(name)
+	if not FileAccess.file_exists(path):
+		return false
+	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path)) == OK
