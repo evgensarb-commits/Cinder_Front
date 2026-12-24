@@ -17,6 +17,7 @@ const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const ROSTER_COST := preload("res://scripts/data/roster_cost.gd")
 
 signal saved
+signal removed
 
 ## Заполняются вызывающим до add_child (см. roster_setup.gd).
 var side: int = 0
@@ -158,6 +159,11 @@ func _build_ui() -> void:
 	buttons.name = "ButtonsRow"
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	buttons.add_theme_constant_override("separation", 12)
+	var remove_button := Button.new()
+	remove_button.name = "RemoveButton"
+	remove_button.text = "УДАЛИТЬ ОТРЯД"
+	remove_button.pressed.connect(_on_remove_pressed)
+	buttons.add_child(remove_button)
 	var done_button := Button.new()
 	done_button.name = "DoneButton"
 	done_button.text = "ГОТОВО"
@@ -277,6 +283,18 @@ func _current_price() -> int:
 ## Цена стороны с учётом новой закачки вместо старой.
 func _side_total() -> int:
 	return ARMY_ROSTER.total_cost(side, weapons) - _original_price + _current_price()
+
+
+## «УДАЛИТЬ ОТРЯД»: убрать запись entry_index стороны side, сообщить removed
+## и закрыть окно (без сохранения закачки).
+func _on_remove_pressed() -> void:
+	var entries := ARMY_ROSTER.entries(side)
+	if entry_index < 0 or entry_index >= entries.size():
+		queue_free()
+		return
+	entries.remove_at(entry_index)
+	removed.emit()
+	queue_free()
 
 
 func _on_done_pressed() -> void:
