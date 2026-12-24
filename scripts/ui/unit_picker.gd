@@ -397,7 +397,7 @@ func _card_style(selected: bool, enabled: bool, hover: bool = false) -> StyleBox
 func _make_card(base_id: String) -> Button:
 	var title := _squad_title(base_id)
 	var price := _squad_price(base_id)
-	var affordable := price + spent_points <= limit_points
+	var affordable: bool = price + spent_points <= limit_points
 
 	var button := Button.new()
 	button.name = "Card_%s" % base_id
@@ -504,8 +504,8 @@ func _update_card_styles() -> void:
 		var button: Button = _card_buttons[base_id]
 		if button == null or not is_instance_valid(button):
 			continue
-		var selected := base_id == _selected_base_id
-		var enabled := not _disabled.has(base_id)
+		var selected: bool = base_id == _selected_base_id
+		var enabled: bool = not _disabled.has(base_id)
 		button.add_theme_stylebox_override("normal", _card_style(selected, enabled, false))
 		button.add_theme_stylebox_override("hover", _card_style(selected, enabled, true))
 		button.add_theme_stylebox_override("pressed", _card_style(selected, enabled, true))

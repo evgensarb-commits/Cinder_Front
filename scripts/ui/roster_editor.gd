@@ -324,7 +324,7 @@ func _refresh_grid() -> void:
 	_refresh_points()
 	# Режим выбора: в сетке одна строка раздела высотой 96 px, под ней — панель
 	# выбора отряда (_picker_slot). Обычный режим: строки делят всю высоту.
-	var picking := not _collapsed_section.is_empty()
+	var picking: bool = not _collapsed_section.is_empty()
 	if picking:
 		_rows_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	else:

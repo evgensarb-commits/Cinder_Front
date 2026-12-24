@@ -421,7 +421,7 @@ func _refresh_points() -> void:
 
 
 func _update_buttons() -> void:
-	var has_selection := _selected_index >= 0 and _selected_index < ARMY_ROSTER.entries(_side).size()
+	var has_selection: bool = _selected_index >= 0 and _selected_index < ARMY_ROSTER.entries(_side).size()
 	_remove_button.disabled = not has_selection
 	_loadout_button.disabled = not has_selection
 	_add_button.disabled = not _can_add_squad()
@@ -656,7 +656,7 @@ func _on_roster_selected(index: int) -> void:
 
 ## РЕДАКТИРОВАТЬ и УДАЛИТЬ видны, только пока в списке выбран ростер.
 func _update_roster_buttons() -> void:
-	var has_selection := not _selected_roster_name().is_empty()
+	var has_selection: bool = not _selected_roster_name().is_empty()
 	if _edit_button != null and is_instance_valid(_edit_button):
 		_edit_button.visible = has_selection
 	if _delete_button != null and is_instance_valid(_delete_button):
