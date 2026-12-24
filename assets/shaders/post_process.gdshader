@@ -6,12 +6,15 @@ shader_type canvas_item;
 //
 // Логика та же, что у blit-шейдера: обязательные грейдинг + зерно полного
 // разрешения (захардкожены), опциональные эффекты — uniform-IF в одном шейдере.
+// Плёночное зерно выключено в автолоаде (grain_amount = 0): зерно живёт только
+// на фоне главного меню (MenuBackdropGrain в main_menu.tscn).
 
 uniform sampler2D screen_texture : hint_screen_texture, filter_nearest;
 uniform float vignette_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float scanlines_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float chromatic_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float passthrough_amount : hint_range(0.0, 1.0) = 0.0;
+uniform float grain_amount : hint_range(0.0, 1.0) = 1.0;
 
 const float GRAIN_STRENGTH = 0.06;
 
@@ -44,10 +47,12 @@ void fragment() {
 		c = mix(c, luma * vec3(1.05, 1.00, 0.85), 0.40);
 
 		// ОБЯЗАТЕЛЬНО: плёночное зерно полного разрешения.
-		vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
-		float t = fract(TIME);
-		vec2 seed = uv * viewport_size + vec2(t * 97.0, t * 57.0);
-		c += vec3(hash12(seed)) * GRAIN_STRENGTH;
+		if (grain_amount > 0.0) {
+			vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
+			float t = fract(TIME);
+			vec2 seed = uv * viewport_size + vec2(t * 97.0, t * 57.0);
+			c += vec3(hash12(seed)) * GRAIN_STRENGTH * grain_amount;
+		}
 
 		if (vignette_amount > 0.0) {
 			float edge = smoothstep(0.35, 0.85, distance(uv, vec2(0.5)));

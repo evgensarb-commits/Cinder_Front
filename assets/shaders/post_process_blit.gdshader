@@ -20,6 +20,7 @@ uniform float vignette_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float scanlines_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float chromatic_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float passthrough_amount : hint_range(0.0, 1.0) = 0.0;
+uniform float grain_amount : hint_range(0.0, 1.0) = 0.0;
 
 // Амплитуда обязательного плёночного зерна (READ FULL-RES, не half-res).
 const float GRAIN_STRENGTH = 0.06;
@@ -57,7 +58,7 @@ void fragment() {
 		vec2 viewport_size = 1.0 / SCREEN_PIXEL_SIZE;
 		float t = fract(TIME);
 		vec2 seed = uv * viewport_size + vec2(t * 97.0, t * 57.0);
-		c += vec3(hash12(seed)) * GRAIN_STRENGTH;
+		c += vec3(hash12(seed)) * GRAIN_STRENGTH * grain_amount;
 
 		// Опционально: виньетка.
 		if (vignette_amount > 0.0) {

@@ -9,7 +9,9 @@ extends ColorRect
 ##   • МЕНЮ: автолоад PostProcess, экранный шейдер post_process.gdshader.
 ##
 ## Грейдинг (серо-жёлтый, десатурация) и плёночное зерно — ОБЯЗАТЕЛЬНЫЕ,
-## захардкожены в шейдере, тумблеров нет. Опциональные эффекты (виньетка,
+## захардкожены в шейдере, тумблеров нет. Плёночное зерно в автолоаде
+## выключено (grain_amount = 0); зерно живёт только на фоне главного меню
+## (MenuBackdropGrain в main_menu.tscn). Опциональные эффекты (виньетка,
 ## сканлайны, хроматическая аберрация) — uniform-IF в том же шейдере:
 ## выключенный эффект = дешёвая coherent-ветка; отдельных ColorRect-слоёв нет.
 ##
@@ -30,6 +32,9 @@ func _ready() -> void:
 	if settings != null:
 		apply_from_settings(settings)
 	_apply_passthrough_flag()
+	var mat := material as ShaderMaterial
+	if mat != null:
+		mat.set_shader_parameter("grain_amount", 0.0)
 
 
 ## Привязать текстуру 3D-мира (WorldViewport.texture). Вызывается один раз из

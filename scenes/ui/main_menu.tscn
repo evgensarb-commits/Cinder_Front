@@ -1,7 +1,11 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=5 format=3]
 
 [ext_resource type="Script" path="res://scripts/ui/main_menu.gd" id="1_script"]
 [ext_resource type="Theme" path="res://assets/theme/cinder_theme.tres" id="2_theme"]
+[ext_resource type="Shader" path="res://assets/shaders/menu_grain.gdshader" id="3_menu_grain"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_menu_grain"]
+shader = ExtResource("3_menu_grain")
 
 [node name="MainMenu" type="Control"]
 layout_mode = 3
@@ -31,6 +35,17 @@ anchor_bottom = 1.0
 grow_vertical = 2
 expand_mode = 1
 stretch_mode = 5
+
+[node name="MenuBackdropGrain" type="ColorRect" parent="."]
+material = SubResource("ShaderMaterial_menu_grain")
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 1)
 
 [node name="MenuColumn" type="VBoxContainer" parent="."]
 layout_mode = 1
