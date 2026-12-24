@@ -13,8 +13,9 @@ extends Control
 ##
 ## Ниже — строки разделов (SECTIONS), растянутые на всю высоту экрана: слева
 ## название раздела, справа сетка плиток (GridContainer SectionCells,
-## TILES_PER_ROW колонок). Плитка — Button на всю ячейку сетки: занятая
-## показывает отряд (два Label: название, цена), нажатие открывает окно
+## TILES_PER_ROW колонок). Плитка — Button в ячейке-держателе (_wrap_tile),
+## занимает 78 % её ширины и высоты и стоит по центру: занятая показывает
+## отряд (два Label: название, цена), нажатие открывает окно
 ## закачки (roster_loadout_window.gd); пустая — крупный ярко-зелёный «+» с
 ## рамкой 2 px, нажатие открывает встроенную панель выбора отряда
 ## (unit_picker.gd) для этого раздела. В строке всегда целое число рядов по
@@ -25,9 +26,9 @@ extends Control
 ## выбора: у кнопок-плиток mouse_filter = STOP, поэтому событие доходит до
 ## панели строки только если клик не съела кнопка. Пока панель выбора открыта,
 ## в сетке остаётся только строка нажатого раздела (_collapsed_section) высотой
-## 96 px, а под ней в слоте PickerSlot — сама панель; после закрытия — снова
-## все строки. В обычном режиме все семь строк делят высоту экрана поровну
-## (SIZE_EXPAND_FILL).
+## 1/9 экрана (не меньше 64 px), а под ней в слоте PickerSlot — сама панель;
+## после закрытия — снова все строки. В обычном режиме все семь строк делят
+## высоту экрана поровну (SIZE_EXPAND_FILL).
 ## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
 ## отрядов (_side_squad_id == "") — строка та же, с плитками «+»; нажатие на
 ## «+» ничего не делает, потому что _on_add_pressed выходит при пустом списке
@@ -44,8 +45,9 @@ extends Control
 ## (вызывается при выборе/отмене юнита, сохранении, удалении отряда и в _ready).
 ##
 ## «СОХРАНИТЬ» пишет ArmyRoster в файл (RosterStorage.save) и шлёт сигнал saved.
-## «НАЗАД» / Esc закрывают редактор без сохранения файла (изменения в
-## ArmyRoster остаются). Имя ростера задаёт вызывающий до add_child:
+## «НАЗАД» / Esc закрывают на один шаг: окно закачки, затем панель выбора
+## отряда, затем сам редактор (без сохранения файла; изменения в ArmyRoster
+## остаются). Имя ростера задаёт вызывающий до add_child:
 ## set("roster_name", имя).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
@@ -78,16 +80,15 @@ const CELL_SIZE := Vector2(120, 72)
 const TILES_PER_ROW := 8
 const TILE_RATIO := 0.75
 ## Зазор между ячейками в строке раздела и размер шрифта в ячейках.
-const CELL_GAP := 6
+const CELL_GAP := 12
 const CELL_FONT_SIZE := 9
 ## «+» заметнее ячеек отрядов: крупный шрифт и ярко-зелёный цвет.
 const ADD_FONT_SIZE := 28
 const ADD_FONT_COLOR := Color(0.6, 1.0, 0.7)
 const SECTION_LABEL_WIDTH := 150
 ## Анимация входа в выбор отряда: строка раздела начинает выше рабочей высоты
-## (ANIM_ROW_HEIGHT + ANIM_ROW_START_EXTRA) и сжимается до ANIM_ROW_HEIGHT за
+## (_picking_row_height() + ANIM_ROW_START_EXTRA) и сжимается до неё за
 ## ANIM_ROW_TIME, пока панель выбора проявляется за ANIM_PANEL_TIME.
-const ANIM_ROW_HEIGHT := 96.0
 const ANIM_ROW_START_EXTRA := 140.0
 const ANIM_ROW_TIME := 0.3
 const ANIM_PANEL_TIME := 0.25
@@ -294,16 +295,15 @@ func _panel_style() -> StyleBoxFlat:
 	return style
 
 
-## Плитка строки раздела: растягивается по ширине и высоте ячейки сетки
-## (минимум 120×72 не задаётся — восемь плиток делят строку поровну).
+## Плитка строки раздела: кладётся в держатель ячейки (_wrap_tile), где
+## занимает 78 % её ширины и высоты (минимум 120×72 не задаётся — восемь
+## ячеек делят строку поровну).
 func _make_cell(text: String) -> Button:
 	var button := _make_button(text)
 	# Кнопка-плитка сама съедает клик: он не доходит до панели строки раздела
 	# (иначе клик по занятой плитке открыл бы ещё и окно выбора отряда).
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(0, 0)
-	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	button.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	button.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	return button
 
@@ -343,9 +343,37 @@ func _make_squad_cell(title: String, price: int) -> Button:
 	return button
 
 
+## Обернуть плитку в ячейку-держатель: держатель растягивается на всю ячейку
+## сетки, а плитка занимает 78 % его ширины и высоты и стоит по центру
+## (якоря 0.11…0.89, смещения 0). Возвращает держатель для cells.add_child.
+func _wrap_tile(tile: Button) -> Control:
+	var holder := Control.new()
+	holder.name = "TileHolder"
+	holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tile.anchor_left = 0.11
+	tile.anchor_top = 0.11
+	tile.anchor_right = 0.89
+	tile.anchor_bottom = 0.89
+	tile.offset_left = 0
+	tile.offset_top = 0
+	tile.offset_right = 0
+	tile.offset_bottom = 0
+	holder.add_child(tile)
+	return holder
+
+
 # ==========================================================================
 # ОТРИСОВКА СТРОК
 # ==========================================================================
+
+## Высота строки раздела в режиме выбора: 1/9 высоты видимой области экрана,
+## но не меньше 64 px.
+func _picking_row_height() -> float:
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	return maxf(vp.y / 9.0, 64.0)
+
 
 ## Единственная отрисовка: очищает строки и строит их заново для стороны ростера.
 func _refresh_grid() -> void:
@@ -356,8 +384,8 @@ func _refresh_grid() -> void:
 		child.queue_free()
 	_grid_buttons.clear()
 	_refresh_points()
-	# Режим выбора: в сетке одна строка раздела высотой 96 px, под ней — панель
-	# выбора отряда (_picker_slot). Обычный режим: строки делят всю высоту.
+	# Режим выбора: в сетке одна строка раздела высотой 1/9 экрана, под ней —
+	# панель выбора отряда (_picker_slot). Обычный режим: строки делят всю высоту.
 	var picking: bool = not _collapsed_section.is_empty()
 	if picking:
 		_rows_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -386,12 +414,12 @@ func _refresh_grid() -> void:
 		row_panel.name = "SectionPanel_%s" % section_code
 		row_panel.set_meta("no_corners", true)
 		if picking:
-			# В режиме выбора строка сжата до ANIM_ROW_HEIGHT — под ней панель выбора.
+			# В режиме выбора строка — 1/9 высоты экрана; под ней панель выбора.
 			row_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 			if _row_anim_pending:
-				row_panel.custom_minimum_size = Vector2(0, ANIM_ROW_HEIGHT + ANIM_ROW_START_EXTRA)
+				row_panel.custom_minimum_size = Vector2(0, _picking_row_height() + ANIM_ROW_START_EXTRA)
 			else:
-				row_panel.custom_minimum_size = Vector2(0, ANIM_ROW_HEIGHT)
+				row_panel.custom_minimum_size = Vector2(0, _picking_row_height())
 		else:
 			row_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		row_panel.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -403,7 +431,7 @@ func _refresh_grid() -> void:
 			_row_anim_pending = false
 			var t: Tween = row_panel.create_tween()
 			t.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			t.tween_property(row_panel, "custom_minimum_size:y", ANIM_ROW_HEIGHT, ANIM_ROW_TIME)
+			t.tween_property(row_panel, "custom_minimum_size:y", _picking_row_height(), ANIM_ROW_TIME)
 
 		var label := Label.new()
 		label.name = "SectionLabel"
@@ -414,8 +442,8 @@ func _refresh_grid() -> void:
 		row.add_child(label)
 
 		var section_buttons: Array = []
-		# Сетка плиток на всю ширину строки: TILES_PER_ROW колонок, плитки
-		# делят ширину поровну и растягиваются на высоту ряда.
+		# Сетка плиток на всю ширину строки: TILES_PER_ROW колонок, ячейки-держатели
+		# делят ширину поровну и растягиваются на высоту ряда, плитка внутри — 78 %.
 		var cells := GridContainer.new()
 		cells.name = "SectionCells"
 		cells.columns = TILES_PER_ROW
@@ -435,7 +463,7 @@ func _refresh_grid() -> void:
 			var cell := _make_squad_cell(_squad_title(base_id), price)
 			cell.name = "SquadCell%d" % entry_index
 			cell.pressed.connect(_open_loadout.bind(entry_index))
-			cells.add_child(cell)
+			cells.add_child(_wrap_tile(cell))
 			section_buttons.append(cell)
 		# Пустые плитки — «+»: всего в строке целое число рядов по TILES_PER_ROW
 		# плиток, последний ряд заполняется целиком (+1 — хотя бы одна «+»).
@@ -457,7 +485,7 @@ func _refresh_grid() -> void:
 			# отрядов _on_add_pressed сам ничего не делает — кандидатов нет.
 			add_cell.disabled = false
 			add_cell.pressed.connect(_on_add_pressed.bind(section_code))
-			cells.add_child(add_cell)
+			cells.add_child(_wrap_tile(add_cell))
 			section_buttons.append(add_cell)
 		_grid_buttons.append(section_buttons)
 
@@ -550,6 +578,16 @@ func _on_picker_closed() -> void:
 	_refresh_grid()
 
 
+## Закрыть панель выбора (шаг «НАЗАД» / Esc): освободить её; очистку слота и
+## показ всех строк выполнит _on_picker_closed по tree_exited (или сразу, если
+## панели уже нет).
+func _close_picker() -> void:
+	if _picker != null and is_instance_valid(_picker):
+		_picker.queue_free()
+	else:
+		_on_picker_closed()
+
+
 ## Нажатие на занятый прямоугольник: окно закачки этого отряда.
 func _open_loadout(entry_index: int) -> void:
 	var entries := ARMY_ROSTER.entries(0)
@@ -580,8 +618,18 @@ func _on_save_pressed() -> void:
 		saved.emit()
 
 
-## «НАЗАД» / Esc: закрыть редактор без сохранения файла.
+## «НАЗАД» / Esc: закрыть на один шаг — окно закачки, затем панель выбора
+## отряда, затем сам редактор (без сохранения файла).
 func _on_back_pressed() -> void:
+	if _closing:
+		return
+	if _loadout_window != null and is_instance_valid(_loadout_window):
+		_loadout_window.queue_free()
+		_loadout_window = null
+		return
+	if _picker != null and is_instance_valid(_picker):
+		_close_picker()
+		return
 	_play_close()
 
 
@@ -589,11 +637,6 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _closing:
 		return
 	if not event.is_action_pressed("ui_cancel"):
-		return
-	if _loadout_window != null and is_instance_valid(_loadout_window):
-		return
-	if _picker != null and is_instance_valid(_picker):
-		# Esc закрывает панель выбора юнита, а не редактор.
 		return
 	get_viewport().set_input_as_handled()
 	_on_back_pressed()
