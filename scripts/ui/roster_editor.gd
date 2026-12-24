@@ -12,23 +12,26 @@ extends Control
 ## [СОХРАНИТЬ] [НАЗАД].
 ##
 ## Ниже — строки разделов (SECTIONS), растянутые на всю высоту экрана: слева
-## название раздела, справа прямоугольники 120×72. Занятый прямоугольник —
-## Button без текста с двумя Label внутри (название отряда, цена); нажатие
-## открывает окно закачки (roster_loadout_window.gd). Клик ЛКМ по любому месту
-## строки раздела (вне кнопок-ячеек) открывает встроенную панель выбора отряда
-## (unit_picker.gd) для этого раздела — то же, что «+» в строке: у кнопок-ячеек
-## mouse_filter = STOP, поэтому событие доходит до панели строки только если
-## клик не съела кнопка. Пока панель выбора открыта, в сетке остаётся только
-## строка нажатого раздела (_collapsed_section) высотой 96 px, а под ней в
-## слоте PickerSlot — сама панель; после закрытия — снова все строки.
-## В обычном режиме все семь строк делят высоту экрана поровну
-## (SIZE_EXPAND_FILL); ячейки внутри строки центрированы по вертикали.
+## название раздела, справа сетка плиток (GridContainer SectionCells,
+## TILES_PER_ROW колонок). Плитка — Button на всю ячейку сетки: занятая
+## показывает отряд (два Label: название, цена), нажатие открывает окно
+## закачки (roster_loadout_window.gd); пустая — крупный ярко-зелёный «+» с
+## рамкой 2 px, нажатие открывает встроенную панель выбора отряда
+## (unit_picker.gd) для этого раздела. В строке всегда целое число рядов по
+## TILES_PER_ROW плиток: отряды раздела у стороны ростера
+## (ARMY_ROSTER.entries(0)) + «+», чтобы последний ряд был заполнен целиком
+## (total = ceil((count + 1) / TILES_PER_ROW) * TILES_PER_ROW). Клик ЛКМ по
+## любому месту строки раздела (вне кнопок-плиток) открывает ту же панель
+## выбора: у кнопок-плиток mouse_filter = STOP, поэтому событие доходит до
+## панели строки только если клик не съела кнопка. Пока панель выбора открыта,
+## в сетке остаётся только строка нажатого раздела (_collapsed_section) высотой
+## 96 px, а под ней в слоте PickerSlot — сама панель; после закрытия — снова
+## все строки. В обычном режиме все семь строк делят высоту экрана поровну
+## (SIZE_EXPAND_FILL).
 ## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
-## отрядов (_side_squad_id == "") — строка той же высоты: название и одна
-## маленькая disabled-кнопка «—» 40×20 (ячеек 120×72 у неё нет). Раздел
-## с отрядами или доступный — строка с ячейками 120×72. Число ячеек —
-## отряды раздела у стороны ростера (ARMY_ROSTER.entries(0)) + «+», пока раздел
-## доступен и лимит не исчерпан.
+## отрядов (_side_squad_id == "") — строка та же, с плитками «+»; нажатие на
+## «+» ничего не делает, потому что _on_add_pressed выходит при пустом списке
+## кандидатов (_section_candidates).
 ##
 ## Фон экрана — непрозрачный процедурный шейдер (UISkin.add_roster_background):
 ## он закрывает экран «Армии» под редактором целиком. Уголки рамок ui_corner.gd
@@ -71,6 +74,9 @@ const SECTIONS := [
 ]
 ## Размер прямоугольника отряда/«+» и ширина подписи раздела.
 const CELL_SIZE := Vector2(120, 72)
+## Плиток в строке раздела и отношение сторон плитки (высота / ширина).
+const TILES_PER_ROW := 8
+const TILE_RATIO := 0.75
 ## Зазор между ячейками в строке раздела и размер шрифта в ячейках.
 const CELL_GAP := 6
 const CELL_FONT_SIZE := 9
@@ -78,8 +84,6 @@ const CELL_FONT_SIZE := 9
 const ADD_FONT_SIZE := 28
 const ADD_FONT_COLOR := Color(0.6, 1.0, 0.7)
 const SECTION_LABEL_WIDTH := 150
-## Пустой раздел: размер кнопки «—» (строка той же высоты, что и остальные).
-const COLLAPSED_DASH_SIZE := Vector2(40, 20)
 ## Анимация входа в выбор отряда: строка раздела начинает выше рабочей высоты
 ## (ANIM_ROW_HEIGHT + ANIM_ROW_START_EXTRA) и сжимается до ANIM_ROW_HEIGHT за
 ## ANIM_ROW_TIME, пока панель выбора проявляется за ANIM_PANEL_TIME.
@@ -290,14 +294,16 @@ func _panel_style() -> StyleBoxFlat:
 	return style
 
 
-## Прямоугольник строки раздела 120×72 (по вертикали — по центру строки).
+## Плитка строки раздела: растягивается по ширине и высоте ячейки сетки
+## (минимум 120×72 не задаётся — восемь плиток делят строку поровну).
 func _make_cell(text: String) -> Button:
 	var button := _make_button(text)
-	# Кнопка-ячейка сама съедает клик: он не доходит до панели строки раздела
-	# (иначе клик по занятой ячейке открыл бы ещё и окно выбора отряда).
+	# Кнопка-плитка сама съедает клик: он не доходит до панели строки раздела
+	# (иначе клик по занятой плитке открыл бы ещё и окно выбора отряда).
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
-	button.custom_minimum_size = CELL_SIZE
-	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	button.custom_minimum_size = Vector2(0, 0)
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	button.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	return button
 
@@ -365,7 +371,6 @@ func _refresh_grid() -> void:
 			# Пока открыта панель выбора юнита, другие строки скрыты.
 			continue
 		var section_title := str(section[1])
-		var available := _section_available(section_code)
 
 		var row := HBoxContainer.new()
 		row.name = "SectionRow_%s" % section_code
@@ -409,50 +414,51 @@ func _refresh_grid() -> void:
 		row.add_child(label)
 
 		var section_buttons: Array = []
-		if not available:
-			# Раздел без доступных отрядов или сторона без отрядов: вместо
-			# ячейки 120×72 — одна маленькая disabled-кнопка «—» 40×20;
-			# строка при этом той же высоты, что и остальные.
-			var dash := _make_button("—")
-			dash.name = "UnavailableButton"
-			dash.custom_minimum_size = COLLAPSED_DASH_SIZE
-			dash.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			dash.disabled = true
-			dash.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
-			row.add_child(dash)
-			section_buttons.append(dash)
-		else:
-			var cells := HBoxContainer.new()
-			cells.name = "SectionCells"
-			cells.add_theme_constant_override("separation", CELL_GAP)
-			cells.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_child(cells)
-			for entry_index in _section_entry_indices(section_code):
-				var entries := ARMY_ROSTER.entries(0)
-				var base_id := str(entries[entry_index].get("base_id", ""))
-				var raw_loadout: Variant = entries[entry_index].get("loadout", {})
-				var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-				var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
-				var cell := _make_squad_cell(_squad_title(base_id), price)
-				cell.name = "SquadCell%d" % entry_index
-				cell.pressed.connect(_open_loadout.bind(entry_index))
-				cells.add_child(cell)
-				section_buttons.append(cell)
-			if _can_add_squad():
-				var add_cell := _make_cell("+")
-				add_cell.name = "AddCell"
-				add_cell.tooltip_text = "Добавить отряд"
-				# «+» заметнее ячеек отрядов: крупный ярко-зелёный и рамка 2 px.
-				add_cell.add_theme_font_size_override("font_size", ADD_FONT_SIZE)
-				add_cell.add_theme_color_override("font_color", ADD_FONT_COLOR)
-				add_cell.add_theme_color_override("font_hover_color", ADD_FONT_COLOR)
-				add_cell.add_theme_color_override("font_pressed_color", ADD_FONT_COLOR)
-				add_cell.add_theme_stylebox_override("normal", _cell_style(CELL_BG, CELL_BORDER, 2))
-				add_cell.add_theme_stylebox_override("hover", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
-				add_cell.add_theme_stylebox_override("pressed", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
-				add_cell.pressed.connect(_on_add_pressed.bind(section_code))
-				cells.add_child(add_cell)
-				section_buttons.append(add_cell)
+		# Сетка плиток на всю ширину строки: TILES_PER_ROW колонок, плитки
+		# делят ширину поровну и растягиваются на высоту ряда.
+		var cells := GridContainer.new()
+		cells.name = "SectionCells"
+		cells.columns = TILES_PER_ROW
+		cells.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cells.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		cells.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cells.add_theme_constant_override("h_separation", CELL_GAP)
+		cells.add_theme_constant_override("v_separation", CELL_GAP)
+		row.add_child(cells)
+		var entry_indices: Array = _section_entry_indices(section_code)
+		for entry_index in entry_indices:
+			var entries := ARMY_ROSTER.entries(0)
+			var base_id := str(entries[entry_index].get("base_id", ""))
+			var raw_loadout: Variant = entries[entry_index].get("loadout", {})
+			var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
+			var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+			var cell := _make_squad_cell(_squad_title(base_id), price)
+			cell.name = "SquadCell%d" % entry_index
+			cell.pressed.connect(_open_loadout.bind(entry_index))
+			cells.add_child(cell)
+			section_buttons.append(cell)
+		# Пустые плитки — «+»: всего в строке целое число рядов по TILES_PER_ROW
+		# плиток, последний ряд заполняется целиком (+1 — хотя бы одна «+»).
+		var tile_count: int = entry_indices.size()
+		var total_tiles: int = int(ceil(float(tile_count + 1) / float(TILES_PER_ROW))) * TILES_PER_ROW
+		for add_index in range(total_tiles - tile_count):
+			var add_cell := _make_cell("+")
+			add_cell.name = "AddCell%d" % add_index
+			add_cell.tooltip_text = "Добавить отряд"
+			# «+» заметнее плиток отрядов: крупный ярко-зелёный и рамка 2 px.
+			add_cell.add_theme_font_size_override("font_size", ADD_FONT_SIZE)
+			add_cell.add_theme_color_override("font_color", ADD_FONT_COLOR)
+			add_cell.add_theme_color_override("font_hover_color", ADD_FONT_COLOR)
+			add_cell.add_theme_color_override("font_pressed_color", ADD_FONT_COLOR)
+			add_cell.add_theme_stylebox_override("normal", _cell_style(CELL_BG, CELL_BORDER, 2))
+			add_cell.add_theme_stylebox_override("hover", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
+			add_cell.add_theme_stylebox_override("pressed", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
+			# Кнопка не disabled (плюс виден ярко): в разделе без доступных
+			# отрядов _on_add_pressed сам ничего не делает — кандидатов нет.
+			add_cell.disabled = false
+			add_cell.pressed.connect(_on_add_pressed.bind(section_code))
+			cells.add_child(add_cell)
+			section_buttons.append(add_cell)
 		_grid_buttons.append(section_buttons)
 
 
