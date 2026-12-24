@@ -493,7 +493,6 @@ func _make_card(base_id: String) -> Button:
 	name_label.name = "NameLabel"
 	name_label.text = card_title
 	name_label.clip_text = true
-	name_label.max_lines = 1
 	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	name_label.add_theme_font_size_override("font_size", CARD_NAME_FONT_SIZE)
