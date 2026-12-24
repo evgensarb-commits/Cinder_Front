@@ -21,6 +21,7 @@ const SIDES_BY_ALLIANCE := {
 	"allies": [["Объединённое подразделение", "allies_joint"], ["Армия Пропатрии", "propatria"], ["Наёмники Сан-Ауэра", "mercenaries"]],
 }
 const KINDS := [["Смешанное", "mixed"], ["Мотострелковое", "motor"], ["Механизированное", "mech"], ["Бронетанковое", "armor"], ["Поддержки", "support"]]
+const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
 
 var _name_edit: LineEdit = null
 var _alliance_option: OptionButton = null
@@ -44,7 +45,7 @@ func _ready() -> void:
 ## Открыть окно анимацией из точки в центре: отложенно, через кадр после
 ## построения интерфейса, когда размер корня уже назначен.
 func _play_open() -> void:
-	ScreenAnim.open(self)
+	SCREEN_ANIM.open(self)
 
 
 ## Закрыть окно анимацией в точку в центре (затем queue_free).
@@ -52,7 +53,7 @@ func _play_close() -> void:
 	if _closing:
 		return
 	_closing = true
-	ScreenAnim.close(self, queue_free)
+	SCREEN_ANIM.close(self, queue_free)
 
 
 # ==========================================================================

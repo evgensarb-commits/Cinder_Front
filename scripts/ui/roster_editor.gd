@@ -52,6 +52,7 @@ const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.g
 const UNIT_PICKER := preload("res://scripts/ui/unit_picker.gd")
 ## Названия стороны и альянса ростера (static side_title / alliance_title).
 const ROSTER_CREATE_DIALOG := preload("res://scripts/ui/roster_create_dialog.gd")
+const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
 
 ## Названия отрядов для списка (id карточки -> название).
 const SQUAD_TITLES := {
@@ -137,7 +138,7 @@ func _ready() -> void:
 ## Открыть экран анимацией из точки в центре: отложенно, через кадр после
 ## построения интерфейса, когда размер корня уже назначен.
 func _play_open() -> void:
-	ScreenAnim.open(self)
+	SCREEN_ANIM.open(self)
 
 
 ## Закрыть экран анимацией в точку в центре (затем queue_free).
@@ -145,7 +146,7 @@ func _play_close() -> void:
 	if _closing:
 		return
 	_closing = true
-	ScreenAnim.close(self, queue_free)
+	SCREEN_ANIM.close(self, queue_free)
 
 
 # ==========================================================================

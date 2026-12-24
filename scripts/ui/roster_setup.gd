@@ -31,6 +31,7 @@ const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.g
 const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
 const ROSTER_EDITOR := preload("res://scripts/ui/roster_editor.gd")
 const ROSTER_CREATE_DIALOG := preload("res://scripts/ui/roster_create_dialog.gd")
+const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
 ## Имя ростера по умолчанию при создании (далее «Новый ростер 2», …).
 const DEFAULT_ROSTER_NAME := "Новый ростер"
 
@@ -100,7 +101,7 @@ func _ready() -> void:
 ## Открыть экран анимацией из точки в центре: отложенно, через кадр после
 ## построения интерфейса, когда размер корня уже назначен.
 func _play_open() -> void:
-	ScreenAnim.open(self)
+	SCREEN_ANIM.open(self)
 
 
 ## Закрыть экран анимацией в точку в центре (затем queue_free).
@@ -108,7 +109,7 @@ func _play_close() -> void:
 	if _closing:
 		return
 	_closing = true
-	ScreenAnim.close(self, queue_free)
+	SCREEN_ANIM.close(self, queue_free)
 
 
 # ==========================================================================
