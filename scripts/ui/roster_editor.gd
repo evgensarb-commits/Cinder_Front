@@ -12,15 +12,24 @@ extends Control
 ## [СОХРАНИТЬ] [НАЗАД].
 ##
 ## Ниже — строки разделов (SECTIONS) в ScrollContainer: слева название раздела,
-## справа прямоугольники 150×90. Занятый прямоугольник — Button без текста с
+## справа прямоугольники 120×72. Занятый прямоугольник — Button без текста с
 ## двумя Label внутри (название отряда, цена); нажатие открывает окно закачки
 ## (roster_loadout_window.gd). Пустой прямоугольник «+» открывает окно выбора
 ## юнита (unit_picker.gd): пока оно открыто, в сетке остаётся только строка
 ## нажатого раздела (_collapsed_section), после закрытия — снова все строки.
 ## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
-## отрядов (_side_squad_id == "") — один disabled-прямоугольник «—». Число
-## прямоугольников — отряды раздела у стороны ростера
-## (ARMY_ROSTER.entries(0)) + «+», пока раздел доступен и лимит не исчерпан.
+## отрядов (_side_squad_id == "") — свёрнутая строка высотой 26 px: название
+## и одна маленькая disabled-кнопка «—» 40×20 (ячеек 120×72 у неё нет). Раздел
+## с отрядами или доступный — полная строка с ячейками 120×72. Число ячеек —
+## отряды раздела у стороны ростера (ARMY_ROSTER.entries(0)) + «+», пока раздел
+## доступен и лимит не исчерпан.
+##
+## Фон экрана — непрозрачный процедурный шейдер (UISkin.add_roster_background):
+## он закрывает экран «Армии» под редактором целиком. Уголки рамок ui_corner.gd
+## этому экрану не нужны: self и все PanelContainer помечаются meta "no_corners"
+## до UISkin.decorate() (ui_skin.gd пропускает такие панели). Строки разделов и
+## ячейки-кнопки лежат на полупрозрачных тёмных подложках, чтобы читаться
+## поверх зелёного фона.
 ##
 ## _refresh_grid() — единственная отрисовка строк: очищает и строит их заново
 ## (вызывается при выборе/отмене юнита, сохранении, удалении отряда и в _ready).
@@ -53,9 +62,23 @@ const SECTIONS := [
 	["aircraft", "САМОЛЁТЫ"],
 	["supply", "СНАБЖЕНИЕ"],
 ]
-## Размер прямоугольника отряда/«+»/«—» и ширина подписи раздела.
-const CELL_SIZE := Vector2(150, 90)
+## Размер прямоугольника отряда/«+» и ширина подписи раздела.
+const CELL_SIZE := Vector2(120, 72)
+## Зазор между ячейками в строке раздела и размер шрифта в ячейках.
+const CELL_GAP := 6
+const CELL_FONT_SIZE := 9
 const SECTION_LABEL_WIDTH := 150
+## Свёрнутая строка пустого раздела: высота строки и размер кнопки «—».
+const COLLAPSED_ROW_HEIGHT := 26
+const COLLAPSED_DASH_SIZE := Vector2(40, 20)
+## Полупрозрачные тёмные подложки ячеек-кнопок и строк поверх зелёного фона.
+const CELL_BG := Color(0.0, 0.05, 0.02, 0.72)
+const CELL_BG_HOVER := Color(0.06, 0.16, 0.09, 0.82)
+const CELL_BORDER := Color(0.4, 1.0, 0.6, 1.0)
+const CELL_BG_DISABLED := Color(0.0, 0.03, 0.015, 0.5)
+const CELL_BORDER_DISABLED := Color(0.2, 0.5, 0.3, 1.0)
+const ROW_BG := Color(0.0, 0.04, 0.018, 0.55)
+const ROW_BORDER := Color(0.4, 1.0, 0.6, 0.35)
 
 signal saved
 
@@ -93,12 +116,20 @@ func _ready() -> void:
 # ==========================================================================
 
 func _build_ui() -> void:
-	var dim := ColorRect.new()
-	dim.name = "Dim"
-	dim.color = Color(0.01, 0.015, 0.012, 0.92)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(dim)
+	# Уголки рамок (ui_corner.gd) этому экрану не нужны: корень и все его
+	# PanelContainer помечаются до UISkin.decorate() — _decorate_panel пропустит их.
+	set_meta("no_corners", true)
+
+	# Фон: непрозрачный процедурный шейдер (UISkin.add_roster_background) вместо
+	# прежнего полупрозрачного Dim — закрывает экран «Армии» под редактором
+	# целиком. Отдельный держатель: фон первым ребёнком, под всей разметкой.
+	var bg_holder := Control.new()
+	bg_holder.name = "BgHolder"
+	bg_holder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bg_holder)
+	move_child(bg_holder, 0)
+	UISkin.add_roster_background(bg_holder)
 
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
@@ -132,8 +163,8 @@ func _build_ui() -> void:
 
 
 ## Верхняя полоса: заголовок, сторона и альянс ростера, счётчик очков,
-## [СОХРАНИТЬ] [НАЗАД].
-func _build_top_bar() -> HBoxContainer:
+## [СОХРАНИТЬ] [НАЗАД]. Подложка — тёмная полупрозрачная панель без уголков.
+func _build_top_bar() -> PanelContainer:
 	var row := HBoxContainer.new()
 	row.name = "TopBar"
 	row.add_theme_constant_override("separation", 12)
@@ -172,19 +203,54 @@ func _build_top_bar() -> HBoxContainer:
 	var back_button := _make_button("НАЗАД")
 	back_button.pressed.connect(_on_back_pressed)
 	row.add_child(back_button)
-	return row
+
+	var panel := PanelContainer.new()
+	panel.name = "TopBarPanel"
+	panel.set_meta("no_corners", true)
+	panel.add_theme_stylebox_override("panel", _panel_style())
+	panel.add_child(row)
+	return panel
 
 
 func _make_button(text: String) -> Button:
 	var button := Button.new()
 	button.text = text
+	button.add_theme_stylebox_override("normal", _cell_style(CELL_BG, CELL_BORDER))
+	button.add_theme_stylebox_override("hover", _cell_style(CELL_BG_HOVER, CELL_BORDER))
+	button.add_theme_stylebox_override("pressed", _cell_style(CELL_BG_HOVER, CELL_BORDER))
+	button.add_theme_stylebox_override("disabled", _cell_style(CELL_BG_DISABLED, CELL_BORDER_DISABLED))
 	return button
 
 
-## Прямоугольник строки раздела 150×90.
+## Стиль ячейки-кнопки: полупрозрачная тёмная подложка и рамка 1 px.
+func _cell_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(0)
+	style.content_margin_left = 4.0
+	style.content_margin_right = 4.0
+	style.content_margin_top = 2.0
+	style.content_margin_bottom = 2.0
+	return style
+
+
+## Подложка строки раздела и верхней полосы поверх зелёного фона.
+func _panel_style() -> StyleBoxFlat:
+	var style := _cell_style(ROW_BG, ROW_BORDER)
+	style.content_margin_left = 8.0
+	style.content_margin_right = 8.0
+	style.content_margin_top = 3.0
+	style.content_margin_bottom = 3.0
+	return style
+
+
+## Прямоугольник строки раздела 120×72.
 func _make_cell(text: String) -> Button:
 	var button := _make_button(text)
 	button.custom_minimum_size = CELL_SIZE
+	button.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	return button
 
 
@@ -208,7 +274,7 @@ func _make_squad_cell(title: String, price: int) -> Button:
 	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	name_label.clip_text = true
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	name_label.add_theme_font_size_override("font_size", 10)
+	name_label.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	box.add_child(name_label)
 
 	var price_label := Label.new()
@@ -218,7 +284,7 @@ func _make_squad_cell(title: String, price: int) -> Button:
 	price_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	price_label.clip_text = true
 	price_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	price_label.add_theme_font_size_override("font_size", 10)
+	price_label.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	box.add_child(price_label)
 	return button
 
@@ -242,9 +308,22 @@ func _refresh_grid() -> void:
 			# Пока открыто окно выбора юнита, другие строки скрыты.
 			continue
 		var section_title := str(section[1])
+		var available := _section_available(section_code)
+
 		var row := HBoxContainer.new()
 		row.name = "SectionRow_%s" % section_code
 		row.add_theme_constant_override("separation", 10)
+		if not available:
+			# Пустой раздел — свёрнутая строка высотой 26 px.
+			row.custom_minimum_size = Vector2(0, COLLAPSED_ROW_HEIGHT)
+
+		# Тёмная полупрозрачная подложка строки; панель без уголков.
+		var row_panel := PanelContainer.new()
+		row_panel.name = "SectionPanel_%s" % section_code
+		row_panel.set_meta("no_corners", true)
+		row_panel.add_theme_stylebox_override("panel", _panel_style())
+		row_panel.add_child(row)
+		_rows_box.add_child(row_panel)
 
 		var label := Label.new()
 		label.name = "SectionLabel"
@@ -253,20 +332,23 @@ func _refresh_grid() -> void:
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		row.add_child(label)
 
-		var cells := HBoxContainer.new()
-		cells.name = "SectionCells"
-		cells.add_theme_constant_override("separation", 8)
-		row.add_child(cells)
-
 		var section_buttons: Array = []
-		if not _section_available(section_code):
-			# Раздел без доступных отрядов или сторона без отрядов.
-			var dash := _make_cell("—")
-			dash.name = "UnavailableCell"
+		if not available:
+			# Раздел без доступных отрядов или сторона без отрядов: вместо
+			# ячейки 120×72 — одна маленькая disabled-кнопка «—» 40×20.
+			var dash := _make_button("—")
+			dash.name = "UnavailableButton"
+			dash.custom_minimum_size = COLLAPSED_DASH_SIZE
+			dash.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			dash.disabled = true
-			cells.add_child(dash)
+			dash.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
+			row.add_child(dash)
 			section_buttons.append(dash)
 		else:
+			var cells := HBoxContainer.new()
+			cells.name = "SectionCells"
+			cells.add_theme_constant_override("separation", CELL_GAP)
+			row.add_child(cells)
 			for entry_index in _section_entry_indices(section_code):
 				var entries := ARMY_ROSTER.entries(0)
 				var base_id := str(entries[entry_index].get("base_id", ""))
@@ -286,7 +368,6 @@ func _refresh_grid() -> void:
 				cells.add_child(add_cell)
 				section_buttons.append(add_cell)
 		_grid_buttons.append(section_buttons)
-		_rows_box.add_child(row)
 
 
 func _refresh_points() -> void:

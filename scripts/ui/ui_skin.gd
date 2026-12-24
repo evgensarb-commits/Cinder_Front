@@ -5,6 +5,7 @@ extends RefCounted
 const THEME_PATH := "res://assets/theme/cinder_theme.tres"
 const CORNER_SCRIPT_PATH := "res://scripts/ui/ui_corner.gd"
 const SCANLINES_SHADER := "res://assets/shaders/ui_scanlines.gdshader"
+const ROSTER_BG_SHADER := "res://assets/shaders/roster_bg.gdshader"
 const FONT_CANDIDATES := [
 	"res://assets/fonts/terminus.ttf",
 	"res://assets/fonts/Terminus.ttf",
@@ -20,6 +21,9 @@ const SCANLINE_STRENGTH_DEFAULT := 0.30
 static var _scanline_material: ShaderMaterial = null
 static var _scanline_noise: NoiseTexture2D = null
 static var _scanline_strength := SCANLINE_STRENGTH_DEFAULT
+## Один общий материал процедурного фона ростера (roster_bg.gdshader) на процесс:
+## экраны ростера используют его совместно; анимируется шейдер сам, по TIME.
+static var _roster_bg_material: ShaderMaterial = null
 
 
 ## v10: наложить зелёные additive-скан-линии на Control (только топ-панели).
@@ -38,6 +42,28 @@ static func add_scanlines(ctrl: Control) -> void:
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl.add_child(rect)
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## Фон полноэкранных экранов ростера: дочерний ColorRect «RosterBg» на весь rect
+## с непрозрачным процедурным шейдером roster_bg.gdshader (мышь не ловит),
+## первым ребёнком ctrl — под всей остальной разметкой. Материал общий на процесс.
+static func add_roster_background(ctrl: Control) -> void:
+	if ctrl == null or ctrl.has_node("RosterBg"):
+		return
+	if _roster_bg_material == null:
+		var shader := load(ROSTER_BG_SHADER) as Shader
+		if shader == null:
+			return
+		_roster_bg_material = ShaderMaterial.new()
+		_roster_bg_material.shader = shader
+	var rect := ColorRect.new()
+	rect.name = "RosterBg"
+	rect.color = Color(1.0, 1.0, 1.0, 1.0)
+	rect.material = _roster_bg_material
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ctrl.add_child(rect)
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ctrl.move_child(rect, 0)
 
 
 ## v10: сила сканов (0.0 = выключить полностью). Для замеров/слабого железа.
@@ -117,6 +143,11 @@ static func _decorate_panels(node: Node) -> void:
 
 
 static func _decorate_panel(panel: Control) -> void:
+	# Экраны, которым уголки рамок не нужны (редактор ростера, окно выбора юнита),
+	# помечают панели meta "no_corners" до UISkin.decorate(): такие панели
+	# пропускаем целиком — скрипт уголков не ставим и setup_corners не зовём.
+	if panel.get_meta("no_corners", false) == true:
+		return
 	if panel.get_script() == null:
 		var corner_script = load(CORNER_SCRIPT_PATH)
 		if corner_script != null:

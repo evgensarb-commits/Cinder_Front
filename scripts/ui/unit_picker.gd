@@ -65,7 +65,13 @@ func _ready() -> void:
 		weapons = DataLoader.load_weapons()
 	if side < 0 or side >= SIDE_COLORS.size():
 		side = SIDE_PLAYER
-	_side_color = SIDE_COLORS[side]
+	# Цвет стороны — по стороне РОСТЕРА (ARMY_ROSTER.roster_side), а не по полю
+	# side: поле side — номер игрока и сторону ростера не задаёт.
+	var side_code: String = ARMY_ROSTER.roster_side
+	if side_code in ["propatria", "allies_joint"]:
+		_side_color = Color(0.42, 0.28, 0.20)
+	else:
+		_side_color = Color(0.36, 0.42, 0.28)
 	_build_ui()
 	UISkin.decorate(self)
 	_fill_list()
@@ -76,12 +82,20 @@ func _ready() -> void:
 # ==========================================================================
 
 func _build_ui() -> void:
-	var dim := ColorRect.new()
-	dim.name = "Dim"
-	dim.color = Color(0.01, 0.015, 0.012, 0.92)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(dim)
+	# Уголки рамок (ui_corner.gd) этому экрану не нужны: корень и его панели
+	# помечаются до UISkin.decorate() — _decorate_panel пропустит их.
+	set_meta("no_corners", true)
+
+	# Фон: непрозрачный процедурный шейдер (UISkin.add_roster_background) вместо
+	# прежнего полупрозрачного Dim — под ним не просвечивает редактор ростера.
+	# Отдельный держатель: фон первым ребёнком, под всей разметкой.
+	var bg_holder := Control.new()
+	bg_holder.name = "BgHolder"
+	bg_holder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bg_holder)
+	move_child(bg_holder, 0)
+	UISkin.add_roster_background(bg_holder)
 
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
@@ -144,6 +158,7 @@ func _build_left_column() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "LeftPanel"
 	panel.custom_minimum_size = Vector2(260, 0)
+	panel.set_meta("no_corners", true)
 	var inner := _make_margin(12)
 	panel.add_child(inner)
 	var box := VBoxContainer.new()
@@ -168,6 +183,7 @@ func _build_right_column() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "RightPanel"
 	panel.custom_minimum_size = Vector2(360, 0)
+	panel.set_meta("no_corners", true)
 	var inner := _make_margin(12)
 	panel.add_child(inner)
 	var box := VBoxContainer.new()
