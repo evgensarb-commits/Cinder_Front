@@ -79,6 +79,13 @@ const ADD_FONT_COLOR := Color(0.6, 1.0, 0.7)
 const SECTION_LABEL_WIDTH := 150
 ## Пустой раздел: размер кнопки «—» (строка той же высоты, что и остальные).
 const COLLAPSED_DASH_SIZE := Vector2(40, 20)
+## Анимация входа в выбор отряда: строка раздела начинает выше рабочей высоты
+## (ANIM_ROW_HEIGHT + ANIM_ROW_START_EXTRA) и сжимается до ANIM_ROW_HEIGHT за
+## ANIM_ROW_TIME, пока панель выбора проявляется за ANIM_PANEL_TIME.
+const ANIM_ROW_HEIGHT := 96.0
+const ANIM_ROW_START_EXTRA := 140.0
+const ANIM_ROW_TIME := 0.3
+const ANIM_PANEL_TIME := 0.25
 ## Полупрозрачные тёмные подложки ячеек-кнопок и строк поверх зелёного фона.
 const CELL_BG := Color(0.0, 0.05, 0.02, 0.72)
 const CELL_BG_HOVER := Color(0.06, 0.16, 0.09, 0.82)
@@ -104,6 +111,9 @@ var _picker_slot: Control = null
 var _collapsed_section: String = ""
 ## Идёт анимация закрытия экрана (повторно не запускать, Esc не обрабатывать).
 var _closing: bool = false
+## Следующая _refresh_grid() в режиме выбора должна анимировать высоту строки
+## (ставится в _on_add_pressed, сбрасывается после запуска анимации).
+var _row_anim_pending: bool = false
 
 var _points_label: Label = null
 var _rows_box: VBoxContainer = null
@@ -370,9 +380,12 @@ func _refresh_grid() -> void:
 		row_panel.name = "SectionPanel_%s" % section_code
 		row_panel.set_meta("no_corners", true)
 		if picking:
-			# В режиме выбора строка сжата до 96 px — под ней панель выбора.
+			# В режиме выбора строка сжата до ANIM_ROW_HEIGHT — под ней панель выбора.
 			row_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			row_panel.custom_minimum_size = Vector2(0, 96)
+			if _row_anim_pending:
+				row_panel.custom_minimum_size = Vector2(0, ANIM_ROW_HEIGHT + ANIM_ROW_START_EXTRA)
+			else:
+				row_panel.custom_minimum_size = Vector2(0, ANIM_ROW_HEIGHT)
 		else:
 			row_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		row_panel.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -380,6 +393,11 @@ func _refresh_grid() -> void:
 		row_panel.gui_input.connect(_on_section_row_input.bind(section_code))
 		row_panel.add_child(row)
 		_rows_box.add_child(row_panel)
+		if _row_anim_pending:
+			_row_anim_pending = false
+			var t: Tween = row_panel.create_tween()
+			t.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			t.tween_property(row_panel, "custom_minimum_size:y", ANIM_ROW_HEIGHT, ANIM_ROW_TIME)
 
 		var label := Label.new()
 		label.name = "SectionLabel"
@@ -466,6 +484,7 @@ func _on_add_pressed(section_code: String) -> void:
 	var candidates := _section_candidates(section_code)
 	if candidates.is_empty():
 		return
+	_row_anim_pending = true
 	_collapsed_section = section_code
 	_refresh_grid()
 	var picker := UNIT_PICKER.new()
@@ -496,6 +515,9 @@ func _on_add_pressed(section_code: String) -> void:
 	_picker_slot.visible = true
 	picker.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_picker_slot.add_child(picker)
+	picker.modulate.a = 0.0
+	var pt: Tween = picker.create_tween()
+	pt.tween_property(picker, "modulate:a", 1.0, ANIM_PANEL_TIME)
 
 
 ## Игрок выбрал отряд в панели выбора: добавить его в ростер стороны со штатной
