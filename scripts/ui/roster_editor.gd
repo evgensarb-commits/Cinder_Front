@@ -14,10 +14,13 @@ extends Control
 ## Ниже — строки разделов (SECTIONS), растянутые на всю высоту экрана: слева
 ## название раздела, справа прямоугольники 120×72. Занятый прямоугольник —
 ## Button без текста с двумя Label внутри (название отряда, цена); нажатие
-## открывает окно закачки (roster_loadout_window.gd). Пустой прямоугольник «+»
-## (крупный «+» ярко-зелёным, рамка 2 px) открывает окно выбора юнита
-## (unit_picker.gd): пока оно открыто, в сетке остаётся только строка нажатого
-## раздела (_collapsed_section), после закрытия — снова все строки.
+## открывает окно закачки (roster_loadout_window.gd). Клик ЛКМ по любому месту
+## строки раздела (вне кнопок-ячеек) открывает окно выбора отряда
+## (unit_picker.gd) для этого раздела — то же, что «+» в строке: у кнопок-ячеек
+## mouse_filter = STOP, поэтому событие доходит до панели строки только если
+## клик не съела кнопка. Пока окно выбора открыто, в сетке остаётся только
+## строка нажатого раздела (_collapsed_section), после закрытия — снова все
+## строки.
 ## Все семь строк делят высоту экрана поровну (SIZE_EXPAND_FILL); ячейки
 ## внутри строки центрированы по вертикали.
 ## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
@@ -249,6 +252,9 @@ func _panel_style() -> StyleBoxFlat:
 ## Прямоугольник строки раздела 120×72 (по вертикали — по центру строки).
 func _make_cell(text: String) -> Button:
 	var button := _make_button(text)
+	# Кнопка-ячейка сама съедает клик: он не доходит до панели строки раздела
+	# (иначе клик по занятой ячейке открыл бы ещё и окно выбора отряда).
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = CELL_SIZE
 	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	button.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
@@ -314,14 +320,20 @@ func _refresh_grid() -> void:
 		var row := HBoxContainer.new()
 		row.name = "SectionRow_%s" % section_code
 		row.add_theme_constant_override("separation", 10)
+		# Строка и подпись — только отображение: клик по ним должен дойти до
+		# панели строки (клик открывает окно выбора отряда).
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 		# Тёмная полупрозрачная подложка строки; панель без уголков. Строка
 		# растягивается на свою долю высоты экрана — все семь строк равны.
+		# Клик ЛКМ по любому месту панели (вне кнопок-ячеек) — выбор отряда.
 		var row_panel := PanelContainer.new()
 		row_panel.name = "SectionPanel_%s" % section_code
 		row_panel.set_meta("no_corners", true)
 		row_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		row_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 		row_panel.add_theme_stylebox_override("panel", _panel_style())
+		row_panel.gui_input.connect(_on_section_row_input.bind(section_code))
 		row_panel.add_child(row)
 		_rows_box.add_child(row_panel)
 
@@ -330,6 +342,7 @@ func _refresh_grid() -> void:
 		label.text = section_title
 		label.custom_minimum_size = Vector2(SECTION_LABEL_WIDTH, 0)
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(label)
 
 		var section_buttons: Array = []
@@ -349,6 +362,7 @@ func _refresh_grid() -> void:
 			var cells := HBoxContainer.new()
 			cells.name = "SectionCells"
 			cells.add_theme_constant_override("separation", CELL_GAP)
+			cells.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			row.add_child(cells)
 			for entry_index in _section_entry_indices(section_code):
 				var entries := ARMY_ROSTER.entries(0)
@@ -387,9 +401,26 @@ func _refresh_points() -> void:
 # ДЕЙСТВИЯ
 # ==========================================================================
 
-## Нажатие на «+»: свернуть остальные строки и открыть окно выбора юнита.
+## Клик ЛКМ по строке раздела (вне кнопок-ячеек): то же, что «+» — окно выбора
+## отряда. Кнопки-ячейки с mouse_filter = STOP съедают свой клик, поэтому сюда
+## он не доходит. accept_event() — чтобы событие не обработалось дважды.
+func _on_section_row_input(event: InputEvent, section_code: String) -> void:
+	if not (event is InputEventMouseButton):
+		return
+	var mouse := event as InputEventMouseButton
+	if mouse.button_index != MOUSE_BUTTON_LEFT or not mouse.pressed:
+		return
+	accept_event()
+	_on_add_pressed(section_code)
+
+
+## Нажатие на «+» или клик по строке: свернуть остальные строки и открыть окно
+## выбора юнита. Если у раздела нет доступных отрядов — ничего не делать.
 func _on_add_pressed(section_code: String) -> void:
 	if _picker != null and is_instance_valid(_picker):
+		return
+	var candidates := _section_candidates(section_code)
+	if candidates.is_empty():
 		return
 	_collapsed_section = section_code
 	_refresh_grid()
@@ -401,9 +432,18 @@ func _on_add_pressed(section_code: String) -> void:
 	picker.set("weapons", _weapons)
 	picker.set("limit_points", ARMY_ROSTER.limit)
 	picker.set("spent_points", ARMY_ROSTER.total_cost(0, _weapons))
-	picker.set("candidates", _section_candidates(section_code))
+	picker.set("candidates", candidates)
 	# Названия отрядов для строк списка и заголовка карточки (таблица редактора).
 	picker.set("squad_titles", SQUAD_TITLES)
+	# Сколько отрядов каждого типа уже в ростере: {base_id: count} — для «В ростере: N».
+	var counts: Dictionary = {}
+	for base_id in candidates:
+		var count := 0
+		for entry in ARMY_ROSTER.entries(0):
+			if str(entry.get("base_id", "")) == base_id:
+				count += 1
+		counts[base_id] = count
+	picker.set("in_roster_counts", counts)
 	picker.connect("picked", _on_unit_picked)
 	picker.connect("cancelled", _on_picker_closed)
 	picker.tree_exited.connect(_on_picker_closed)
