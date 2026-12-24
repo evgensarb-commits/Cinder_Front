@@ -81,6 +81,8 @@ var _create_dialog: Node = null
 var _side_icons: Dictionary = {}
 ## Защита от рекурсии при синхронном выделении списка ростеров и таблицы.
 var _syncing_selection := false
+## Идёт анимация закрытия экрана (повторно не запускать, Esc не обрабатывать).
+var _closing: bool = false
 
 
 func _ready() -> void:
@@ -92,6 +94,21 @@ func _ready() -> void:
 		_refresh_roster_table()
 	else:
 		_refresh_side()
+	_play_open.call_deferred()
+
+
+## Открыть экран анимацией из точки в центре: отложенно, через кадр после
+## построения интерфейса, когда размер корня уже назначен.
+func _play_open() -> void:
+	ScreenAnim.open(self)
+
+
+## Закрыть экран анимацией в точку в центре (затем queue_free).
+func _play_close() -> void:
+	if _closing:
+		return
+	_closing = true
+	ScreenAnim.close(self, queue_free)
 
 
 # ==========================================================================
@@ -824,7 +841,7 @@ func _on_fight_pressed() -> void:
 ## В MODE_ARMIES экран открыт оверлеем из главного меню: просто закрыть.
 func _on_back_pressed() -> void:
 	if mode == MODE_ARMIES:
-		queue_free()
+		_play_close()
 		return
 	if get_tree().current_scene == self:
 		get_tree().change_scene_to_file(MAP_SETUP_SCENE)
@@ -833,6 +850,8 @@ func _on_back_pressed() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _closing:
+		return
 	if not event.is_action_pressed("ui_cancel"):
 		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):

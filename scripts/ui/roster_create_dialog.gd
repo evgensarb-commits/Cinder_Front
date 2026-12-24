@@ -28,6 +28,8 @@ var _side_option: OptionButton = null
 var _kind_option: OptionButton = null
 ## Коды сторон текущего альянса (id пункта OptionButton = индекс здесь).
 var _side_codes: Array[String] = []
+## Идёт анимация закрытия окна (повторно не запускать, Esc не обрабатывать).
+var _closing: bool = false
 
 
 func _ready() -> void:
@@ -36,6 +38,21 @@ func _ready() -> void:
 	_build_ui()
 	UISkin.decorate(self)
 	_refresh_sides()
+	_play_open.call_deferred()
+
+
+## Открыть окно анимацией из точки в центре: отложенно, через кадр после
+## построения интерфейса, когда размер корня уже назначен.
+func _play_open() -> void:
+	ScreenAnim.open(self)
+
+
+## Закрыть окно анимацией в точку в центре (затем queue_free).
+func _play_close() -> void:
+	if _closing:
+		return
+	_closing = true
+	ScreenAnim.close(self, queue_free)
 
 
 # ==========================================================================
@@ -187,17 +204,19 @@ func _on_create_pressed() -> void:
 	var side := _selected_side()
 	var kind := _selected_kind()
 	confirmed.emit(alliance, side, kind, _name_edit.text.strip_edges())
-	queue_free()
+	_play_close()
 
 
 ## «ОТМЕНА»: сообщить об отмене и закрыться.
 func _on_cancel_pressed() -> void:
 	cancelled.emit()
-	queue_free()
+	_play_close()
 
 
 ## Esc — как «ОТМЕНА».
 func _unhandled_input(event: InputEvent) -> void:
+	if _closing:
+		return
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		_on_cancel_pressed()

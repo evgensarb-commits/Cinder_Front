@@ -102,6 +102,8 @@ var _picker_slot: Control = null
 ## Код раздела, строки которого только и показываются ("" — все разделы).
 ## Пока открыта панель выбора юнита, остальные строки скрыты.
 var _collapsed_section: String = ""
+## Идёт анимация закрытия экрана (повторно не запускать, Esc не обрабатывать).
+var _closing: bool = false
 
 var _points_label: Label = null
 var _rows_box: VBoxContainer = null
@@ -119,6 +121,21 @@ func _ready() -> void:
 	_build_ui()
 	UISkin.decorate(self)
 	_refresh_grid()
+	_play_open.call_deferred()
+
+
+## Открыть экран анимацией из точки в центре: отложенно, через кадр после
+## построения интерфейса, когда размер корня уже назначен.
+func _play_open() -> void:
+	ScreenAnim.open(self)
+
+
+## Закрыть экран анимацией в точку в центре (затем queue_free).
+func _play_close() -> void:
+	if _closing:
+		return
+	_closing = true
+	ScreenAnim.close(self, queue_free)
 
 
 # ==========================================================================
@@ -536,10 +553,12 @@ func _on_save_pressed() -> void:
 
 ## «НАЗАД» / Esc: закрыть редактор без сохранения файла.
 func _on_back_pressed() -> void:
-	queue_free()
+	_play_close()
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _closing:
+		return
 	if not event.is_action_pressed("ui_cancel"):
 		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):
