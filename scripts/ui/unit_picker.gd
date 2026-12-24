@@ -130,6 +130,11 @@ func _build_ui() -> void:
 	# ставится ДО add_child — по нему строится интерфейс вьювера в _ready).
 	_painter = PAINTER_SCENE.instantiate() as Control
 	_painter.set("embedded", true)
+	# Рамка вьювера (Panel Frame) тоже без уголков: вьювер декорирует себя сам
+	# в _ready при add_child, поэтому meta ставится до add_child.
+	var painter_frame := _painter.get_node_or_null("Frame")
+	if painter_frame != null:
+		painter_frame.set_meta("no_corners", true)
 	columns.add_child(_painter)
 	_painter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_painter.size_flags_vertical = Control.SIZE_EXPAND_FILL

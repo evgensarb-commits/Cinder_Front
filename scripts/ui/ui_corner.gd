@@ -44,6 +44,16 @@ func _create_bar(bar_name: String, bar_size: Vector2) -> ColorRect:
 	return rect
 
 
+## Скрыть/показать уголки целиком. Нужно экранам с полноэкранным оверлеем:
+## полоски — ColorRect с top_level, поэтому рисуются поверх непрозрачного фона
+## оверлея, и на время показа оверлея их приходится прятать.
+func set_corners_visible(show_corners: bool) -> void:
+	for bar_name in _bars:
+		var rect: ColorRect = _bars[bar_name]
+		if rect != null and is_instance_valid(rect):
+			rect.visible = show_corners
+
+
 func _layout_corners() -> void:
 	if _bars.is_empty():
 		return

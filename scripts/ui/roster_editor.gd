@@ -11,16 +11,19 @@ extends Control
 ## ArmyRoster.limit задаётся при создании ростера и здесь не меняется) и кнопки
 ## [СОХРАНИТЬ] [НАЗАД].
 ##
-## Ниже — строки разделов (SECTIONS) в ScrollContainer: слева название раздела,
-## справа прямоугольники 120×72. Занятый прямоугольник — Button без текста с
-## двумя Label внутри (название отряда, цена); нажатие открывает окно закачки
-## (roster_loadout_window.gd). Пустой прямоугольник «+» открывает окно выбора
-## юнита (unit_picker.gd): пока оно открыто, в сетке остаётся только строка
-## нажатого раздела (_collapsed_section), после закрытия — снова все строки.
+## Ниже — строки разделов (SECTIONS), растянутые на всю высоту экрана: слева
+## название раздела, справа прямоугольники 120×72. Занятый прямоугольник —
+## Button без текста с двумя Label внутри (название отряда, цена); нажатие
+## открывает окно закачки (roster_loadout_window.gd). Пустой прямоугольник «+»
+## (крупный «+» ярко-зелёным, рамка 2 px) открывает окно выбора юнита
+## (unit_picker.gd): пока оно открыто, в сетке остаётся только строка нажатого
+## раздела (_collapsed_section), после закрытия — снова все строки.
+## Все семь строк делят высоту экрана поровну (SIZE_EXPAND_FILL); ячейки
+## внутри строки центрированы по вертикали.
 ## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
-## отрядов (_side_squad_id == "") — свёрнутая строка высотой 26 px: название
-## и одна маленькая disabled-кнопка «—» 40×20 (ячеек 120×72 у неё нет). Раздел
-## с отрядами или доступный — полная строка с ячейками 120×72. Число ячеек —
+## отрядов (_side_squad_id == "") — строка той же высоты: название и одна
+## маленькая disabled-кнопка «—» 40×20 (ячеек 120×72 у неё нет). Раздел
+## с отрядами или доступный — строка с ячейками 120×72. Число ячеек —
 ## отряды раздела у стороны ростера (ARMY_ROSTER.entries(0)) + «+», пока раздел
 ## доступен и лимит не исчерпан.
 ##
@@ -67,9 +70,11 @@ const CELL_SIZE := Vector2(120, 72)
 ## Зазор между ячейками в строке раздела и размер шрифта в ячейках.
 const CELL_GAP := 6
 const CELL_FONT_SIZE := 9
+## «+» заметнее ячеек отрядов: крупный шрифт и ярко-зелёный цвет.
+const ADD_FONT_SIZE := 28
+const ADD_FONT_COLOR := Color(0.6, 1.0, 0.7)
 const SECTION_LABEL_WIDTH := 150
-## Свёрнутая строка пустого раздела: высота строки и размер кнопки «—».
-const COLLAPSED_ROW_HEIGHT := 26
+## Пустой раздел: размер кнопки «—» (строка той же высоты, что и остальные).
 const COLLAPSED_DASH_SIZE := Vector2(40, 20)
 ## Полупрозрачные тёмные подложки ячеек-кнопок и строк поверх зелёного фона.
 const CELL_BG := Color(0.0, 0.05, 0.02, 0.72)
@@ -147,19 +152,14 @@ func _build_ui() -> void:
 
 	box.add_child(_build_top_bar())
 
-	# Строки разделов — в ScrollContainer, чтобы на низких экранах нижние
-	# строки не пропадали.
-	var scroll := ScrollContainer.new()
-	scroll.name = "RowsScroll"
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_child(scroll)
-
+	# Строки разделов — без ScrollContainer: делят всю оставшуюся высоту экрана
+	# (каждая строка получает SIZE_EXPAND_FILL в _refresh_grid()).
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "RowsBox"
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rows_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_rows_box.add_theme_constant_override("separation", 8)
-	scroll.add_child(_rows_box)
+	box.add_child(_rows_box)
 
 
 ## Верхняя полоса: заголовок, сторона и альянс ростера, счётчик очков,
@@ -222,12 +222,12 @@ func _make_button(text: String) -> Button:
 	return button
 
 
-## Стиль ячейки-кнопки: полупрозрачная тёмная подложка и рамка 1 px.
-func _cell_style(bg: Color, border: Color) -> StyleBoxFlat:
+## Стиль ячейки-кнопки: полупрозрачная тёмная подложка и рамка thickness px.
+func _cell_style(bg: Color, border: Color, thickness: int = 1) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = bg
 	style.border_color = border
-	style.set_border_width_all(1)
+	style.set_border_width_all(thickness)
 	style.set_corner_radius_all(0)
 	style.content_margin_left = 4.0
 	style.content_margin_right = 4.0
@@ -246,10 +246,11 @@ func _panel_style() -> StyleBoxFlat:
 	return style
 
 
-## Прямоугольник строки раздела 120×72.
+## Прямоугольник строки раздела 120×72 (по вертикали — по центру строки).
 func _make_cell(text: String) -> Button:
 	var button := _make_button(text)
 	button.custom_minimum_size = CELL_SIZE
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	button.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	return button
 
@@ -313,14 +314,13 @@ func _refresh_grid() -> void:
 		var row := HBoxContainer.new()
 		row.name = "SectionRow_%s" % section_code
 		row.add_theme_constant_override("separation", 10)
-		if not available:
-			# Пустой раздел — свёрнутая строка высотой 26 px.
-			row.custom_minimum_size = Vector2(0, COLLAPSED_ROW_HEIGHT)
 
-		# Тёмная полупрозрачная подложка строки; панель без уголков.
+		# Тёмная полупрозрачная подложка строки; панель без уголков. Строка
+		# растягивается на свою долю высоты экрана — все семь строк равны.
 		var row_panel := PanelContainer.new()
 		row_panel.name = "SectionPanel_%s" % section_code
 		row_panel.set_meta("no_corners", true)
+		row_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		row_panel.add_theme_stylebox_override("panel", _panel_style())
 		row_panel.add_child(row)
 		_rows_box.add_child(row_panel)
@@ -335,7 +335,8 @@ func _refresh_grid() -> void:
 		var section_buttons: Array = []
 		if not available:
 			# Раздел без доступных отрядов или сторона без отрядов: вместо
-			# ячейки 120×72 — одна маленькая disabled-кнопка «—» 40×20.
+			# ячейки 120×72 — одна маленькая disabled-кнопка «—» 40×20;
+			# строка при этом той же высоты, что и остальные.
 			var dash := _make_button("—")
 			dash.name = "UnavailableButton"
 			dash.custom_minimum_size = COLLAPSED_DASH_SIZE
@@ -364,6 +365,14 @@ func _refresh_grid() -> void:
 				var add_cell := _make_cell("+")
 				add_cell.name = "AddCell"
 				add_cell.tooltip_text = "Добавить отряд"
+				# «+» заметнее ячеек отрядов: крупный ярко-зелёный и рамка 2 px.
+				add_cell.add_theme_font_size_override("font_size", ADD_FONT_SIZE)
+				add_cell.add_theme_color_override("font_color", ADD_FONT_COLOR)
+				add_cell.add_theme_color_override("font_hover_color", ADD_FONT_COLOR)
+				add_cell.add_theme_color_override("font_pressed_color", ADD_FONT_COLOR)
+				add_cell.add_theme_stylebox_override("normal", _cell_style(CELL_BG, CELL_BORDER, 2))
+				add_cell.add_theme_stylebox_override("hover", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
+				add_cell.add_theme_stylebox_override("pressed", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
 				add_cell.pressed.connect(_on_add_pressed.bind(section_code))
 				cells.add_child(add_cell)
 				section_buttons.append(add_cell)

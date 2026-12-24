@@ -752,6 +752,9 @@ func _on_roster_delete_pressed() -> void:
 func _open_roster_editor(roster_name: String) -> void:
 	if _editor != null and is_instance_valid(_editor):
 		return
+	# Уголки панелей экрана «Армии» — ColorRect с top_level: непрозрачный фон
+	# редактора их не закрывает, они рисуются поверх. Прячем на время редактора.
+	_set_own_corners_visible(false)
 	var editor: Node = ROSTER_EDITOR.new()
 	editor.set("roster_name", roster_name)
 	editor.connect("saved", _refresh_roster_table)
@@ -762,7 +765,22 @@ func _open_roster_editor(roster_name: String) -> void:
 
 func _on_editor_closed() -> void:
 	_editor = null
+	_set_own_corners_visible(true)
 	_refresh_roster_table()
+
+
+## Показать/скрыть уголки всех панелей этого экрана (рекурсивно по дереву):
+## редактор ростера — полноэкранный оверлей, его фон не закрывает top_level-
+## уголки панелей экрана «Армии», поэтому на время редактора они скрываются.
+func _set_own_corners_visible(show_corners: bool) -> void:
+	_apply_corners_visible(self, show_corners)
+
+
+func _apply_corners_visible(node: Node, show_corners: bool) -> void:
+	if node.has_method("set_corners_visible"):
+		node.set_corners_visible(show_corners)
+	for child in node.get_children():
+		_apply_corners_visible(child, show_corners)
 
 
 ## Иконка стороны для ячейки «СТОРОНА»: плейсхолдер флага FLAG_W×FLAG_H —
