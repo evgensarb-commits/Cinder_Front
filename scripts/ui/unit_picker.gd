@@ -327,7 +327,6 @@ func _build_right_block() -> Control:
 	_in_roster_label.text = "В ростере: %d" % in_roster_count
 	_in_roster_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_in_roster_label)
-	UISkin.add_scanlines_clipped(panel, 0.6)
 	return block
 
 
@@ -507,7 +506,6 @@ func _make_card(base_id: String) -> Button:
 	price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	price_label.add_theme_font_size_override("font_size", CARD_PRICE_FONT_SIZE)
 	content.add_child(price_label)
-	UISkin.add_scanlines_clipped(button, 0.6)
 	return button
 
 
