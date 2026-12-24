@@ -250,7 +250,7 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.set_column_expand(4, true)
 	_roster_table.set_column_expand_ratio(4, 2)
 	for col in range(_roster_table.columns):
-		_roster_table.set_column_horizontal_alignment(col, HORIZONTAL_ALIGNMENT_CENTER)
+		_roster_table.set_column_title_alignment(col, HORIZONTAL_ALIGNMENT_CENTER)
 	_roster_table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roster_table.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_roster_table.item_selected.connect(_on_roster_table_selected)
@@ -528,6 +528,8 @@ func _refresh_roster_table() -> void:
 		var limit := int(summary.get("limit", 0))
 		var spent := int(summary.get("spent", 0))
 		var item := _roster_table.create_item(root)
+		for col in range(_roster_table.columns):
+			item.set_text_alignment(col, HORIZONTAL_ALIGNMENT_CENTER)
 		item.set_text(0, "")
 		item.set_icon(0, _side_icon(side))
 		item.set_icon_max_width(0, FLAG_W)
