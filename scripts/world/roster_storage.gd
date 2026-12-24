@@ -2,8 +2,9 @@ class_name RosterStorage
 extends RefCounted
 ## Сохранение/загрузка ростера ArmyRoster в JSON-файл в user://rosters.
 ##
-## Формат файла: {"name", "limit", "player", "enemy"}; player/enemy — массивы
-## записей стороны ({"base_id": String, "loadout": Dictionary}).
+## Формат файла: {"name", "limit", "alliance", "side", "kind", "player", "enemy"};
+## alliance/side/kind — альянс, сторона и тип подразделения ростера;
+## player/enemy — массивы записей стороны ({"base_id": String, "loadout": Dictionary}).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
@@ -40,6 +41,9 @@ static func save(name: String) -> bool:
 	var data := {
 		"name": name,
 		"limit": ARMY_ROSTER.limit,
+		"alliance": ARMY_ROSTER.roster_alliance,
+		"side": ARMY_ROSTER.roster_side,
+		"kind": ARMY_ROSTER.roster_kind,
 		"player": ARMY_ROSTER.player_entries,
 		"enemy": ARMY_ROSTER.enemy_entries,
 	}
@@ -64,11 +68,21 @@ static func load_into(name: String) -> bool:
 		return false
 	var data: Dictionary = parsed
 	var raw_limit: Variant = data.get("limit", null)
+	var raw_alliance: Variant = data.get("alliance", null)
+	var raw_side: Variant = data.get("side", null)
+	var raw_kind: Variant = data.get("kind", null)
 	var player: Array = _entries_of(data.get("player", []))
 	var enemy: Array = _entries_of(data.get("enemy", []))
 	ARMY_ROSTER.reset()
 	if typeof(raw_limit) == TYPE_INT or typeof(raw_limit) == TYPE_FLOAT:
 		ARMY_ROSTER.limit = int(raw_limit)
+	# Нет поля — текущие значения ArmyRoster не меняются.
+	if typeof(raw_alliance) == TYPE_STRING:
+		ARMY_ROSTER.roster_alliance = str(raw_alliance)
+	if typeof(raw_side) == TYPE_STRING:
+		ARMY_ROSTER.roster_side = str(raw_side)
+	if typeof(raw_kind) == TYPE_STRING:
+		ARMY_ROSTER.roster_kind = str(raw_kind)
 	for entry in player:
 		ARMY_ROSTER.player_entries.append(entry)
 	for entry in enemy:
@@ -77,9 +91,11 @@ static func load_into(name: String) -> bool:
 
 
 ## Прочитать сводку файла ростера БЕЗ изменения текущего ArmyRoster:
-## {"name": String (поле "name" файла), "side": int (пока всегда 0 — ростер
-## описывает обе стороны сразу), "limit": int, "spent": int (сумма цен отрядов
-## ОБЕИХ сторон: RosterLoadout.cost по закачкам + карточка отряда)}.
+## {"name": String (поле "name" файла), "alliance": String, "side": String
+## (код стороны), "kind": String (код типа подразделения), "limit": int,
+## "spent": int (сумма цен отрядов ОБЕИХ сторон: RosterLoadout.cost по
+## закачкам + карточка отряда)}. Нет полей alliance/side/kind — значения по
+## умолчанию "kasr" / "nsr_joint" / "mixed".
 ## Пусто — файла нет или он не читается как JSON-словарь.
 static func read_summary(name: String) -> Dictionary:
 	var path := path_for(name)
@@ -98,9 +114,17 @@ static func read_summary(name: String) -> Dictionary:
 		spent += _entry_cost(entry, weapons)
 	var raw_limit: Variant = data.get("limit", 0)
 	var limit := int(raw_limit) if (typeof(raw_limit) == TYPE_INT or typeof(raw_limit) == TYPE_FLOAT) else 0
+	var raw_alliance: Variant = data.get("alliance", null)
+	var raw_side: Variant = data.get("side", null)
+	var raw_kind: Variant = data.get("kind", null)
+	var alliance := str(raw_alliance) if typeof(raw_alliance) == TYPE_STRING else "kasr"
+	var side_code := str(raw_side) if typeof(raw_side) == TYPE_STRING else "nsr_joint"
+	var kind := str(raw_kind) if typeof(raw_kind) == TYPE_STRING else "mixed"
 	return {
 		"name": str(data.get("name", "")),
-		"side": 0,
+		"alliance": alliance,
+		"side": side_code,
+		"kind": kind,
 		"limit": limit,
 		"spent": spent,
 	}

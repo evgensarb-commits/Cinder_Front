@@ -15,6 +15,13 @@ const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 
 ## Лимит очков на сторону (общий на игрока и врага).
 static var limit: int = 5000
+## Альянс ростера: "kasr" (КАСР) или "allies" (Союзники).
+static var roster_alliance: String = "kasr"
+## Сторона ростера (код из окна создания; по умолчанию — объединённое
+## подразделение НСР).
+static var roster_side: String = "nsr_joint"
+## Тип подразделения: "mixed" | "motor" | "mech" | "armor" | "support".
+static var roster_kind: String = "mixed"
 ## Отряды игрока: [{"base_id": String, "loadout": Dictionary}].
 static var player_entries: Array[Dictionary] = []
 ## Отряды врага: [{"base_id": String, "loadout": Dictionary}].
@@ -27,10 +34,18 @@ const DEFAULT_SQUADS := 4
 # СТОРОНЫ
 # ==========================================================================
 
-## Очистить обе стороны ростера. Лимит очков (limit) не меняется.
+## Очистить обе стороны ростера. Лимит очков (limit), альянс, сторона и тип
+## подразделения не меняются.
 static func reset() -> void:
 	player_entries.clear()
 	enemy_entries.clear()
+
+
+## Записать альянс, сторону и тип подразделения ростера (окно создания).
+static func set_identity(alliance: String, side: String, kind: String) -> void:
+	roster_alliance = alliance
+	roster_side = side
+	roster_kind = kind
 
 
 ## Записи стороны ростера. side — ReinforcementController.SIDE_PLAYER (0) —

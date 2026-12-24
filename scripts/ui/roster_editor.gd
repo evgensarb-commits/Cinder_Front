@@ -3,8 +3,9 @@ extends Control
 ## Оверлей редактора одного ростера (открывается из экрана «Армии»).
 ##
 ## Полноэкранное затемнение + панель по центру 900×600 с прежними элементами
-## сборки: лимит очков (ArmyRoster.limit), вкладки сторон ШВАРЦВАЛЬДЕН /
-## ПРОПАТРИЯ, список отрядов строками «<название> — <цена>», счётчик
+## сборки: лимит очков (ArmyRoster.limit), вкладки сторон по альянсу ростера
+## (КАСР — ШВАРЦВАЛЬДЕН / ПРОПАТРИЯ, Союзники — наоборот), список отрядов
+## строками «<название> — <цена>», счётчик
 ## «<потрачено> / <лимит>» и кнопки ДОБАВИТЬ ОТРЯД / УДАЛИТЬ / ЗАКАЧКА...
 ##
 ## «СОХРАНИТЬ» пишет ArmyRoster в файл (RosterStorage.save) и шлёт сигнал saved.
@@ -18,9 +19,6 @@ const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.g
 
 const SIDE_PLAYER := 0
 const SIDE_ENEMY := 1
-const SIDE_TITLES := ["ШВАРЦВАЛЬДЕН", "ПРОПАТРИЯ"]
-## Пока в игре два отряда: по одному доступному типу на сторону.
-const SIDE_SQUAD_IDS := ["squad_nsr_rifle", "propatria_rifle_squad"]
 ## Названия отрядов для списка (id карточки -> название).
 const SQUAD_TITLES := {
 	"squad_nsr_rifle": "Стрелковое отделение НСР",
@@ -158,11 +156,12 @@ func _build_sides_panel() -> PanelContainer:
 	_tabs = TabContainer.new()
 	_tabs.name = "SideTabs"
 	_tabs.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var titles := _side_titles()
 	for side in [SIDE_PLAYER, SIDE_ENEMY]:
 		var page := VBoxContainer.new()
 		page.name = "SideTab%d" % side
 		_tabs.add_child(page)
-		_tabs.set_tab_title(side, SIDE_TITLES[side])
+		_tabs.set_tab_title(side, str(titles[side]))
 	_tabs.current_tab = SIDE_PLAYER
 	_tabs.tab_changed.connect(_on_tab_changed)
 	box.add_child(_tabs)
@@ -226,7 +225,7 @@ func _make_button(text: String) -> Button:
 # ==========================================================================
 
 func _on_tab_changed(tab: int) -> void:
-	if tab < 0 or tab >= SIDE_TITLES.size() or tab == _side:
+	if tab < SIDE_PLAYER or tab > SIDE_ENEMY or tab == _side:
 		return
 	_side = tab
 	_selected_index = -1
@@ -270,9 +269,12 @@ func _on_squad_selected(index: int) -> void:
 	_update_buttons()
 
 
-## Можно ли добавить отряд стороны: total_cost стороны + цена нового <= limit.
+## Можно ли добавить отряд стороны: у стороны есть доступный отряд и
+## total_cost стороны + цена нового <= limit. Для сторон без отрядов — нельзя.
 func _can_add_squad() -> bool:
-	var base_id: String = SIDE_SQUAD_IDS[_side]
+	var base_id := _side_squad_id(_side)
+	if base_id.is_empty():
+		return false
 	var loadout := ROSTER_LOADOUT.default_loadout(base_id)
 	var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
 	return ARMY_ROSTER.total_cost(_side, _weapons) + price <= ARMY_ROSTER.limit
@@ -285,7 +287,7 @@ func _can_add_squad() -> bool:
 func _on_add_pressed() -> void:
 	if not _can_add_squad():
 		return
-	var base_id: String = SIDE_SQUAD_IDS[_side]
+	var base_id := _side_squad_id(_side)
 	var entries := ARMY_ROSTER.entries(_side)
 	entries.append({
 		"base_id": base_id,
@@ -363,3 +365,28 @@ func _unhandled_input(event: InputEvent) -> void:
 func _squad_title(base_id: String) -> String:
 	var title: Variant = SQUAD_TITLES.get(base_id, base_id)
 	return str(title)
+
+
+## Заголовки вкладок сторон по альянсу ростера: вкладка игрока — его альянс,
+## вкладка врага — противоположный (КАСР → ШВАРЦВАЛЬДЕН / ПРОПАТРИЯ,
+## Союзники → ПРОПАТРИЯ / ШВАРЦВАЛЬДЕН).
+func _side_titles() -> Array:
+	if ARMY_ROSTER.roster_alliance == "allies":
+		return ["ПРОПАТРИЯ", "ШВАРЦВАЛЬДЕН"]
+	return ["ШВАРЦВАЛЬДЕН", "ПРОПАТРИЯ"]
+
+
+## Доступный отряд стороны. Игроку — по стороне ростера (ARMY_ROSTER.roster_side:
+## nsr/nsr_joint → НСР, propatria/allies_joint → Пропатрия, иначе отрядов нет);
+## врагу — из отрядов противоположного альянса (kasr → Пропатрия, allies → НСР).
+## "" — у стороны нет доступных отрядов.
+func _side_squad_id(side: int) -> String:
+	if side == SIDE_ENEMY:
+		if ARMY_ROSTER.roster_alliance == "allies":
+			return "squad_nsr_rifle"
+		return "propatria_rifle_squad"
+	if ARMY_ROSTER.roster_side == "nsr" or ARMY_ROSTER.roster_side == "nsr_joint":
+		return "squad_nsr_rifle"
+	if ARMY_ROSTER.roster_side == "propatria" or ARMY_ROSTER.roster_side == "allies_joint":
+		return "propatria_rifle_squad"
+	return ""

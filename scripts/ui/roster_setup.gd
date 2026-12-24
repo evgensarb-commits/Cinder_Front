@@ -12,9 +12,10 @@ extends Control
 ## MODE_ARMIES: открывается оверлеем из главного меню (main_menu.gd). Слева —
 ## панель «РОСТЕРЫ» (список файлов RosterStorage + кнопки АРСЕНАЛ, СОЗДАТЬ,
 ## РЕДАКТИРОВАТЬ, УДАЛИТЬ), справа — таблица ростеров (Tree с колонками
-## СТОРОНА / РОСТЕР / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ). Редактор ростера —
-## отдельный оверлей (roster_editor.gd), открываемый по РЕДАКТИРОВАТЬ /
-## СОЗДАТЬ / двойному клику; «НАЗАД» просто закрывает экран.
+## СТОРОНА / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ). «СОЗДАТЬ» открывает
+## окно создания ростера (roster_create_dialog.gd), после него — редактор.
+## Редактор ростера — отдельный оверлей (roster_editor.gd), открываемый по
+## РЕДАКТИРОВАТЬ / двойному клику; «НАЗАД» просто закрывает экран.
 ##
 ## Отряды для добавления — по одному типу на сторону (в игре пока два отряда).
 
@@ -29,15 +30,14 @@ const MAP_SETUP_SCENE := "res://scenes/ui/skirmish_setup.tscn"
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
 const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
 const ROSTER_EDITOR := preload("res://scripts/ui/roster_editor.gd")
+const ROSTER_CREATE_DIALOG := preload("res://scripts/ui/roster_create_dialog.gd")
 ## Имя ростера по умолчанию при создании (далее «Новый ростер 2», …).
 const DEFAULT_ROSTER_NAME := "Новый ростер"
 
 const SIDE_PLAYER := 0
 const SIDE_ENEMY := 1
 const SIDE_TITLES := ["ШВАРЦВАЛЬДЕН", "ПРОПАТРИЯ"]
-## Названия сторон для подсказки в таблице ростеров.
-const SIDE_NAMES := ["Шварцвальден", "Пропатрия"]
-## Цвета сторон для плейсхолдера флага в колонке «СТОРОНА».
+## Цвета сторон для плейсхолдера флага в колонке «СТОРОНА»:
 const SIDE_COLORS := [Color(0.36, 0.42, 0.28), Color(0.42, 0.28, 0.20)]
 ## Размер картинки-плейсхолдера флага (пропорции флага 8:5).
 const FLAG_W := 64
@@ -74,8 +74,10 @@ var _roster_list: ItemList = null
 var _roster_table: Tree = null
 var _edit_button: Button = null
 var _delete_button: Button = null
-## Открытый редактор ростера (MODE_ARMIES) и кэш иконок сторон.
+## Открытый редактор ростера (MODE_ARMIES), окно создания ростера и кэш
+## иконок сторон по коду стороны.
 var _editor: Node = null
+var _create_dialog: Node = null
 var _side_icons: Dictionary = {}
 ## Защита от рекурсии при синхронном выделении списка ростеров и таблицы.
 var _syncing_selection := false
@@ -212,7 +214,7 @@ func _build_rosters_panel() -> PanelContainer:
 
 
 ## Правая панель (MODE_ARMIES): таблица ростеров «RosterTable» — Tree с
-## колонками СТОРОНА / РОСТЕР / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ.
+## колонками СТОРОНА / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ.
 func _build_roster_table_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "RosterTablePanel"
@@ -229,26 +231,29 @@ func _build_roster_table_panel() -> PanelContainer:
 
 	_roster_table = Tree.new()
 	_roster_table.name = "RosterTable"
-	_roster_table.columns = 5
+	_roster_table.columns = 6
 	_roster_table.column_titles_visible = true
 	_roster_table.hide_root = true
 	# Клик в любом месте строки выделяет всю строку (а не одну ячейку).
 	_roster_table.select_mode = Tree.SELECT_ROW
 	_roster_table.set_column_title(0, "СТОРОНА")
 	_roster_table.set_column_title(1, "РОСТЕР")
-	_roster_table.set_column_title(2, "ТИП")
-	_roster_table.set_column_title(3, "ОЧКИ")
-	_roster_table.set_column_title(4, "РАСПРЕДЕЛЕНИЕ")
+	_roster_table.set_column_title(2, "АЛЬЯНС")
+	_roster_table.set_column_title(3, "ТИП")
+	_roster_table.set_column_title(4, "ОЧКИ")
+	_roster_table.set_column_title(5, "РАСПРЕДЕЛЕНИЕ")
 	_roster_table.set_column_expand(0, false)
 	_roster_table.set_column_custom_minimum_width(0, FLAG_W + 24)
 	_roster_table.set_column_expand(1, true)
 	_roster_table.set_column_expand_ratio(1, 2)
 	_roster_table.set_column_expand(2, false)
-	_roster_table.set_column_custom_minimum_width(2, 120)
+	_roster_table.set_column_custom_minimum_width(2, 100)
 	_roster_table.set_column_expand(3, false)
-	_roster_table.set_column_custom_minimum_width(3, 130)
-	_roster_table.set_column_expand(4, true)
-	_roster_table.set_column_expand_ratio(4, 2)
+	_roster_table.set_column_custom_minimum_width(3, 140)
+	_roster_table.set_column_expand(4, false)
+	_roster_table.set_column_custom_minimum_width(4, 130)
+	_roster_table.set_column_expand(5, true)
+	_roster_table.set_column_expand_ratio(5, 2)
 	for col in range(_roster_table.columns):
 		_roster_table.set_column_title_alignment(col, HORIZONTAL_ALIGNMENT_CENTER)
 	_roster_table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -510,10 +515,10 @@ func _refresh_roster_list() -> void:
 
 
 ## Перестроить таблицу ростеров: по строке на файл RosterStorage.
-## СТОРОНА — плейсхолдер флага стороны (пока side всегда 0 → Шварцвальден);
-## РОСТЕР — поле "name" файла (иначе имя файла); ТИП — «Смешанный»;
-## ОЧКИ — «<spent> / <limit>»; РАСПРЕДЕЛЕНИЕ — «0/<spent>/0/0/0/0/0».
-## item_metadata: имя файла ростера.
+## СТОРОНА — иконка-флаг стороны (цвет по side-коду) и подсказка с названием
+## стороны; РОСТЕР — поле "name" файла (иначе имя файла); АЛЬЯНС — название
+## альянса; ТИП — название типа подразделения; ОЧКИ — «<spent> / <limit>»;
+## РАСПРЕДЕЛЕНИЕ — «0/<spent>/0/0/0/0/0». item_metadata: имя файла ростера.
 func _refresh_roster_table() -> void:
 	if _roster_table == null or not is_instance_valid(_roster_table):
 		return
@@ -521,7 +526,9 @@ func _refresh_roster_table() -> void:
 	var root := _roster_table.create_item()
 	for file_name in ROSTER_STORAGE.list_names():
 		var summary := ROSTER_STORAGE.read_summary(file_name)
-		var side := int(summary.get("side", 0))
+		var alliance := str(summary.get("alliance", "kasr"))
+		var side_code := str(summary.get("side", "nsr_joint"))
+		var kind := str(summary.get("kind", "mixed"))
 		var display_name := str(summary.get("name", ""))
 		if display_name.is_empty():
 			display_name = file_name
@@ -531,13 +538,14 @@ func _refresh_roster_table() -> void:
 		for col in range(_roster_table.columns):
 			item.set_text_alignment(col, HORIZONTAL_ALIGNMENT_CENTER)
 		item.set_text(0, "")
-		item.set_icon(0, _side_icon(side))
+		item.set_icon(0, _side_icon(side_code))
 		item.set_icon_max_width(0, FLAG_W)
-		item.set_tooltip_text(0, _side_name(side))
+		item.set_tooltip_text(0, ROSTER_CREATE_DIALOG.side_title(alliance, side_code))
 		item.set_text(1, display_name)
-		item.set_text(2, "Смешанный")
-		item.set_text(3, "%d / %d" % [spent, limit])
-		item.set_text(4, "0/%d/0/0/0/0/0" % spent)
+		item.set_text(2, ROSTER_CREATE_DIALOG.alliance_title(alliance))
+		item.set_text(3, ROSTER_CREATE_DIALOG.kind_title(kind))
+		item.set_text(4, "%d / %d" % [spent, limit])
+		item.set_text(5, "0/%d/0/0/0/0/0" % spent)
 		item.set_metadata(0, file_name)
 	_restore_roster_selection()
 
@@ -670,18 +678,42 @@ func _unique_roster_name() -> String:
 	return candidate
 
 
-## «СОЗДАТЬ»: новый пустой ростер «Новый ростер» (с номером, если занято),
-## сразу сохранить его в файл и открыть редактор.
+## «СОЗДАТЬ»: открыть окно создания ростера (имя, альянс, сторона, тип).
 func _on_roster_create_pressed() -> void:
-	var roster_name := _unique_roster_name()
+	if _create_dialog != null and is_instance_valid(_create_dialog):
+		return
+	var dialog: Node = ROSTER_CREATE_DIALOG.new()
+	dialog.connect("confirmed", _on_roster_created)
+	dialog.connect("cancelled", _on_roster_create_cancelled)
+	dialog.tree_exited.connect(_on_create_dialog_closed)
+	_create_dialog = dialog
+	add_child(dialog)
+
+
+func _on_create_dialog_closed() -> void:
+	_create_dialog = null
+
+
+## Отмена в окне создания: ничего не меняем и не обновляем.
+func _on_roster_create_cancelled() -> void:
+	pass
+
+
+## Новый ростер из окна создания: пустое имя — «Новый ростер» (с номером, если
+## занято), записать альянс/сторону/тип, сохранить файл и открыть редактор.
+func _on_roster_created(alliance: String, side: String, kind: String, roster_name: String) -> void:
+	var final_name := roster_name.strip_edges()
+	if final_name.is_empty():
+		final_name = _unique_roster_name()
 	ARMY_ROSTER.reset()
 	ARMY_ROSTER.limit = 5000
-	_roster_name = roster_name
-	if not ROSTER_STORAGE.save(roster_name):
+	ARMY_ROSTER.set_identity(alliance, side, kind)
+	_roster_name = final_name
+	if not ROSTER_STORAGE.save(final_name):
 		return
 	_refresh_roster_list()
 	_refresh_roster_table()
-	_open_roster_editor(roster_name)
+	_open_roster_editor(final_name)
 
 
 ## «РЕДАКТИРОВАТЬ» / двойной клик: загрузить выбранный ростер и открыть редактор.
@@ -734,22 +766,27 @@ func _on_editor_closed() -> void:
 
 
 ## Иконка стороны для ячейки «СТОРОНА»: плейсхолдер флага FLAG_W×FLAG_H —
-## тёмная окантовка 2 px, светлая рамка 2 px, внутри цвет стороны.
-func _side_icon(side: int) -> Texture2D:
-	var index := clampi(side, 0, SIDE_COLORS.size() - 1)
-	if not _side_icons.has(index):
+## тёмная окантовка 2 px, светлая рамка 2 px, внутри цвет стороны по side-коду.
+func _side_icon(side_code: String) -> Texture2D:
+	if not _side_icons.has(side_code):
 		var image := Image.create_empty(FLAG_W, FLAG_H, false, Image.FORMAT_RGBA8)
 		image.fill(Color(0.05, 0.08, 0.06))
 		image.fill_rect(Rect2i(2, 2, FLAG_W - 4, FLAG_H - 4), Color(0.85, 1.0, 0.9))
-		image.fill_rect(Rect2i(4, 4, FLAG_W - 8, FLAG_H - 8), SIDE_COLORS[index])
-		_side_icons[index] = ImageTexture.create_from_image(image)
-	return _side_icons[index] as Texture2D
+		image.fill_rect(Rect2i(4, 4, FLAG_W - 8, FLAG_H - 8), _side_color(side_code))
+		_side_icons[side_code] = ImageTexture.create_from_image(image)
+	return _side_icons[side_code] as Texture2D
 
 
-## Название стороны для подсказки (неизвестная сторона — как у игрока).
-func _side_name(side: int) -> String:
-	var index := clampi(side, 0, SIDE_NAMES.size() - 1)
-	return SIDE_NAMES[index]
+## Цвет флага стороны по side-коду: НСР — цвет Шварцвальдена, Пропатрия — свой;
+## штурмовой корпус — тёмно-серый, наёмники — коричневый.
+func _side_color(side_code: String) -> Color:
+	if side_code == "sk":
+		return Color(0.25, 0.25, 0.27)
+	if side_code == "propatria" or side_code == "allies_joint":
+		return SIDE_COLORS[1]
+	if side_code == "mercenaries":
+		return Color(0.45, 0.35, 0.15)
+	return SIDE_COLORS[0]
 
 
 func _on_reset_pressed() -> void:
@@ -783,6 +820,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _loadout_window != null and is_instance_valid(_loadout_window):
 		return
 	if _editor != null and is_instance_valid(_editor):
+		return
+	if _create_dialog != null and is_instance_valid(_create_dialog):
 		return
 	get_viewport().set_input_as_handled()
 	_on_back_pressed()
