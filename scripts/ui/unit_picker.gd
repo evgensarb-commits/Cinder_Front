@@ -3,25 +3,28 @@ extends Control
 ## (roster_editor.gd) в стиле Wargame. Открывается кликом по строке раздела
 ## (или по «+» в ней), закрывает редактор только в пределах своего слота.
 ##
-## Разметка, три колонки и нижняя полоса:
-##   ЛЕВАЯ (300): заголовок раздела и вертикальный список КАРТОЧЕК отрядов
-##     (Button 276×64 без текста: цветной квадрат стороны 48×30, название
-##     (font_size 12) и цена «<N> очк.» (font_size 10)). Карточка, на которую
-##     не хватает очков (цена + потраченное > лимит), — disabled с текстом
-##     «не хватает очков». У выбранной карточки рамка 2 px ярко-зелёная, у
-##     остальных 1 px тусклая. base_id лежит в метаданных кнопки.
-##   ЦЕНТР (EXPAND_FILL): 3D-вьювер ВСЕГО отряда в строю. Построен программно:
-##     SubViewportContainer (stretch) + SubViewport (own_world_3d, UPDATE_ALWAYS)
-##     + WorldEnvironment (тёмно-зелёный фон, ambient 0.6) + DirectionalLight3D
-##     + SquadRoot + Camera3D (перспектива, fov 50). Бойцы — заглушки-боксы
-##     0.6×1.75×0.45 (как SOLDIER_SIZE в infantry_visual.gd) цвета стороны;
-##     строй по formation карточки (columns, spacing, rank_gap), центр строя в
-##     origin. ЛМБ-драг — вращение SquadRoot по Y, колесо — дистанция камеры
-##     ×(1 ± 0.1) в пределах [0.5×, 2×] исходной, R — сброс. Курсор захватывается
-##     только на время драга (как в army_painter.gd).
-##   ПРАВАЯ (360): название отряда (font_size 20), квадрат стороны 64×40, строки
-##     характеристик из ARMY_ROSTER._base_def(base_id), список оружия бойцов и
-##     внизу «В ростере: N» — сколько отрядов этого типа уже в ростере.
+## Разметка — три слоя поверх друг друга (не колонки):
+##   ФОН: 3D-вьювер ВСЕГО отряда в строю на весь прямоугольник панели. Построен
+##     программно: SubViewportContainer (stretch) + SubViewport (own_world_3d,
+##     UPDATE_ALWAYS) + WorldEnvironment (тёмно-зелёный фон, ambient 0.6) +
+##     DirectionalLight3D + SquadRoot + Camera3D (перспектива, fov 50). Бойцы —
+##     заглушки-боксы 0.6×1.75×0.45 (как SOLDIER_SIZE в infantry_visual.gd) цвета
+##     стороны; строй по formation карточки (columns, spacing, rank_gap), центр
+##     строя в origin. ЛМБ-драг — вращение SquadRoot по Y, колесо — дистанция
+##     камеры ×(1 ± 0.1) в пределах [0.5×, 2×] исходной, R — сброс. Курсор
+##     захватывается только на время драга (как в army_painter.gd).
+##   СЛЕВА СВЕРХУ: заголовок раздела и сетка КАРТОЧЕК отрядов в CARD_COLUMNS (3)
+##     колонки, CARD_W × CARD_H = 96×60, с вертикальной прокруткой в пределах
+##     CARDS_BLOCK_HEIGHT. Карточка — Button без текста: цветной квадрат стороны
+##     40×25 сверху по центру, название (font_size 10, не длиннее 14 символов) и
+##     цена «<N> очк.» (font_size 9). Карточка, на которую не хватает очков (цена +
+##     потраченное > лимит), — disabled с текстом «не хватает очков». У выбранной
+##     карточки рамка 2 px ярко-зелёная, у остальных 1 px тусклая. base_id лежит
+##     в метаданных кнопки.
+##   СПРАВА СВЕРХУ: карточка отряда (только чтение, мышь пропускает к вьюверу) —
+##     название отряда (font_size 18), квадрат стороны 64×40, строки характеристик
+##     из ARMY_ROSTER._base_def(base_id), список оружия бойцов и внизу «В ростере:
+##     N» — сколько отрядов этого типа уже в ростере.
 ## Внизу справа: [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ДОБАВИТЬ» шлёт picked(base_id)
 ## и закрывается (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют
 ## cancelled и закрываются. Начальный выбор — первая доступная карточка.
@@ -42,20 +45,26 @@ signal cancelled
 const SIDE_PLAYER := 0
 ## Цвета сторон: Шварцвальден — цвет НСР, Пропатрия — свой (как в roster_setup.gd).
 const SIDE_COLORS := [Color(0.36, 0.42, 0.28), Color(0.42, 0.28, 0.20)]
-## Плейсхолдер-«изображение» стороны: в карточке 48×30, в правой колонке 64×40.
-const CARD_ICON_W := 48
-const CARD_ICON_H := 30
+## Плейсхолдер-«изображение» стороны: в карточке 40×25, в правой панели 64×40.
+const CARD_ICON_W := 40
+const CARD_ICON_H := 25
 const FLAG_W := 64
 const FLAG_H := 40
-## Колонки и карточка списка.
-const LEFT_WIDTH := 300
+## Сетка карточек в левом верхнем углу: 3 колонки, карточка 96×60, зазор 6.
+const CARD_COLUMNS := 3
+const CARD_W := 96
+const CARD_H := 60
+const CARD_GAP := 6
+## Ширина блока карточек с отступами по 12 px слева и справа от сетки.
+const CARDS_BLOCK_WIDTH := CARD_COLUMNS * CARD_W + (CARD_COLUMNS - 1) * CARD_GAP + 24
+const CARDS_BLOCK_HEIGHT := 300
+## Правая панель характеристик: ширина и высота блока.
 const RIGHT_WIDTH := 360
-const CARD_W := 276
-const CARD_H := 64
-const CARD_NAME_FONT_SIZE := 12
-const CARD_PRICE_FONT_SIZE := 10
+const RIGHT_BLOCK_HEIGHT := 420
+const CARD_NAME_FONT_SIZE := 10
+const CARD_PRICE_FONT_SIZE := 9
 const SECTION_TITLE_FONT_SIZE := 16
-const TITLE_FONT_SIZE := 20
+const TITLE_FONT_SIZE := 18
 ## Подложки и рамки карточек: выбранная — 2 px ярко-зелёная, прочие — 1 px тусклая.
 const CARD_BG := Color(0.0, 0.05, 0.02, 0.72)
 const CARD_BG_HOVER := Color(0.06, 0.16, 0.09, 0.82)
@@ -72,8 +81,10 @@ const VIEWER_AMBIENT_ENERGY := 0.6
 const LIGHT_ROTATION_DEGREES := Vector3(-45.0, -35.0, 0.0)
 const LIGHT_ENERGY := 1.0
 const CAMERA_FOV := 50.0
-## Камера смотрит на центр строя на высоте 0.9; дистанция зависит от размера строя:
-## max(6.0, 1.3 * max(width, depth) + 4.0); позиция = центр + (0, dist*0.45, -dist).
+## Камера смотрит на центр строя на высоте 0.9; дистанция зависит от размера строя
+## и роста бойцов: max(6.0, 1.3 * max(width, depth, SOLDIER_SIZE.y * 2.0) + 4.0),
+## чтобы отряд занимал по высоте около 60 % вьювера. Позиция = центр +
+## (0, dist*0.45, -dist).
 const CAMERA_TARGET_Y := 0.9
 const CAMERA_DIST_MIN := 6.0
 const CAMERA_DIST_SPAN := 1.3
@@ -106,7 +117,11 @@ var squad_titles: Dictionary = {}
 var in_roster_count: int = 0
 var in_roster_counts: Dictionary = {}
 
-var _cards_box: VBoxContainer = null
+var _cards_grid: GridContainer = null
+## Блок карточек (левый верхний) и ряд кнопок (правый нижний): мышь над ними
+## не вращает отряд, а доходит до карточек и кнопок.
+var _cards_block: Control = null
+var _buttons_row: HBoxContainer = null
 ## Карточки списка: base_id -> Button.
 var _card_buttons: Dictionary = {}
 ## base_id отрядов, на которые не хватает очков (карточка disabled).
@@ -156,133 +171,167 @@ func _build_ui() -> void:
 	# Панель встроена под строку раздела: уголки рамок этой панели не нужны.
 	set_meta("no_corners", true)
 
-	# Корневой узел панели — один VBoxContainer на весь её прямоугольник.
-	var box := VBoxContainer.new()
-	box.name = "RootBox"
-	box.add_theme_constant_override("separation", 12)
-	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(box)
-
-	# Отступы содержимого от краёв панели — 8 px.
-	var margin := _make_margin(8)
-	margin.name = "Margin"
-	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_child(margin)
-
-	var content := VBoxContainer.new()
-	content.name = "ContentBox"
-	content.add_theme_constant_override("separation", 12)
-	margin.add_child(content)
-
-	var columns := HBoxContainer.new()
-	columns.name = "Columns"
-	columns.add_theme_constant_override("separation", 12)
-	columns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content.add_child(columns)
-
-	columns.add_child(_build_left_column())
-	# Центр: обычный Control-держатель (его минимальный размер 0, поэтому
-	# SubViewportContainer не раздвигает колонки своим размером вьюпорта),
-	# вьювер растянут по нему якорями.
-	var viewer_holder := Control.new()
-	viewer_holder.name = "ViewerHolder"
-	viewer_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	viewer_holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	viewer_holder.clip_contents = true
-	viewer_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	columns.add_child(viewer_holder)
+	# Слои поверх друг друга (не колонки): фон — 3D-вид на весь прямоугольник
+	# панели, поверх него — сетка карточек слева сверху, карточка отряда справа
+	# сверху и ряд кнопок справа снизу.
 	var viewer := _build_viewer()
 	viewer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	viewer_holder.add_child(viewer)
-	columns.add_child(_build_right_column())
+	add_child(viewer)
 
-	var buttons := HBoxContainer.new()
-	buttons.name = "ButtonsRow"
-	buttons.alignment = BoxContainer.ALIGNMENT_END
-	buttons.add_theme_constant_override("separation", 12)
+	_cards_block = _build_cards_block()
+	add_child(_cards_block)
+
+	add_child(_build_right_block())
+
+	_buttons_row = HBoxContainer.new()
+	_buttons_row.name = "ButtonsRow"
+	_buttons_row.alignment = BoxContainer.ALIGNMENT_END
+	_buttons_row.add_theme_constant_override("separation", 12)
+	_buttons_row.anchor_left = 1.0
+	_buttons_row.anchor_top = 1.0
+	_buttons_row.anchor_right = 1.0
+	_buttons_row.anchor_bottom = 1.0
+	_buttons_row.offset_left = -320.0
+	_buttons_row.offset_top = -48.0
+	_buttons_row.offset_right = -12.0
+	_buttons_row.offset_bottom = -12.0
+	_buttons_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_buttons_row)
+
 	var cancel_button := Button.new()
 	cancel_button.name = "CancelButton"
 	cancel_button.text = "ЗАКРЫТЬ"
 	cancel_button.pressed.connect(_on_cancel_pressed)
-	buttons.add_child(cancel_button)
+	_buttons_row.add_child(cancel_button)
 	var add_button := Button.new()
 	add_button.name = "AddButton"
 	add_button.text = "ДОБАВИТЬ В РОСТЕР"
 	add_button.pressed.connect(_on_add_pressed)
-	buttons.add_child(add_button)
-	content.add_child(buttons)
+	_buttons_row.add_child(add_button)
 
 
-## Левая колонка: заголовок раздела и список карточек отрядов.
-func _build_left_column() -> PanelContainer:
-	var panel := PanelContainer.new()
-	panel.name = "LeftPanel"
-	panel.custom_minimum_size = Vector2(LEFT_WIDTH, 0)
-	panel.set_meta("no_corners", true)
+## Левый верхний блок: заголовок раздела и сетка карточек отрядов в
+## CARD_COLUMNS колонок с вертикальной прокруткой. Стоит поверх 3D-вида;
+## карточки — кнопки, клики мимо них уходят в ScrollContainer.
+func _build_cards_block() -> Control:
+	var block := Control.new()
+	block.name = "CardsBlock"
+	block.anchor_left = 0.0
+	block.anchor_top = 0.0
+	block.anchor_right = 0.0
+	block.anchor_bottom = 0.0
+	block.offset_left = 12.0
+	block.offset_top = 12.0
+	block.offset_right = CARDS_BLOCK_WIDTH + 12.0
+	block.offset_bottom = CARDS_BLOCK_HEIGHT + 12.0
+	block.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	# Отступы 12 слева/сверху/снизу; справа 0 — 12 px блока остаются под
+	# вертикальную полосу прокрутки, чтобы сетка 3×96 не сжималась.
 	var inner := _make_margin(12)
-	panel.add_child(inner)
+	inner.name = "CardsMargin"
+	inner.add_theme_constant_override("margin_right", 0)
+	inner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	block.add_child(inner)
+
 	var box := VBoxContainer.new()
-	box.name = "LeftBox"
+	box.name = "CardsBox"
 	box.add_theme_constant_override("separation", 8)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	inner.add_child(box)
+
 	var label := Label.new()
 	label.name = "SectionTitleLabel"
 	label.text = section_title
 	label.clip_text = true
 	label.add_theme_font_size_override("font_size", SECTION_TITLE_FONT_SIZE)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(label)
+
 	var scroll := ScrollContainer.new()
 	scroll.name = "CardsScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Прокрутка только вертикальная: сетка карточек по ширине блока.
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	box.add_child(scroll)
-	_cards_box = VBoxContainer.new()
-	_cards_box.name = "CardsBox"
-	_cards_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_cards_box.add_theme_constant_override("separation", 8)
-	scroll.add_child(_cards_box)
-	return panel
+
+	_cards_grid = GridContainer.new()
+	_cards_grid.name = "CardsGrid"
+	_cards_grid.columns = CARD_COLUMNS
+	_cards_grid.add_theme_constant_override("h_separation", CARD_GAP)
+	_cards_grid.add_theme_constant_override("v_separation", CARD_GAP)
+	_cards_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cards_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	scroll.add_child(_cards_grid)
+	return block
 
 
-## Правая колонка: карточка юнита — название, изображение, строки характеристик,
-## список оружия и «В ростере: N».
-func _build_right_column() -> PanelContainer:
+## Правая верхняя панель: карточка юнита — название, квадрат стороны, строки
+## характеристик, список оружия и «В ростере: N». Только чтение: мышь
+## пропускает к вьюверу (mouse_filter IGNORE у контейнеров и Label).
+func _build_right_block() -> Control:
+	var block := Control.new()
+	block.name = "RightBlock"
+	block.anchor_left = 1.0
+	block.anchor_top = 0.0
+	block.anchor_right = 1.0
+	block.anchor_bottom = 0.0
+	block.offset_left = -(RIGHT_WIDTH + 12.0)
+	block.offset_top = 12.0
+	block.offset_right = -12.0
+	block.offset_bottom = RIGHT_BLOCK_HEIGHT + 12.0
+	block.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
 	var panel := PanelContainer.new()
 	panel.name = "RightPanel"
-	panel.custom_minimum_size = Vector2(RIGHT_WIDTH, 0)
 	panel.set_meta("no_corners", true)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	block.add_child(panel)
+
 	var inner := _make_margin(12)
+	inner.name = "RightMargin"
 	panel.add_child(inner)
+
 	var box := VBoxContainer.new()
 	box.name = "RightBox"
 	box.add_theme_constant_override("separation", 8)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	inner.add_child(box)
+
 	_title_label = Label.new()
 	_title_label.name = "SquadTitleLabel"
 	_title_label.add_theme_font_size_override("font_size", TITLE_FONT_SIZE)
 	_title_label.clip_text = true
+	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_title_label)
+
 	var side_image := TextureRect.new()
 	side_image.name = "SideImage"
 	side_image.custom_minimum_size = Vector2(FLAG_W, FLAG_H)
 	side_image.texture = _side_texture(FLAG_W, FLAG_H)
 	side_image.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	side_image.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(side_image)
+
 	_card_box = VBoxContainer.new()
 	_card_box.name = "CardBox"
 	_card_box.add_theme_constant_override("separation", 4)
 	_card_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_card_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_card_box)
+
 	_in_roster_label = Label.new()
 	_in_roster_label.name = "InRosterLabel"
 	_in_roster_label.text = "В ростере: %d" % in_roster_count
+	_in_roster_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_in_roster_label)
-	return panel
+	return block
 
 
-## Центр: вьювер ВСЕГО отряда в строю — SubViewportContainer + собственный мир.
+## Фон панели: вьювер ВСЕГО отряда в строю — SubViewportContainer + собственный
+## мир. Занимает весь прямоугольник панели (первый ребёнок, PRESET_FULL_RECT).
 func _build_viewer() -> SubViewportContainer:
 	var container := SubViewportContainer.new()
 	container.name = "ViewerContainer"
@@ -346,6 +395,8 @@ func _make_margin(padding: int) -> MarginContainer:
 	margin.add_theme_constant_override("margin_top", padding)
 	margin.add_theme_constant_override("margin_right", padding)
 	margin.add_theme_constant_override("margin_bottom", padding)
+	# Контейнеры панелей только оформление: мышь они не ловят.
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return margin
 
 
@@ -354,6 +405,7 @@ func _make_line(text: String) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.clip_text = true
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return label
 
 
@@ -392,18 +444,26 @@ func _card_style(selected: bool, enabled: bool, hover: bool = false) -> StyleBox
 # КАРТОЧКИ, СПИСОК И КАРТОЧКА ОТРЯДА
 # ==========================================================================
 
-## Карточка отряда: Button 276×64 без текста, внутри — квадрат стороны и два
-## Label (название, цена). base_id — в метаданных кнопки.
+## Карточка отряда: компактная Button CARD_W×CARD_H без текста, как плитка
+## Wargame. Внутри — VBoxContainer на всю кнопку: сверху по центру цветной
+## квадрат стороны CARD_ICON_W×CARD_ICON_H, под ним название (font_size 10,
+## не длиннее 14 символов), внизу цена (font_size 9). base_id — в метаданных
+## кнопки.
 func _make_card(base_id: String) -> Button:
 	var title := _squad_title(base_id)
 	var price := _squad_price(base_id)
 	var affordable: bool = price + spent_points <= limit_points
+	# В узкой карточке название сокращается: первые 13 символов + «…».
+	var card_title: String = title
+	if card_title.length() > 14:
+		card_title = card_title.substr(0, 13) + "…"
 
 	var button := Button.new()
 	button.name = "Card_%s" % base_id
 	button.text = ""
 	button.custom_minimum_size = Vector2(CARD_W, CARD_H)
-	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# Карточка держит свой размер CARD_W×CARD_H и не растягивается по сетке.
+	button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	button.tooltip_text = "%s — %d очк." % [title, price]
 	button.disabled = not affordable
 	button.set_meta("base_id", base_id)
@@ -412,60 +472,56 @@ func _make_card(base_id: String) -> Button:
 	button.add_theme_stylebox_override("pressed", _card_style(false, affordable, true))
 	button.add_theme_stylebox_override("disabled", _card_style(false, false, false))
 
-	var inside := HBoxContainer.new()
-	inside.name = "CardContent"
-	inside.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	inside.add_theme_constant_override("separation", 8)
-	inside.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	button.add_child(inside)
+	var content := VBoxContainer.new()
+	content.name = "CardContent"
+	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	content.alignment = BoxContainer.ALIGNMENT_CENTER
+	content.add_theme_constant_override("separation", 2)
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button.add_child(content)
 
 	var icon := TextureRect.new()
 	icon.name = "SideIcon"
 	icon.custom_minimum_size = Vector2(CARD_ICON_W, CARD_ICON_H)
 	icon.texture = _side_texture(CARD_ICON_W, CARD_ICON_H)
+	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	inside.add_child(icon)
-
-	var text_box := VBoxContainer.new()
-	text_box.name = "CardText"
-	text_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	text_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	text_box.add_theme_constant_override("separation", 0)
-	text_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	inside.add_child(text_box)
+	content.add_child(icon)
 
 	var name_label := Label.new()
 	name_label.name = "NameLabel"
-	name_label.text = title
+	name_label.text = card_title
 	name_label.clip_text = true
+	name_label.max_lines = 1
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	name_label.add_theme_font_size_override("font_size", CARD_NAME_FONT_SIZE)
-	text_box.add_child(name_label)
+	content.add_child(name_label)
 
 	var price_label := Label.new()
 	price_label.name = "PriceLabel"
 	price_label.text = "%d очк." % price if affordable else "не хватает очков"
 	price_label.clip_text = true
 	price_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	price_label.add_theme_font_size_override("font_size", CARD_PRICE_FONT_SIZE)
-	text_box.add_child(price_label)
+	content.add_child(price_label)
 	return button
 
 
 ## Заполнить список карточек: disabled при нехватке очков, начальный выбор —
 ## первая доступная карточка (если все недоступны — первая).
 func _fill_list() -> void:
-	if _cards_box == null:
+	if _cards_grid == null:
 		return
-	_clear_children(_cards_box)
+	_clear_children(_cards_grid)
 	_card_buttons.clear()
 	_disabled.clear()
 	for base_id in candidates:
 		var card := _make_card(base_id)
 		card.pressed.connect(_on_card_pressed.bind(base_id))
-		_cards_box.add_child(card)
+		_cards_grid.add_child(card)
 		_card_buttons[base_id] = card
 		if card.disabled:
 			_disabled[base_id] = true
@@ -489,7 +545,7 @@ func _on_card_pressed(base_id: String) -> void:
 	_select_candidate(base_id)
 
 
-## Выбрать карточку: обновить рамки, правую колонку и строй в центре.
+## Выбрать карточку: обновить рамки, правую панель и строй в центре.
 func _select_candidate(base_id: String) -> void:
 	if not _card_buttons.has(base_id):
 		return
@@ -512,7 +568,7 @@ func _update_card_styles() -> void:
 		button.add_theme_stylebox_override("disabled", _card_style(selected, false, false))
 
 
-## Обновить правую колонку и строй в центре по base_id.
+## Обновить правую панель и строй в центре по base_id.
 func _show_unit(base_id: String) -> void:
 	if base_id.is_empty():
 		return
@@ -531,6 +587,7 @@ func _show_unit(base_id: String) -> void:
 	var weapons_title := Label.new()
 	weapons_title.name = "WeaponsTitle"
 	weapons_title.text = "ВООРУЖЕНИЕ:"
+	weapons_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_card_box.add_child(weapons_title)
 	for weapon_id in _weapon_ids(soldiers):
 		var line := _make_line(_weapon_title(weapon_id))
@@ -600,10 +657,13 @@ func show_squad(base_id: String) -> void:
 		)
 		_squad_root.add_child(box)
 
-	# Дистанция камеры — от размера строя: ширина по X, глубина по Z.
+	# Дистанция камеры — от размера строя и роста бойцов: ширина по X, глубина
+	# по Z, height = SOLDIER_SIZE.y * 2.0 (отряд занимает ~60 % высоты вьювера).
+	# Центр строя остаётся в origin (и в центре вьювера).
 	var width := float(columns - 1) * spacing
 	var depth := float(maxi(rows - 1, 0)) * rank_gap
-	_base_distance = maxf(CAMERA_DIST_MIN, CAMERA_DIST_SPAN * maxf(width, depth) + CAMERA_DIST_MARGIN)
+	var height: float = SOLDIER_SIZE.y * 2.0
+	_base_distance = maxf(CAMERA_DIST_MIN, CAMERA_DIST_SPAN * maxf(maxf(width, depth), height) + CAMERA_DIST_MARGIN)
 	_reset_view()
 
 
@@ -696,12 +756,24 @@ func _on_mouse_button(event: InputEventMouseButton) -> void:
 				get_viewport().set_input_as_handled()
 
 
-## Вьювер слушает мышь только в пределах своего прямоугольника (не над
-## карточками и кнопками).
+## Вьювер слушает мышь в пределах своего прямоугольника, кроме блока карточек
+## и кнопок: клики по карточкам и кнопкам «ЗАКРЫТЬ» / «ДОБАВИТЬ В РОСТЕР»
+## должны доходить до них. Правая панель мышь пропускает (IGNORE), поэтому
+## над ней отряд по-прежнему вращается.
 func _mouse_owns(event: InputEventMouseButton) -> bool:
 	if _viewport_container == null or not is_instance_valid(_viewport_container):
 		return false
-	return _viewport_container.get_global_rect().has_point(event.position)
+	if not _viewport_container.get_global_rect().has_point(event.position):
+		return false
+	if _cards_block != null and is_instance_valid(_cards_block):
+		if _cards_block.get_global_rect().has_point(event.position):
+			return false
+	if _buttons_row != null and is_instance_valid(_buttons_row):
+		for child in _buttons_row.get_children():
+			var button: Control = child as Control
+			if button != null and button.get_global_rect().has_point(event.position):
+				return false
+	return true
 
 
 # ==========================================================================
