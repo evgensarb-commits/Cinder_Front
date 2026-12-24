@@ -15,14 +15,14 @@ extends Control
 ## название раздела, справа прямоугольники 120×72. Занятый прямоугольник —
 ## Button без текста с двумя Label внутри (название отряда, цена); нажатие
 ## открывает окно закачки (roster_loadout_window.gd). Клик ЛКМ по любому месту
-## строки раздела (вне кнопок-ячеек) открывает окно выбора отряда
+## строки раздела (вне кнопок-ячеек) открывает встроенную панель выбора отряда
 ## (unit_picker.gd) для этого раздела — то же, что «+» в строке: у кнопок-ячеек
 ## mouse_filter = STOP, поэтому событие доходит до панели строки только если
-## клик не съела кнопка. Пока окно выбора открыто, в сетке остаётся только
-## строка нажатого раздела (_collapsed_section), после закрытия — снова все
-## строки.
-## Все семь строк делят высоту экрана поровну (SIZE_EXPAND_FILL); ячейки
-## внутри строки центрированы по вертикали.
+## клик не съела кнопка. Пока панель выбора открыта, в сетке остаётся только
+## строка нажатого раздела (_collapsed_section) высотой 96 px, а под ней в
+## слоте PickerSlot — сама панель; после закрытия — снова все строки.
+## В обычном режиме все семь строк делят высоту экрана поровну
+## (SIZE_EXPAND_FILL); ячейки внутри строки центрированы по вертикали.
 ## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
 ## отрядов (_side_squad_id == "") — строка той же высоты: название и одна
 ## маленькая disabled-кнопка «—» 40×20 (ячеек 120×72 у неё нет). Раздел
@@ -95,10 +95,12 @@ var roster_name: String = ""
 
 var _weapons: Dictionary = {}
 var _loadout_window: Node = null
-## Открытое окно выбора юнита (unit_picker.gd); null — закрыто.
+## Открытая встроенная панель выбора юнита (unit_picker.gd); null — закрыта.
 var _picker: Node = null
+## Слот под строкой раздела, в который встроена панель выбора (PickerSlot).
+var _picker_slot: Control = null
 ## Код раздела, строки которого только и показываются ("" — все разделы).
-## Пока открыто окно выбора юнита, остальные строки скрыты.
+## Пока открыта панель выбора юнита, остальные строки скрыты.
 var _collapsed_section: String = ""
 
 var _points_label: Label = null
@@ -155,14 +157,25 @@ func _build_ui() -> void:
 
 	box.add_child(_build_top_bar())
 
-	# Строки разделов — без ScrollContainer: делят всю оставшуюся высоту экрана
-	# (каждая строка получает SIZE_EXPAND_FILL в _refresh_grid()).
+	# Строки разделов — без ScrollContainer: в обычном режиме делят всю оставшуюся
+	# высоту экрана (каждая строка получает SIZE_EXPAND_FILL в _refresh_grid()).
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "RowsBox"
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_rows_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_rows_box.add_theme_constant_override("separation", 8)
 	box.add_child(_rows_box)
+
+	# Слот встроенной панели выбора отряда: под строками разделов, показывается
+	# только в режиме выбора (_collapsed_section не пусто).
+	_picker_slot = Control.new()
+	_picker_slot.name = "PickerSlot"
+	_picker_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_picker_slot.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_picker_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_picker_slot.clip_contents = true
+	_picker_slot.visible = false
+	box.add_child(_picker_slot)
 
 
 ## Верхняя полоса: заголовок, сторона и альянс ростера, счётчик очков,
@@ -309,10 +322,19 @@ func _refresh_grid() -> void:
 		child.queue_free()
 	_grid_buttons.clear()
 	_refresh_points()
+	# Режим выбора: в сетке одна строка раздела высотой 96 px, под ней — панель
+	# выбора отряда (_picker_slot). Обычный режим: строки делят всю высоту.
+	var picking := not _collapsed_section.is_empty()
+	if picking:
+		_rows_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	else:
+		_rows_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		if _picker_slot != null:
+			_picker_slot.visible = false
 	for section in SECTIONS:
 		var section_code := str(section[0])
-		if not _collapsed_section.is_empty() and section_code != _collapsed_section:
-			# Пока открыто окно выбора юнита, другие строки скрыты.
+		if picking and section_code != _collapsed_section:
+			# Пока открыта панель выбора юнита, другие строки скрыты.
 			continue
 		var section_title := str(section[1])
 		var available := _section_available(section_code)
@@ -321,16 +343,21 @@ func _refresh_grid() -> void:
 		row.name = "SectionRow_%s" % section_code
 		row.add_theme_constant_override("separation", 10)
 		# Строка и подпись — только отображение: клик по ним должен дойти до
-		# панели строки (клик открывает окно выбора отряда).
+		# панели строки (клик открывает панель выбора отряда).
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-		# Тёмная полупрозрачная подложка строки; панель без уголков. Строка
-		# растягивается на свою долю высоты экрана — все семь строк равны.
+		# Тёмная полупрозрачная подложка строки; панель без уголков. В обычном
+		# режиме строка растягивается на свою долю высоты экрана — все равны.
 		# Клик ЛКМ по любому месту панели (вне кнопок-ячеек) — выбор отряда.
 		var row_panel := PanelContainer.new()
 		row_panel.name = "SectionPanel_%s" % section_code
 		row_panel.set_meta("no_corners", true)
-		row_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		if picking:
+			# В режиме выбора строка сжата до 96 px — под ней панель выбора.
+			row_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			row_panel.custom_minimum_size = Vector2(0, 96)
+		else:
+			row_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		row_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 		row_panel.add_theme_stylebox_override("panel", _panel_style())
 		row_panel.gui_input.connect(_on_section_row_input.bind(section_code))
@@ -414,8 +441,8 @@ func _on_section_row_input(event: InputEvent, section_code: String) -> void:
 	_on_add_pressed(section_code)
 
 
-## Нажатие на «+» или клик по строке: свернуть остальные строки и открыть окно
-## выбора юнита. Если у раздела нет доступных отрядов — ничего не делать.
+## Нажатие на «+» или клик по строке: свернуть остальные строки и открыть
+## панель выбора юнита. Если у раздела нет доступных отрядов — ничего не делать.
 func _on_add_pressed(section_code: String) -> void:
 	if _picker != null and is_instance_valid(_picker):
 		return
@@ -448,10 +475,13 @@ func _on_add_pressed(section_code: String) -> void:
 	picker.connect("cancelled", _on_picker_closed)
 	picker.tree_exited.connect(_on_picker_closed)
 	_picker = picker
-	add_child(picker)
+	# Панель встраивается в слот под строкой раздела, а не поверх всего экрана.
+	_picker_slot.visible = true
+	picker.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_picker_slot.add_child(picker)
 
 
-## Игрок выбрал отряд в окне выбора: добавить его в ростер стороны со штатной
+## Игрок выбрал отряд в панели выбора: добавить его в ростер стороны со штатной
 ## закачкой, показать все строки и обновить сетку.
 func _on_unit_picked(base_id: String) -> void:
 	var entries := ARMY_ROSTER.entries(0)
@@ -463,8 +493,12 @@ func _on_unit_picked(base_id: String) -> void:
 	_refresh_grid()
 
 
-## Окно выбора закрыто (отмена, выбор или освобождение): показать все строки.
+## Панель выбора закрыта (отмена, выбор или освобождение): освободить слот,
+## показать все строки и обновить сетку.
 func _on_picker_closed() -> void:
+	for child in _picker_slot.get_children():
+		child.queue_free()
+	_picker_slot.visible = false
 	_picker = null
 	_collapsed_section = ""
 	_refresh_grid()
@@ -511,7 +545,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _loadout_window != null and is_instance_valid(_loadout_window):
 		return
 	if _picker != null and is_instance_valid(_picker):
-		# Esc закрывает окно выбора юнита, а не редактор.
+		# Esc закрывает панель выбора юнита, а не редактор.
 		return
 	get_viewport().set_input_as_handled()
 	_on_back_pressed()

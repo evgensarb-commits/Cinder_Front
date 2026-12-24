@@ -1,8 +1,9 @@
 extends Control
-## Экран выбора отряда — полноэкранный оверлей редактора ростера (roster_editor.gd)
-## в стиле Wargame. Открывается кликом по строке раздела (или по «+» в ней).
+## Встроенная под строку выбранного раздела панель выбора отряда
+## (roster_editor.gd) в стиле Wargame. Открывается кликом по строке раздела
+## (или по «+» в ней), закрывает редактор только в пределах своего слота.
 ##
-## Разметка на весь экран, три колонки и нижняя полоса:
+## Разметка, три колонки и нижняя полоса:
 ##   ЛЕВАЯ (300): заголовок раздела и вертикальный список КАРТОЧЕК отрядов
 ##     (Button 276×64 без текста: цветной квадрат стороны 48×30, название
 ##     (font_size 12) и цена «<N> очк.» (font_size 10)). Карточка, на которую
@@ -21,8 +22,8 @@ extends Control
 ##   ПРАВАЯ (360): название отряда (font_size 20), квадрат стороны 64×40, строки
 ##     характеристик из ARMY_ROSTER._base_def(base_id), список оружия бойцов и
 ##     внизу «В ростере: N» — сколько отрядов этого типа уже в ростере.
-## Внизу справа: [ОТМЕНА] [ДОБАВИТЬ В РОСТЕР]. «ДОБАВИТЬ» шлёт picked(base_id)
-## и закрывается (disabled-карточка — ничего не делает); «ОТМЕНА» / Esc шлют
+## Внизу справа: [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ДОБАВИТЬ» шлёт picked(base_id)
+## и закрывается (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют
 ## cancelled и закрываются. Начальный выбор — первая доступная карточка.
 ##
 ## Поля side, section_code, section_title, side_title, weapons, limit_points,
@@ -129,8 +130,9 @@ var _dragging: bool = false
 
 
 func _ready() -> void:
-	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_STOP
+	# Панель встроена под строку раздела: мышь вне её элементов пропускаем
+	# сквозь панель, а размер назначает слот редактора (PickerSlot).
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if weapons.is_empty():
 		weapons = DataLoader.load_weapons()
 	if side < 0 or side >= SIDE_COLORS.size():
@@ -143,7 +145,6 @@ func _ready() -> void:
 	else:
 		_side_color = Color(0.36, 0.42, 0.28)
 	_build_ui()
-	UISkin.decorate(self)
 	_fill_list()
 
 
@@ -152,41 +153,34 @@ func _ready() -> void:
 # ==========================================================================
 
 func _build_ui() -> void:
-	# Уголки рамок (ui_corner.gd) этому экрану не нужны: корень и его панели
-	# помечаются до UISkin.decorate() — _decorate_panel пропустит их.
+	# Панель встроена под строку раздела: уголки рамок этой панели не нужны.
 	set_meta("no_corners", true)
 
-	# Фон: непрозрачный процедурный шейдер (UISkin.add_roster_background) вместо
-	# прежнего полупрозрачного Dim — под ним не просвечивает редактор ростера.
-	# Отдельный держатель: фон первым ребёнком, под всей разметкой.
-	var bg_holder := Control.new()
-	bg_holder.name = "BgHolder"
-	bg_holder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(bg_holder)
-	move_child(bg_holder, 0)
-	UISkin.add_roster_background(bg_holder)
-
-	var margin := MarginContainer.new()
-	margin.name = "Margin"
-	margin.add_theme_constant_override("margin_left", 18)
-	margin.add_theme_constant_override("margin_top", 18)
-	margin.add_theme_constant_override("margin_right", 18)
-	margin.add_theme_constant_override("margin_bottom", 18)
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(margin)
-
+	# Корневой узел панели — один VBoxContainer на весь её прямоугольник.
 	var box := VBoxContainer.new()
 	box.name = "RootBox"
 	box.add_theme_constant_override("separation", 12)
-	margin.add_child(box)
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(box)
+
+	# Отступы содержимого от краёв панели — 8 px.
+	var margin := _make_margin(8)
+	margin.name = "Margin"
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_child(margin)
+
+	var content := VBoxContainer.new()
+	content.name = "ContentBox"
+	content.add_theme_constant_override("separation", 12)
+	margin.add_child(content)
 
 	var columns := HBoxContainer.new()
 	columns.name = "Columns"
 	columns.add_theme_constant_override("separation", 12)
 	columns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_child(columns)
+	content.add_child(columns)
 
 	columns.add_child(_build_left_column())
 	# Центр: обычный Control-держатель (его минимальный размер 0, поэтому
@@ -210,7 +204,7 @@ func _build_ui() -> void:
 	buttons.add_theme_constant_override("separation", 12)
 	var cancel_button := Button.new()
 	cancel_button.name = "CancelButton"
-	cancel_button.text = "ОТМЕНА"
+	cancel_button.text = "ЗАКРЫТЬ"
 	cancel_button.pressed.connect(_on_cancel_pressed)
 	buttons.add_child(cancel_button)
 	var add_button := Button.new()
@@ -218,7 +212,7 @@ func _build_ui() -> void:
 	add_button.text = "ДОБАВИТЬ В РОСТЕР"
 	add_button.pressed.connect(_on_add_pressed)
 	buttons.add_child(add_button)
-	box.add_child(buttons)
+	content.add_child(buttons)
 
 
 ## Левая колонка: заголовок раздела и список карточек отрядов.
@@ -727,7 +721,7 @@ func _on_add_pressed() -> void:
 	queue_free()
 
 
-## «ОТМЕНА»: сообщить cancelled и закрыться.
+## «ЗАКРЫТЬ»: сообщить cancelled и закрыться.
 func _on_cancel_pressed() -> void:
 	cancelled.emit()
 	queue_free()
