@@ -37,8 +37,11 @@ const SIDE_ENEMY := 1
 const SIDE_TITLES := ["ШВАРЦВАЛЬДЕН", "ПРОПАТРИЯ"]
 ## Названия сторон для подсказки в таблице ростеров.
 const SIDE_NAMES := ["Шварцвальден", "Пропатрия"]
-## Цвета сторон для квадрата в колонке «СТОРОНА».
+## Цвета сторон для плейсхолдера флага в колонке «СТОРОНА».
 const SIDE_COLORS := [Color(0.36, 0.42, 0.28), Color(0.42, 0.28, 0.20)]
+## Размер картинки-плейсхолдера флага (пропорции флага 8:5).
+const FLAG_W := 64
+const FLAG_H := 40
 ## Пока в игре два отряда: по одному доступному типу на сторону.
 const SIDE_SQUAD_IDS := ["squad_nsr_rifle", "propatria_rifle_squad"]
 ## Названия отрядов для списка (id карточки -> название).
@@ -74,6 +77,8 @@ var _delete_button: Button = null
 ## Открытый редактор ростера (MODE_ARMIES) и кэш иконок сторон.
 var _editor: Node = null
 var _side_icons: Dictionary = {}
+## Защита от рекурсии при синхронном выделении списка ростеров и таблицы.
+var _syncing_selection := false
 
 
 func _ready() -> void:
@@ -227,13 +232,15 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.columns = 5
 	_roster_table.column_titles_visible = true
 	_roster_table.hide_root = true
+	# Клик в любом месте строки выделяет всю строку (а не одну ячейку).
+	_roster_table.select_mode = Tree.SELECT_ROW
 	_roster_table.set_column_title(0, "СТОРОНА")
 	_roster_table.set_column_title(1, "РОСТЕР")
 	_roster_table.set_column_title(2, "ТИП")
 	_roster_table.set_column_title(3, "ОЧКИ")
 	_roster_table.set_column_title(4, "РАСПРЕДЕЛЕНИЕ")
 	_roster_table.set_column_expand(0, false)
-	_roster_table.set_column_custom_minimum_width(0, 110)
+	_roster_table.set_column_custom_minimum_width(0, 90)
 	_roster_table.set_column_expand(1, true)
 	_roster_table.set_column_expand_ratio(1, 2)
 	_roster_table.set_column_expand(2, false)
@@ -244,6 +251,8 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.set_column_expand_ratio(4, 2)
 	_roster_table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roster_table.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_roster_table.item_selected.connect(_on_roster_table_selected)
+	_roster_table.item_activated.connect(_on_roster_table_activated)
 	margin.add_child(_roster_table)
 	return panel
 
@@ -485,26 +494,21 @@ func _on_limit_changed(value: float) -> void:
 # СОХРАНЁННЫЕ РОСТЕРЫ (MODE_ARMIES)
 # ==========================================================================
 
-## Перестроить список сохранённых ростеров и выделить строку _roster_name.
+## Перестроить список сохранённых ростеров и восстановить выделение по
+## _roster_name в обоих списках.
 ## В списке — имена файлов (RosterStorage заменяет пробелы на «_»), поэтому
 ## _roster_name сравнивается в том же виде, что и путь файла.
 func _refresh_roster_list() -> void:
 	if _roster_list == null or not is_instance_valid(_roster_list):
 		return
 	_roster_list.clear()
-	var names := ROSTER_STORAGE.list_names()
-	for item_name in names:
+	for item_name in ROSTER_STORAGE.list_names():
 		_roster_list.add_item(item_name)
-	if not _roster_name.is_empty():
-		var stored_name := ROSTER_STORAGE.path_for(_roster_name).get_file().get_basename()
-		var selected := names.find(stored_name)
-		if selected >= 0:
-			_roster_list.select(selected)
-	_update_roster_buttons()
+	_restore_roster_selection()
 
 
 ## Перестроить таблицу ростеров: по строке на файл RosterStorage.
-## СТОРОНА — цветной квадрат стороны (пока side всегда 0 → Шварцвальден);
+## СТОРОНА — плейсхолдер флага стороны (пока side всегда 0 → Шварцвальден);
 ## РОСТЕР — поле "name" файла (иначе имя файла); ТИП — «Смешанный»;
 ## ОЧКИ — «<spent> / <limit>»; РАСПРЕДЕЛЕНИЕ — «0/<spent>/0/0/0/0/0».
 ## item_metadata: имя файла ростера.
@@ -530,6 +534,36 @@ func _refresh_roster_table() -> void:
 		item.set_text(3, "%d / %d" % [spent, limit])
 		item.set_text(4, "0/%d/0/0/0/0/0" % spent)
 		item.set_metadata(0, file_name)
+	_restore_roster_selection()
+
+
+## Восстановить по _roster_name выделение в левом списке и в таблице (после их
+## перестроения). _syncing_selection гасит встречные обработчики выбора.
+func _restore_roster_selection() -> void:
+	var was_syncing := _syncing_selection
+	_syncing_selection = true
+	var stored_name := ""
+	if not _roster_name.is_empty():
+		stored_name = ROSTER_STORAGE.path_for(_roster_name).get_file().get_basename()
+	if not stored_name.is_empty():
+		if _roster_list != null and is_instance_valid(_roster_list):
+			for i in _roster_list.item_count:
+				if _roster_list.get_item_text(i) == stored_name:
+					_roster_list.select(i)
+					_roster_list.ensure_current_is_visible()
+					break
+		if _roster_table != null and is_instance_valid(_roster_table):
+			var root := _roster_table.get_root()
+			if root != null:
+				var it := root.get_first_child()
+				while it != null:
+					if str(it.get_metadata(0)) == stored_name:
+						it.select(0)
+						_roster_table.scroll_to_item(it)
+						break
+					it = it.get_next()
+	_update_roster_buttons()
+	_syncing_selection = was_syncing
 
 
 ## Имя выбранной строки списка ростеров ("" — строка не выбрана).
@@ -545,11 +579,69 @@ func _selected_roster_name() -> String:
 	return _roster_list.get_item_text(index)
 
 
-## РЕДАКТИРОВАТЬ и УДАЛИТЬ видны, только пока в списке выбран ростер.
-func _on_roster_selected(_index: int) -> void:
+## Клик по строке таблицы: выделить этот же ростер в левом списке.
+## Tree.item_selected не передаёт аргументов, поэтому item может быть null —
+## тогда берётся текущая выделенная строка таблицы.
+func _on_roster_table_selected(item: TreeItem = null) -> void:
+	if _syncing_selection:
+		return
+	if _roster_table == null or not is_instance_valid(_roster_table):
+		return
+	if item == null:
+		item = _roster_table.get_selected()
+	if item == null:
+		return
+	_syncing_selection = true
+	var file_name := str(item.get_metadata(0))
+	if _roster_list != null and is_instance_valid(_roster_list):
+		for i in _roster_list.item_count:
+			if _roster_list.get_item_text(i) == file_name:
+				_roster_list.select(i)
+				_roster_list.ensure_current_is_visible()
+				break
 	_update_roster_buttons()
+	_syncing_selection = false
 
 
+## Двойной клик по строке таблицы: как двойной клик слева — открыть редактор.
+func _on_roster_table_activated(item: TreeItem = null) -> void:
+	if _syncing_selection:
+		return
+	if _roster_table == null or not is_instance_valid(_roster_table):
+		return
+	if item == null:
+		item = _roster_table.get_selected()
+	if item == null:
+		return
+	_on_roster_table_selected(item)
+	_on_roster_edit_pressed()
+
+
+## Выбор в левом списке: выделить ту же строку в таблице.
+func _on_roster_selected(index: int) -> void:
+	if _syncing_selection:
+		return
+	if _roster_list == null or not is_instance_valid(_roster_list):
+		return
+	if index < 0 or index >= _roster_list.item_count:
+		return
+	_syncing_selection = true
+	var file_name := _roster_list.get_item_text(index)
+	if _roster_table != null and is_instance_valid(_roster_table):
+		var root := _roster_table.get_root()
+		if root != null:
+			var it := root.get_first_child()
+			while it != null:
+				if str(it.get_metadata(0)) == file_name:
+					it.select(0)
+					_roster_table.scroll_to_item(it)
+					break
+				it = it.get_next()
+	_update_roster_buttons()
+	_syncing_selection = false
+
+
+## РЕДАКТИРОВАТЬ и УДАЛИТЬ видны, только пока в списке выбран ростер.
 func _update_roster_buttons() -> void:
 	var has_selection := not _selected_roster_name().is_empty()
 	if _edit_button != null and is_instance_valid(_edit_button):
@@ -636,12 +728,15 @@ func _on_editor_closed() -> void:
 	_refresh_roster_table()
 
 
-## Иконка стороны для ячейки «СТОРОНА»: процедурный квадрат 16×16 цвета стороны.
+## Иконка стороны для ячейки «СТОРОНА»: плейсхолдер флага FLAG_W×FLAG_H —
+## тёмная окантовка 2 px, светлая рамка 2 px, внутри цвет стороны.
 func _side_icon(side: int) -> Texture2D:
 	var index := clampi(side, 0, SIDE_COLORS.size() - 1)
 	if not _side_icons.has(index):
-		var image := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
-		image.fill(SIDE_COLORS[index])
+		var image := Image.create_empty(FLAG_W, FLAG_H, false, Image.FORMAT_RGBA8)
+		image.fill(Color(0.05, 0.08, 0.06))
+		image.fill_rect(Rect2i(2, 2, FLAG_W - 4, FLAG_H - 4), Color(0.85, 1.0, 0.9))
+		image.fill_rect(Rect2i(4, 4, FLAG_W - 8, FLAG_H - 8), SIDE_COLORS[index])
 		_side_icons[index] = ImageTexture.create_from_image(image)
 	return _side_icons[index] as Texture2D
 
