@@ -2,13 +2,13 @@ extends Control
 ## Оверлей окна создания нового ростера (экран «Армии» → СОЗДАТЬ).
 ##
 ## Полноэкранное затемнение + панель по центру 520×0: имя ростера (LineEdit),
-## альянс (КАСР / Союзники), сторона (список зависит от альянса) и тип
+## альянс (КАСР / Союзники), контингент (список зависит от альянса) и тип
 ## подразделения. «СОЗДАТЬ» шлёт confirmed(альянс, сторона, тип, имя) и
 ## закрывается, «ОТМЕНА» / Esc — cancelled и закрывается.
 ##
 ## Коды альянса, стороны и типа — те же, что пишутся в файл ростера
 ## (RosterStorage: "alliance", "side", "kind") и читаются таблицей ростеров.
-## id пунктов OptionButton альянса — индекс в ALLIANCE_CODES, стороны — индекс
+## id пунктов OptionButton альянса — индекс в ALLIANCE_CODES, контингента — индекс
 ## в списке SIDES_BY_ALLIANCE[альянс], типа — индекс в KINDS.
 
 signal confirmed(alliance: String, side: String, kind: String, roster_name: String)
@@ -17,8 +17,8 @@ signal cancelled
 const ALLIANCE_CODES := ["kasr", "allies"]
 const ALLIANCE_TITLES := ["КАСР", "Союзники"]
 const SIDES_BY_ALLIANCE := {
-	"kasr": [["Объединённое подразделение", "nsr_joint"], ["Армия НСР", "nsr"], ["Штурмовой корпус", "sk"]],
-	"allies": [["Объединённое подразделение", "allies_joint"], ["Армия Пропатрии", "propatria"], ["Наёмники Сан-Ауэра", "mercenaries"]],
+	"kasr": [["Сводный", "nsr_joint"], ["Армия НСР", "nsr"], ["Штурмовой корпус", "sk"]],
+	"allies": [["Сводный", "allies_joint"], ["Армия Пропатрии", "propatria"], ["Наёмники Сан-Ауэра", "mercenaries"]],
 }
 const KINDS := [["Смешанное", "mixed"], ["Мотострелковое", "motor"], ["Механизированное", "mech"], ["Бронетанковое", "armor"], ["Поддержки", "support"]]
 const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
@@ -113,7 +113,7 @@ func _build_ui() -> void:
 
 	_side_option = OptionButton.new()
 	_side_option.name = "SideOption"
-	box.add_child(_make_row("СТОРОНА", _side_option))
+	box.add_child(_make_row("КОНТИНГЕНТ", _side_option))
 
 	_kind_option = OptionButton.new()
 	_kind_option.name = "KindOption"

@@ -12,7 +12,7 @@ extends Control
 ## MODE_ARMIES: открывается оверлеем из главного меню (main_menu.gd). Слева —
 ## панель «РОСТЕРЫ» (список файлов RosterStorage + кнопки АРСЕНАЛ, СОЗДАТЬ,
 ## РЕДАКТИРОВАТЬ, УДАЛИТЬ), справа — таблица ростеров (Tree с колонками
-## СТОРОНА / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ). «СОЗДАТЬ» открывает
+## КОНТИНГЕНТ / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ). «СОЗДАТЬ» открывает
 ## окно создания ростера (roster_create_dialog.gd), после него — редактор.
 ## Редактор ростера — отдельный оверлей (roster_editor.gd), открываемый по
 ## РЕДАКТИРОВАТЬ / двойному клику; «НАЗАД» просто закрывает экран.
@@ -232,7 +232,7 @@ func _build_rosters_panel() -> PanelContainer:
 
 
 ## Правая панель (MODE_ARMIES): таблица ростеров «RosterTable» — Tree с
-## колонками СТОРОНА / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ.
+## колонками КОНТИНГЕНТ / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ.
 func _build_roster_table_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "RosterTablePanel"
@@ -254,7 +254,7 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.hide_root = true
 	# Клик в любом месте строки выделяет всю строку (а не одну ячейку).
 	_roster_table.select_mode = Tree.SELECT_ROW
-	_roster_table.set_column_title(0, "СТОРОНА")
+	_roster_table.set_column_title(0, "КОНТИНГЕНТ")
 	_roster_table.set_column_title(1, "РОСТЕР")
 	_roster_table.set_column_title(2, "АЛЬЯНС")
 	_roster_table.set_column_title(3, "ТИП")
@@ -533,8 +533,8 @@ func _refresh_roster_list() -> void:
 
 
 ## Перестроить таблицу ростеров: по строке на файл RosterStorage.
-## СТОРОНА — иконка-флаг стороны (цвет по side-коду) и подсказка с названием
-## стороны; РОСТЕР — поле "name" файла (иначе имя файла); АЛЬЯНС — название
+## КОНТИНГЕНТ — иконка-флаг контингента (цвет по side-коду) и подсказка с названием
+## контингента; РОСТЕР — поле "name" файла (иначе имя файла); АЛЬЯНС — название
 ## альянса; ТИП — название типа подразделения; ОЧКИ — «<spent> / <limit>»;
 ## РАСПРЕДЕЛЕНИЕ — «0/<spent>/0/0/0/0/0». item_metadata: имя файла ростера.
 func _refresh_roster_table() -> void:
@@ -801,7 +801,7 @@ func _apply_corners_visible(node: Node, show_corners: bool) -> void:
 		_apply_corners_visible(child, show_corners)
 
 
-## Иконка стороны для ячейки «СТОРОНА»: плейсхолдер флага FLAG_W×FLAG_H —
+## Иконка контингента для ячейки «КОНТИНГЕНТ»: плейсхолдер флага FLAG_W×FLAG_H —
 ## тёмная окантовка 2 px, светлая рамка 2 px, внутри цвет стороны по side-коду.
 func _side_icon(side_code: String) -> Texture2D:
 	if not _side_icons.has(side_code):
