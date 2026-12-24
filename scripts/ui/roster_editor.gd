@@ -305,6 +305,7 @@ func _make_cell(text: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(0, 0)
 	button.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
+	UISkin.add_scanlines_clipped(button, 0.6)
 	return button
 
 
@@ -340,6 +341,7 @@ func _make_squad_cell(title: String, price: int) -> Button:
 	price_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	price_label.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	box.add_child(price_label)
+	UISkin.add_scanlines_clipped(button, 0.6)
 	return button
 
 
@@ -427,6 +429,7 @@ func _refresh_grid() -> void:
 		row_panel.gui_input.connect(_on_section_row_input.bind(section_code))
 		row_panel.add_child(row)
 		_rows_box.add_child(row_panel)
+		UISkin.add_scanlines_clipped(row_panel, 0.6)
 		if _row_anim_pending:
 			_row_anim_pending = false
 			var t: Tween = row_panel.create_tween()

@@ -44,6 +44,32 @@ static func add_scanlines(ctrl: Control) -> void:
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
+## То же, что add_scanlines, но для текстовых блоков: ColorRect «Scanlines» на
+## весь rect ctrl, сам rect обрезается (clip_contents). Картинки (TextureRect,
+## SubViewportContainer) не трогаем. strength_scale < 1.0 — вызов для плиток:
+## при высоте ctrl меньше 100 px линии не добавляются (на плитках 60–90 px они
+## выглядят рябью). Материал всё тот же общий на процесс.
+static func add_scanlines_clipped(ctrl: Control, strength_scale: float = 1.0) -> void:
+	if ctrl == null or ctrl.has_node("Scanlines"):
+		return
+	if ctrl is TextureRect or ctrl is SubViewportContainer:
+		return
+	if strength_scale < 1.0 and ctrl.size.y < 100.0:
+		return
+	_ensure_scanline_material()
+	if _scanline_material == null:
+		return
+	var rect := ColorRect.new()
+	rect.name = "Scanlines"
+	rect.color = Color(1.0, 1.0, 1.0, 1.0)
+	rect.material = _scanline_material
+	rect.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rect.clip_contents = true
+	ctrl.add_child(rect)
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
 ## Фон полноэкранных экранов ростера: дочерний ColorRect «RosterBg» на весь rect
 ## с непрозрачным процедурным шейдером roster_bg.gdshader (мышь не ловит),
 ## первым ребёнком ctrl — под всей остальной разметкой. Материал общий на процесс.
@@ -135,11 +161,22 @@ static func _ensure_tooltip_style(theme: Theme) -> void:
 	theme.set_stylebox("panel", "TooltipPanel", style)
 
 
-static func _decorate_panels(node: Node) -> void:
+## Обход дерева: панелям — уголки, всем текстовым блокам — скан-линии.
+## in_panel — среди предков (до корня decorate) уже была Panel/PanelContainer:
+## кнопки внутри панели свои линии не получают (их уже даёт панель), а панели,
+## списки и таблицы получают всегда. CheckBox/OptionButton — подклассы Button,
+## их флажки и стрелки линиями не трогаем.
+static func _decorate_panels(node: Node, in_panel: bool = false) -> void:
 	if node is Panel or node is PanelContainer:
 		_decorate_panel(node as Control)
+		in_panel = true
+		add_scanlines_clipped(node as Control)
+	elif node is ItemList or node is Tree:
+		add_scanlines_clipped(node as Control)
+	elif node is Button and not (node is CheckBox) and not (node is OptionButton) and not in_panel:
+		add_scanlines_clipped(node as Control)
 	for child in node.get_children():
-		_decorate_panels(child)
+		_decorate_panels(child, in_panel)
 
 
 static func _decorate_panel(panel: Control) -> void:
