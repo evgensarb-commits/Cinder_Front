@@ -2,22 +2,28 @@ class_name RosterEditor
 extends Control
 ## Полноэкранный редактор одного ростера (открывается из экрана «Армии»).
 ##
-## Верхняя полоса: «РОСТЕР: <имя>», вкладки сторон по альянсу ростера
-## (КАСР — ШВАРЦВАЛЬДЕН / ПРОПАТРИЯ, Союзники — наоборот), счётчик
-## «<потрачено> / <лимит> очков» (лимит ArmyRoster.limit задаётся при создании
-## ростера и здесь не меняется) и кнопки [СОХРАНИТЬ] [НАЗАД].
+## Ростер — армия ОДНОЙ стороны: сторона и альянс выбраны при создании ростера,
+## в редакторе набираются отряды только этой стороны; все записи лежат в
+## ARMY_ROSTER.player_entries (side 0), вкладок сторон нет.
 ##
-## Ниже — строки разделов (SECTIONS): слева название раздела, справа
-## прямоугольники 150×90. Занятый прямоугольник — Button с названием отряда и
-## ценой; нажатие открывает окно закачки (roster_loadout_window.gd). Пустой
-## прямоугольник «+» — заглушка выбора юнита (шаг 2). Раздел без доступных
-## отрядов (не "infantry") или сторона без отрядов (_side_squad_id == "") —
-## один disabled-прямоугольник «—». Число прямоугольников — отряды раздела у
-## текущей стороны (ARMY_ROSTER.entries(side)) + «+», пока раздел доступен и
-## лимит не исчерпан.
+## Верхняя полоса: «РОСТЕР: <имя>», название стороны и альянса ростера
+## («<сторона> · <альянс>»), счётчик «<потрачено> / <лимит> очков» (лимит
+## ArmyRoster.limit задаётся при создании ростера и здесь не меняется) и кнопки
+## [СОХРАНИТЬ] [НАЗАД].
+##
+## Ниже — строки разделов (SECTIONS) в ScrollContainer: слева название раздела,
+## справа прямоугольники 150×90. Занятый прямоугольник — Button без текста с
+## двумя Label внутри (название отряда, цена); нажатие открывает окно закачки
+## (roster_loadout_window.gd). Пустой прямоугольник «+» открывает окно выбора
+## юнита (unit_picker.gd): пока оно открыто, в сетке остаётся только строка
+## нажатого раздела (_collapsed_section), после закрытия — снова все строки.
+## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
+## отрядов (_side_squad_id == "") — один disabled-прямоугольник «—». Число
+## прямоугольников — отряды раздела у стороны ростера
+## (ARMY_ROSTER.entries(0)) + «+», пока раздел доступен и лимит не исчерпан.
 ##
 ## _refresh_grid() — единственная отрисовка строк: очищает и строит их заново
-## (вызывается при смене вкладки, сохранении, удалении отряда и в _ready).
+## (вызывается при выборе/отмене юнита, сохранении, удалении отряда и в _ready).
 ##
 ## «СОХРАНИТЬ» пишет ArmyRoster в файл (RosterStorage.save) и шлёт сигнал saved.
 ## «НАЗАД» / Esc закрывают редактор без сохранения файла (изменения в
@@ -28,9 +34,10 @@ const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
+const UNIT_PICKER := preload("res://scripts/ui/unit_picker.gd")
+## Названия стороны и альянса ростера (static side_title / alliance_title).
+const ROSTER_CREATE_DIALOG := preload("res://scripts/ui/roster_create_dialog.gd")
 
-const SIDE_PLAYER := 0
-const SIDE_ENEMY := 1
 ## Названия отрядов для списка (id карточки -> название).
 const SQUAD_TITLES := {
 	"squad_nsr_rifle": "Стрелковое отделение НСР",
@@ -56,10 +63,13 @@ signal saved
 var roster_name: String = ""
 
 var _weapons: Dictionary = {}
-var _side := SIDE_PLAYER
 var _loadout_window: Node = null
+## Открытое окно выбора юнита (unit_picker.gd); null — закрыто.
+var _picker: Node = null
+## Код раздела, строки которого только и показываются ("" — все разделы).
+## Пока открыто окно выбора юнита, остальные строки скрыты.
+var _collapsed_section: String = ""
 
-var _tabs: TabContainer = null
 var _points_label: Label = null
 var _rows_box: VBoxContainer = null
 ## Кнопки строк по разделам (в порядке SECTIONS): Array[Array[Button]].
@@ -69,7 +79,7 @@ var _grid_buttons: Array = []
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	# Ростер загружается до построения интерфейса (лимит и списки сторон).
+	# Ростер загружается до построения интерфейса (лимит и сторона ростера).
 	if not roster_name.is_empty():
 		ROSTER_STORAGE.load_into(roster_name)
 	_weapons = DataLoader.load_weapons()
@@ -106,14 +116,23 @@ func _build_ui() -> void:
 
 	box.add_child(_build_top_bar())
 
+	# Строки разделов — в ScrollContainer, чтобы на низких экранах нижние
+	# строки не пропадали.
+	var scroll := ScrollContainer.new()
+	scroll.name = "RowsScroll"
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_child(scroll)
+
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "RowsBox"
+	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_rows_box.add_theme_constant_override("separation", 8)
-	_rows_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_child(_rows_box)
+	scroll.add_child(_rows_box)
 
 
-## Верхняя полоса: заголовок, вкладки сторон, счётчик очков, [СОХРАНИТЬ] [НАЗАД].
+## Верхняя полоса: заголовок, сторона и альянс ростера, счётчик очков,
+## [СОХРАНИТЬ] [НАЗАД].
 func _build_top_bar() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.name = "TopBar"
@@ -126,17 +145,15 @@ func _build_top_bar() -> HBoxContainer:
 	title.add_theme_font_size_override("font_size", 24)
 	row.add_child(title)
 
-	_tabs = TabContainer.new()
-	_tabs.name = "SideTabs"
-	var titles := _side_titles()
-	for side in [SIDE_PLAYER, SIDE_ENEMY]:
-		var page := Control.new()
-		page.name = "SideTab%d" % side
-		_tabs.add_child(page)
-		_tabs.set_tab_title(side, str(titles[side]))
-	_tabs.current_tab = SIDE_PLAYER
-	_tabs.tab_changed.connect(_on_tab_changed)
-	row.add_child(_tabs)
+	# Вместо вкладок сторон — сторона и альянс самого ростера.
+	var identity := Label.new()
+	identity.name = "IdentityLabel"
+	identity.text = "%s · %s" % [
+		_roster_side_title(),
+		ROSTER_CREATE_DIALOG.alliance_title(ARMY_ROSTER.roster_alliance),
+	]
+	identity.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(identity)
 
 	var spacer := Control.new()
 	spacer.name = "Spacer"
@@ -171,18 +188,46 @@ func _make_cell(text: String) -> Button:
 	return button
 
 
+## Занятый прямоугольник: Button без текста, внутри VBoxContainer с двумя
+## Label (название отряда, цена) на всю кнопку; мышь ловит только кнопка.
+func _make_squad_cell(title: String, price: int) -> Button:
+	var button := _make_cell("")
+	button.tooltip_text = "%s — %d очк." % [title, price]
+	var box := VBoxContainer.new()
+	box.name = "CellText"
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", 0)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button.add_child(box)
+
+	var name_label := Label.new()
+	name_label.name = "NameLabel"
+	name_label.text = title
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	name_label.clip_text = true
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_label.add_theme_font_size_override("font_size", 10)
+	box.add_child(name_label)
+
+	var price_label := Label.new()
+	price_label.name = "PriceLabel"
+	price_label.text = "%d очк." % price
+	price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	price_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	price_label.clip_text = true
+	price_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	price_label.add_theme_font_size_override("font_size", 10)
+	box.add_child(price_label)
+	return button
+
+
 # ==========================================================================
 # ОТРИСОВКА СТРОК
 # ==========================================================================
 
-func _on_tab_changed(tab: int) -> void:
-	if tab < SIDE_PLAYER or tab > SIDE_ENEMY or tab == _side:
-		return
-	_side = tab
-	_refresh_grid()
-
-
-## Единственная отрисовка: очищает строки и строит их заново для текущей стороны.
+## Единственная отрисовка: очищает строки и строит их заново для стороны ростера.
 func _refresh_grid() -> void:
 	if _rows_box == null or not is_instance_valid(_rows_box):
 		return
@@ -193,6 +238,9 @@ func _refresh_grid() -> void:
 	_refresh_points()
 	for section in SECTIONS:
 		var section_code := str(section[0])
+		if not _collapsed_section.is_empty() and section_code != _collapsed_section:
+			# Пока открыто окно выбора юнита, другие строки скрыты.
+			continue
 		var section_title := str(section[1])
 		var row := HBoxContainer.new()
 		row.name = "SectionRow_%s" % section_code
@@ -220,14 +268,13 @@ func _refresh_grid() -> void:
 			section_buttons.append(dash)
 		else:
 			for entry_index in _section_entry_indices(section_code):
-				var entries := ARMY_ROSTER.entries(_side)
+				var entries := ARMY_ROSTER.entries(0)
 				var base_id := str(entries[entry_index].get("base_id", ""))
 				var raw_loadout: Variant = entries[entry_index].get("loadout", {})
 				var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
 				var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
-				var cell := _make_cell("%s\n%d очк." % [_squad_title(base_id), price])
+				var cell := _make_squad_cell(_squad_title(base_id), price)
 				cell.name = "SquadCell%d" % entry_index
-				cell.tooltip_text = cell.text
 				cell.pressed.connect(_open_loadout.bind(entry_index))
 				cells.add_child(cell)
 				section_buttons.append(cell)
@@ -243,28 +290,66 @@ func _refresh_grid() -> void:
 
 
 func _refresh_points() -> void:
-	_points_label.text = "%d / %d очков" % [ARMY_ROSTER.total_cost(_side, _weapons), ARMY_ROSTER.limit]
+	_points_label.text = "%d / %d очков" % [ARMY_ROSTER.total_cost(0, _weapons), ARMY_ROSTER.limit]
 
 
 # ==========================================================================
 # ДЕЙСТВИЯ
 # ==========================================================================
 
-## Нажатие на «+»: заглушка выбора юнита (шаг 2 заменит на окно выбора).
+## Нажатие на «+»: свернуть остальные строки и открыть окно выбора юнита.
 func _on_add_pressed(section_code: String) -> void:
-	print("[РОСТЕР] выбор юнита: раздел %s" % section_code)
+	if _picker != null and is_instance_valid(_picker):
+		return
+	_collapsed_section = section_code
+	_refresh_grid()
+	var picker := UNIT_PICKER.new()
+	picker.set("side", 0)
+	picker.set("section_code", section_code)
+	picker.set("section_title", _section_title(section_code))
+	picker.set("side_title", _roster_side_title())
+	picker.set("weapons", _weapons)
+	picker.set("limit_points", ARMY_ROSTER.limit)
+	picker.set("spent_points", ARMY_ROSTER.total_cost(0, _weapons))
+	picker.set("candidates", _section_candidates(section_code))
+	# Названия отрядов для строк списка и заголовка карточки (таблица редактора).
+	picker.set("squad_titles", SQUAD_TITLES)
+	picker.connect("picked", _on_unit_picked)
+	picker.connect("cancelled", _on_picker_closed)
+	picker.tree_exited.connect(_on_picker_closed)
+	_picker = picker
+	add_child(picker)
+
+
+## Игрок выбрал отряд в окне выбора: добавить его в ростер стороны со штатной
+## закачкой, показать все строки и обновить сетку.
+func _on_unit_picked(base_id: String) -> void:
+	var entries := ARMY_ROSTER.entries(0)
+	entries.append({
+		"base_id": base_id,
+		"loadout": ROSTER_LOADOUT.default_loadout(base_id),
+	})
+	_collapsed_section = ""
+	_refresh_grid()
+
+
+## Окно выбора закрыто (отмена, выбор или освобождение): показать все строки.
+func _on_picker_closed() -> void:
+	_picker = null
+	_collapsed_section = ""
+	_refresh_grid()
 
 
 ## Нажатие на занятый прямоугольник: окно закачки этого отряда.
 func _open_loadout(entry_index: int) -> void:
-	var entries := ARMY_ROSTER.entries(_side)
+	var entries := ARMY_ROSTER.entries(0)
 	if entry_index < 0 or entry_index >= entries.size():
 		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):
 		return
 	var base_id := str(entries[entry_index].get("base_id", ""))
 	var window: Node = LOADOUT_WINDOW_SCRIPT.new()
-	window.set("side", _side)
+	window.set("side", 0)
 	window.set("entry_index", entry_index)
 	window.set("weapons", _weapons)
 	window.set("squad_title", _squad_title(base_id))
@@ -295,6 +380,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):
 		return
+	if _picker != null and is_instance_valid(_picker):
+		# Esc закрывает окно выбора юнита, а не редактор.
+		return
 	get_viewport().set_input_as_handled()
 	_on_back_pressed()
 
@@ -314,19 +402,38 @@ func _squad_kind(base_id: String) -> String:
 	return str(ARMY_ROSTER._base_def(base_id).get("unit_kind", ""))
 
 
-## Доступен ли раздел текущей стороне: у стороны есть отряд
+## Название раздела по коду из SECTIONS (неизвестный код — сам код).
+func _section_title(section_code: String) -> String:
+	for section in SECTIONS:
+		if str(section[0]) == section_code:
+			return str(section[1])
+	return section_code
+
+
+## Отряды, которые ростер может взять в раздел: единственный доступный отряд
+## стороны ростера (_side_squad_id), если его unit_kind совпадает с кодом
+## раздела. Иначе — пустой список.
+func _section_candidates(section_code: String) -> Array[String]:
+	var result: Array[String] = []
+	var base_id := _side_squad_id()
+	if not base_id.is_empty() and _squad_kind(base_id) == section_code:
+		result.append(base_id)
+	return result
+
+
+## Доступен ли раздел ростеру: у стороны ростера есть отряд
 ## (_side_squad_id != "") и его unit_kind совпадает с кодом раздела.
 func _section_available(section_code: String) -> bool:
-	var base_id := _side_squad_id(_side)
+	var base_id := _side_squad_id()
 	if base_id.is_empty():
 		return false
 	return _squad_kind(base_id) == section_code
 
 
-## Индексы отрядов стороны (ARMY_ROSTER.entries(side)), относящихся к разделу.
+## Индексы отрядов ростера (ARMY_ROSTER.entries(0)), относящихся к разделу.
 func _section_entry_indices(section_code: String) -> Array:
 	var result: Array = []
-	var entries := ARMY_ROSTER.entries(_side)
+	var entries := ARMY_ROSTER.entries(0)
 	for index in range(entries.size()):
 		var base_id := str(entries[index].get("base_id", ""))
 		if _squad_kind(base_id) == section_code:
@@ -337,32 +444,23 @@ func _section_entry_indices(section_code: String) -> Array:
 ## Можно ли добавить отряд стороны: у стороны есть доступный отряд и
 ## total_cost стороны + цена нового <= limit. Для сторон без отрядов — нельзя.
 func _can_add_squad() -> bool:
-	var base_id := _side_squad_id(_side)
+	var base_id := _side_squad_id()
 	if base_id.is_empty():
 		return false
 	var loadout := ROSTER_LOADOUT.default_loadout(base_id)
 	var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
-	return ARMY_ROSTER.total_cost(_side, _weapons) + price <= ARMY_ROSTER.limit
+	return ARMY_ROSTER.total_cost(0, _weapons) + price <= ARMY_ROSTER.limit
 
 
-## Заголовки вкладок сторон по альянсу ростера: вкладка игрока — его альянс,
-## вкладка врага — противоположный (КАСР → ШВАРЦВАЛЬДЕН / ПРОПАТРИЯ,
-## Союзники → ПРОПАТРИЯ / ШВАРЦВАЛЬДЕН).
-func _side_titles() -> Array:
-	if ARMY_ROSTER.roster_alliance == "allies":
-		return ["ПРОПАТРИЯ", "ШВАРЦВАЛЬДЕН"]
-	return ["ШВАРЦВАЛЬДЕН", "ПРОПАТРИЯ"]
+## Название стороны ростера (альянс и код стороны — из ArmyRoster).
+func _roster_side_title() -> String:
+	return ROSTER_CREATE_DIALOG.side_title(ARMY_ROSTER.roster_alliance, ARMY_ROSTER.roster_side)
 
 
-## Доступный отряд стороны. Игроку — по стороне ростера (ARMY_ROSTER.roster_side:
-## nsr/nsr_joint → НСР, propatria/allies_joint → Пропатрия, иначе отрядов нет);
-## врагу — из отрядов противоположного альянса (kasr → Пропатрия, allies → НСР).
-## "" — у стороны нет доступных отрядов.
-func _side_squad_id(side: int) -> String:
-	if side == SIDE_ENEMY:
-		if ARMY_ROSTER.roster_alliance == "allies":
-			return "squad_nsr_rifle"
-		return "propatria_rifle_squad"
+## Доступный отряд стороны ростера (ARMY_ROSTER.roster_side: nsr/nsr_joint →
+## НСР, propatria/allies_joint → Пропатрия, иначе отрядов нет).
+## "" — у стороны ростера нет доступных отрядов.
+func _side_squad_id() -> String:
 	if ARMY_ROSTER.roster_side == "nsr" or ARMY_ROSTER.roster_side == "nsr_joint":
 		return "squad_nsr_rifle"
 	if ARMY_ROSTER.roster_side == "propatria" or ARMY_ROSTER.roster_side == "allies_joint":
