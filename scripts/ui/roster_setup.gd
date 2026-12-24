@@ -240,7 +240,7 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.set_column_title(3, "ОЧКИ")
 	_roster_table.set_column_title(4, "РАСПРЕДЕЛЕНИЕ")
 	_roster_table.set_column_expand(0, false)
-	_roster_table.set_column_custom_minimum_width(0, 90)
+	_roster_table.set_column_custom_minimum_width(0, FLAG_W + 24)
 	_roster_table.set_column_expand(1, true)
 	_roster_table.set_column_expand_ratio(1, 2)
 	_roster_table.set_column_expand(2, false)
@@ -249,6 +249,8 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.set_column_custom_minimum_width(3, 130)
 	_roster_table.set_column_expand(4, true)
 	_roster_table.set_column_expand_ratio(4, 2)
+	for col in range(_roster_table.columns):
+		_roster_table.set_column_horizontal_alignment(col, HORIZONTAL_ALIGNMENT_CENTER)
 	_roster_table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_roster_table.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_roster_table.item_selected.connect(_on_roster_table_selected)
@@ -528,6 +530,7 @@ func _refresh_roster_table() -> void:
 		var item := _roster_table.create_item(root)
 		item.set_text(0, "")
 		item.set_icon(0, _side_icon(side))
+		item.set_icon_max_width(0, FLAG_W)
 		item.set_tooltip_text(0, _side_name(side))
 		item.set_text(1, display_name)
 		item.set_text(2, "Смешанный")
@@ -670,7 +673,7 @@ func _unique_roster_name() -> String:
 func _on_roster_create_pressed() -> void:
 	var roster_name := _unique_roster_name()
 	ARMY_ROSTER.reset()
-	ARMY_ROSTER.limit = 1000
+	ARMY_ROSTER.limit = 5000
 	_roster_name = roster_name
 	if not ROSTER_STORAGE.save(roster_name):
 		return

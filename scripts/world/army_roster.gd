@@ -14,7 +14,7 @@ extends RefCounted
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 
 ## Лимит очков на сторону (общий на игрока и врага).
-static var limit: int = 1000
+static var limit: int = 5000
 ## Отряды игрока: [{"base_id": String, "loadout": Dictionary}].
 static var player_entries: Array[Dictionary] = []
 ## Отряды врага: [{"base_id": String, "loadout": Dictionary}].
