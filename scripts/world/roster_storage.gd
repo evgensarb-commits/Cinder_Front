@@ -6,6 +6,7 @@ extends RefCounted
 ## записей стороны ({"base_id": String, "loadout": Dictionary}).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
+const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const DIR := "user://rosters"
 const EXT := ".json"
 
@@ -73,6 +74,44 @@ static func load_into(name: String) -> bool:
 	for entry in enemy:
 		ARMY_ROSTER.enemy_entries.append(entry)
 	return true
+
+
+## Прочитать сводку файла ростера БЕЗ изменения текущего ArmyRoster:
+## {"name": String (поле "name" файла), "side": int (пока всегда 0 — ростер
+## описывает обе стороны сразу), "limit": int, "spent": int (сумма цен отрядов
+## ОБЕИХ сторон: RosterLoadout.cost по закачкам + карточка отряда)}.
+## Пусто — файла нет или он не читается как JSON-словарь.
+static func read_summary(name: String) -> Dictionary:
+	var path := path_for(name)
+	if not FileAccess.file_exists(path):
+		return {}
+	var text := FileAccess.get_file_as_string(path)
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {}
+	var data: Dictionary = parsed
+	var weapons := DataLoader.load_weapons()
+	var spent := 0
+	for entry in _entries_of(data.get("player", [])):
+		spent += _entry_cost(entry, weapons)
+	for entry in _entries_of(data.get("enemy", [])):
+		spent += _entry_cost(entry, weapons)
+	var raw_limit: Variant = data.get("limit", 0)
+	var limit := int(raw_limit) if (typeof(raw_limit) == TYPE_INT or typeof(raw_limit) == TYPE_FLOAT) else 0
+	return {
+		"name": str(data.get("name", "")),
+		"side": 0,
+		"limit": limit,
+		"spent": spent,
+	}
+
+
+## Цена одной записи отряда: RosterLoadout.cost(loadout, карточка отряда, weapons).
+static func _entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
+	var base_id := str(entry.get("base_id", ""))
+	var raw_loadout: Variant = entry.get("loadout", {})
+	var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
+	return ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), weapons)
 
 
 ## Отфильтровать записи стороны: только словари с "base_id" и "loadout".
