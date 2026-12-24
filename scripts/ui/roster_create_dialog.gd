@@ -2,14 +2,14 @@ extends Control
 ## Оверлей окна создания нового ростера (экран «Армии» → СОЗДАТЬ).
 ##
 ## Полноэкранное затемнение + панель по центру 520×0: имя ростера (LineEdit),
-## альянс (КАСР / Союзники), контингент (список зависит от альянса) и тип
-## подразделения. «СОЗДАТЬ» шлёт confirmed(альянс, сторона, тип, имя) и
+## альянс (КАСР / Союзники), контингент (список зависит от альянса) и боевой
+## состав. «СОЗДАТЬ» шлёт confirmed(альянс, сторона, тип, имя) и
 ## закрывается, «ОТМЕНА» / Esc — cancelled и закрывается.
 ##
 ## Коды альянса, стороны и типа — те же, что пишутся в файл ростера
 ## (RosterStorage: "alliance", "side", "kind") и читаются таблицей ростеров.
 ## id пунктов OptionButton альянса — индекс в ALLIANCE_CODES, контингента — индекс
-## в списке SIDES_BY_ALLIANCE[альянс], типа — индекс в KINDS.
+## в списке SIDES_BY_ALLIANCE[альянс], боевого состава — индекс в KINDS.
 
 signal confirmed(alliance: String, side: String, kind: String, roster_name: String)
 signal cancelled
@@ -120,7 +120,7 @@ func _build_ui() -> void:
 	for index in range(KINDS.size()):
 		_kind_option.add_item(str(KINDS[index][0]), index)
 	_kind_option.select(0)
-	box.add_child(_make_row("ТИП ПОДРАЗДЕЛЕНИЯ", _kind_option))
+	box.add_child(_make_row("БОЕВОЙ СОСТАВ", _kind_option))
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "ButtonsRow"

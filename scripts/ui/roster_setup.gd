@@ -12,7 +12,7 @@ extends Control
 ## MODE_ARMIES: открывается оверлеем из главного меню (main_menu.gd). Слева —
 ## панель «РОСТЕРЫ» (список файлов RosterStorage + кнопки АРСЕНАЛ, СОЗДАТЬ,
 ## РЕДАКТИРОВАТЬ, УДАЛИТЬ), справа — таблица ростеров (Tree с колонками
-## КОНТИНГЕНТ / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ). «СОЗДАТЬ» открывает
+## КОНТИНГЕНТ / РОСТЕР / АЛЬЯНС / БОЕВОЙ СОСТАВ / ОЧКИ / РАСПРЕДЕЛЕНИЕ). «СОЗДАТЬ» открывает
 ## окно создания ростера (roster_create_dialog.gd), после него — редактор.
 ## Редактор ростера — отдельный оверлей (roster_editor.gd), открываемый по
 ## РЕДАКТИРОВАТЬ / двойному клику; «НАЗАД» просто закрывает экран.
@@ -232,7 +232,7 @@ func _build_rosters_panel() -> PanelContainer:
 
 
 ## Правая панель (MODE_ARMIES): таблица ростеров «RosterTable» — Tree с
-## колонками КОНТИНГЕНТ / РОСТЕР / АЛЬЯНС / ТИП / ОЧКИ / РАСПРЕДЕЛЕНИЕ.
+## колонками КОНТИНГЕНТ / РОСТЕР / АЛЬЯНС / БОЕВОЙ СОСТАВ / ОЧКИ / РАСПРЕДЕЛЕНИЕ.
 func _build_roster_table_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "RosterTablePanel"
@@ -257,7 +257,7 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.set_column_title(0, "КОНТИНГЕНТ")
 	_roster_table.set_column_title(1, "РОСТЕР")
 	_roster_table.set_column_title(2, "АЛЬЯНС")
-	_roster_table.set_column_title(3, "ТИП")
+	_roster_table.set_column_title(3, "БОЕВОЙ СОСТАВ")
 	_roster_table.set_column_title(4, "ОЧКИ")
 	_roster_table.set_column_title(5, "РАСПРЕДЕЛЕНИЕ")
 	_roster_table.set_column_expand(0, false)
@@ -267,7 +267,7 @@ func _build_roster_table_panel() -> PanelContainer:
 	_roster_table.set_column_expand(2, false)
 	_roster_table.set_column_custom_minimum_width(2, 100)
 	_roster_table.set_column_expand(3, false)
-	_roster_table.set_column_custom_minimum_width(3, 140)
+	_roster_table.set_column_custom_minimum_width(3, 170)
 	_roster_table.set_column_expand(4, false)
 	_roster_table.set_column_custom_minimum_width(4, 130)
 	_roster_table.set_column_expand(5, true)
