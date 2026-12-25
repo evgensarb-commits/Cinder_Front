@@ -1,7 +1,7 @@
 extends Control
-## Встроенная под строку выбранного раздела панель выбора отряда
-## (roster_editor.gd) в стиле Wargame. Открывается кликом по строке раздела
-## (или по «+» в ней), закрывает редактор только в пределах своего слота.
+## Встроенная под строку формирования панель выбора юнита (roster_editor.gd)
+## в стиле Wargame. Открывается кликом по ячейке формирования, закрывает
+## редактор только в пределах своего слота.
 ##
 ## Разметка — три слоя поверх друг друга (не колонки):
 ##   ФОН: 3D-вьювер ВСЕГО отряда в строю на весь прямоугольник панели. Построен
@@ -21,18 +21,18 @@ extends Control
 ##     потраченное > лимит), — disabled с текстом «не хватает очков». У выбранной
 ##     карточки рамка 2 px ярко-зелёная, у остальных 1 px тусклая. base_id лежит
 ##     в метаданных кнопки.
-##   СПРАВА СВЕРХУ: карточка отряда (только чтение, мышь пропускает к вьюверу) —
-##     название отряда (font_size 18), квадрат стороны 64×40, строки характеристик
-##     из ARMY_ROSTER._base_def(base_id), список оружия бойцов и внизу «В ростере:
-##     N» — сколько отрядов этого типа уже в ростере.
+##   СПРАВА СВЕРХУ: карточка юнита (только чтение, мышь пропускает к вьюверу) —
+##     название (font_size 18), квадрат стороны 64×40, строки характеристик из
+##     ARMY_ROSTER._base_def(base_id), список оружия бойцов. Для юнита без
+##     карточки отряда (заглушка) — нули и без оружия, строй не строится.
 ## Внизу справа: [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ДОБАВИТЬ» шлёт picked(base_id)
 ## и закрывается (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют
 ## cancelled и закрываются. Начальный выбор — первая доступная карточка.
 ##
 ## Поля side, section_code, section_title, side_title, weapons, limit_points,
-## spent_points, candidates, squad_titles и in_roster_counts задаёт вызывающий
-## (roster_editor.gd) ДО add_child. candidates — доступные отряды раздела у
-## стороны ростера; in_roster_counts — {base_id: сколько уже в ростере}.
+## spent_points, candidates, squad_titles и unit_costs задаёт вызывающий
+## (roster_editor.gd) ДО add_child. candidates — доступные юниты; unit_costs —
+## {id юнита: стоимость} (цена 0 показывается как «0 очк.»).
 ##
 ## ArmyRoster / RosterLoadout подключаются preload-константами, а не class_name.
 
@@ -110,12 +110,10 @@ var weapons: Dictionary = {}
 var limit_points: int = 0
 var spent_points: int = 0
 var candidates: Array[String] = []
-## Названия отрядов (id карточки -> название): таблица SQUAD_TITLES редактора.
+## Названия юнитов (id -> название): таблица для строк карточек и заголовка.
 var squad_titles: Dictionary = {}
-## Сколько отрядов этого типа уже в ростере (для «В ростере: N»): либо карта
-## {base_id: count} (in_roster_counts), либо одно число (in_roster_count).
-var in_roster_count: int = 0
-var in_roster_counts: Dictionary = {}
+## Стоимость юнитов (id -> стоимость): цена в карточке и в правой панели.
+var unit_costs: Dictionary = {}
 
 var _cards_grid: GridContainer = null
 ## Блок карточек (левый верхний) и ряд кнопок (правый нижний): мышь над ними
@@ -130,7 +128,6 @@ var _disabled: Dictionary = {}
 var _selected_base_id: String = ""
 var _title_label: Label = null
 var _card_box: VBoxContainer = null
-var _in_roster_label: Label = null
 var _side_color: Color = SIDE_COLORS[0]
 
 ## Вьювер отряда: контейнер, корень строя и камера.
@@ -268,8 +265,8 @@ func _build_cards_block() -> Control:
 
 
 ## Правая верхняя панель: карточка юнита — название, квадрат стороны, строки
-## характеристик, список оружия и «В ростере: N». Только чтение: мышь
-## пропускает к вьюверу (mouse_filter IGNORE у контейнеров и Label).
+## характеристик, список оружия. Только чтение: мышь пропускает к вьюверу
+## (mouse_filter IGNORE у контейнеров и Label).
 func _build_right_block() -> Control:
 	var block := Control.new()
 	block.name = "RightBlock"
@@ -321,12 +318,6 @@ func _build_right_block() -> Control:
 	_card_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_card_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_card_box)
-
-	_in_roster_label = Label.new()
-	_in_roster_label.name = "InRosterLabel"
-	_in_roster_label.text = "В ростере: %d" % in_roster_count
-	_in_roster_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(_in_roster_label)
 	return block
 
 
@@ -451,7 +442,7 @@ func _card_style(selected: bool, enabled: bool, hover: bool = false) -> StyleBox
 ## кнопки.
 func _make_card(base_id: String) -> Button:
 	var title := _squad_title(base_id)
-	var price := _squad_price(base_id)
+	var price: int = _unit_price(base_id)
 	var affordable: bool = price + spent_points <= limit_points
 	# В узкой карточке название сокращается: первые 13 символов + «…».
 	var card_title: String = title
@@ -567,37 +558,57 @@ func _update_card_styles() -> void:
 		button.add_theme_stylebox_override("disabled", _card_style(selected, false, false))
 
 
-## Обновить правую панель и строй в центре по base_id.
+## Обновить правую панель и строй в центре по base_id. Юнит без карточки отряда
+## (заглушка) показывает нули, без оружия и без строя.
 func _show_unit(base_id: String) -> void:
-	if base_id.is_empty():
+	if base_id == "":
 		return
-	var definition := ARMY_ROSTER._base_def(base_id)
+	var definition: Dictionary = ARMY_ROSTER._base_def(base_id)
 	_title_label.text = _squad_title(base_id)
 	_clear_card()
-	var raw_soldiers: Variant = definition.get("soldiers", [])
+	if definition.size() == 0:
+		_card_box.add_child(_make_line("Бойцов: 0"))
+		_card_box.add_child(_make_line("Здоровье: 0"))
+		_card_box.add_child(_make_line("Броня: 0"))
+		_card_box.add_child(_make_line("Точность: 0 %"))
+		_card_box.add_child(_make_line("Мораль: 0"))
+		_card_box.add_child(_make_line("Скорость: 0 м/с"))
+		_card_box.add_child(_make_line("Цена: %d очк." % _unit_price(base_id)))
+		_clear_squad()
+		return
+	var raw_soldiers: Variant = definition["soldiers"] if "soldiers" in definition else []
 	var soldiers: Array = raw_soldiers if typeof(raw_soldiers) == TYPE_ARRAY else []
 	_card_box.add_child(_make_line("Бойцов: %d" % soldiers.size()))
-	_card_box.add_child(_make_line("Здоровье: %s на бойца" % _format_value(definition.get("soldier_hp", 0))))
-	_card_box.add_child(_make_line("Броня: %s" % _format_value(definition.get("armor", 0))))
-	_card_box.add_child(_make_line("Точность: %s %%" % _format_value(definition.get("base_accuracy", 0))))
-	_card_box.add_child(_make_line("Мораль: %s" % _format_value(definition.get("morale", 0))))
-	_card_box.add_child(_make_line("Скорость: %s м/с" % _format_value(definition.get("move_speed", 0))))
-	_card_box.add_child(_make_line("Цена: %d очк." % _squad_price(base_id)))
-	var weapons_title := Label.new()
+	_card_box.add_child(_make_line("Здоровье: %s на бойца" % _format_value(_definition_value(definition, "soldier_hp"))))
+	_card_box.add_child(_make_line("Броня: %s" % _format_value(_definition_value(definition, "armor"))))
+	_card_box.add_child(_make_line("Точность: %s %%" % _format_value(_definition_value(definition, "base_accuracy"))))
+	_card_box.add_child(_make_line("Мораль: %s" % _format_value(_definition_value(definition, "morale"))))
+	_card_box.add_child(_make_line("Скорость: %s м/с" % _format_value(_definition_value(definition, "move_speed"))))
+	_card_box.add_child(_make_line("Цена: %d очк." % _unit_price(base_id)))
+	var weapons_title: Label = Label.new()
 	weapons_title.name = "WeaponsTitle"
 	weapons_title.text = "ВООРУЖЕНИЕ:"
 	weapons_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_card_box.add_child(weapons_title)
 	for weapon_id in _weapon_ids(soldiers):
-		var line := _make_line(_weapon_title(weapon_id))
+		var line: Label = _make_line(_weapon_title(weapon_id))
 		line.name = "Weapon_%s" % weapon_id
 		_card_box.add_child(line)
-	# «В ростере: N» — сколько отрядов этого типа уже взято в ростер.
-	var count := int(in_roster_counts.get(base_id, in_roster_count))
-	in_roster_count = count
-	if _in_roster_label != null:
-		_in_roster_label.text = "В ростере: %d" % count
 	show_squad(base_id)
+
+
+## Очистить строй в центре (юнит без карточки отряда).
+func _clear_squad() -> void:
+	if _squad_root == null or is_instance_valid(_squad_root) == false:
+		return
+	_clear_children(_squad_root)
+
+
+## Значение поля карточки отряда (нет поля — 0).
+func _definition_value(definition: Dictionary, key: String) -> Variant:
+	if key in definition:
+		return definition[key]
+	return 0
 
 
 func _clear_card() -> void:
@@ -812,6 +823,16 @@ func _unhandled_input(event: InputEvent) -> void:
 func _squad_title(base_id: String) -> String:
 	var title: Variant = squad_titles.get(base_id, base_id)
 	return str(title)
+
+
+## Цена юнита: из unit_costs (id -> стоимость), иначе — штатная цена отряда.
+## Для неизвестного id без unit_costs цена 0, RosterLoadout не вызывается.
+func _unit_price(base_id: String) -> int:
+	if base_id in unit_costs:
+		return int(unit_costs[base_id])
+	if ARMY_ROSTER._base_def(base_id).size() == 0:
+		return 0
+	return _squad_price(base_id)
 
 
 ## Цена отряда в штатной закачке — как в списке редактора.

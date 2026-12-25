@@ -4,15 +4,20 @@ extends Control
 ## Открывается из roster_editor.gd по «+» в строке раздела. Показывает карточки
 ## формирований из data/formations.json с section == section_code (взвод и рота
 ## разведки): название, немецкий подзаголовок, строка-девиз, схема структуры
-## (StructureDiagram, _draw), стоимость и кнопка «ВЫБРАТЬ». «ВЫБРАТЬ» шлёт
-## formation_chosen(id) и закрывает окно; «ОТМЕНА» и Esc шлют cancelled и
-## закрывают. Открытие и закрытие — через SCREEN_ANIM (preload, без class_name).
+## (StructureDiagram, _draw), число ячеек юнитов (unit_slots) и кнопка «ВЫБРАТЬ».
+## «ВЫБРАТЬ» шлёт formation_chosen(id) и закрывает окно; «ОТМЕНА» и Esc шлют
+## cancelled и закрывают. Открытие и закрытие — через SCREEN_ANIM (preload, без
+## class_name).
 ##
 ## Поля section_code и section_title задаёт вызывающий до add_child. Уголки
 ## рамки главного окна — восемь обычных ColorRect (не top_level), позиции
 ## пересчитываются по NOTIFICATION_RESIZED. Панели-карточки помечены
 ## meta "no_corners": тема и шрифт Terminus задаются UISkin.decorate(self)
 ## в начале _ready.
+##
+## Статические помощники (formation_title, formation_subtitle,
+## formation_unit_slots, unit_ids, unit_titles, unit_costs, unit_title) читают
+## тот же data/formations.json — их использует roster_editor.gd.
 
 signal formation_chosen(formation_id: String)
 signal cancelled
@@ -127,6 +132,103 @@ static func formation_section(formation_id: String) -> String:
 	if "section" in formation:
 		return str(formation["section"])
 	return ""
+
+
+## Немецкий подзаголовок формирования по id ("" — записи нет).
+static func formation_subtitle(formation_id: String) -> String:
+	var formation: Dictionary = formation_by_id(formation_id)
+	if "subtitle_de" in formation:
+		return str(formation["subtitle_de"])
+	return ""
+
+
+## Число ячеек юнитов формирования (unit_slots; 0 — записи нет).
+static func formation_unit_slots(formation_id: String) -> int:
+	var formation: Dictionary = formation_by_id(formation_id)
+	if "unit_slots" in formation:
+		return int(formation["unit_slots"])
+	return 0
+
+
+## Список юнитов из data/formations.json (поле "units"; нет — пустой массив).
+static func units_list() -> Array:
+	var result: Array = []
+	var data: Dictionary = load_formations_data()
+	if "units" in data:
+		var raw: Variant = data["units"]
+		if typeof(raw) == TYPE_ARRAY:
+			result = raw
+	return result
+
+
+## Запись юнита по id (пусто — записи нет).
+static func unit_by_id(unit_id: String) -> Dictionary:
+	var data: Dictionary = load_formations_data()
+	if "units" in data:
+		var raw: Variant = data["units"]
+		if typeof(raw) == TYPE_ARRAY:
+			for entry in raw:
+				if typeof(entry) != TYPE_DICTIONARY:
+					continue
+				var unit: Dictionary = entry
+				if "id" in unit:
+					if str(unit["id"]) == unit_id:
+						return unit
+	return {}
+
+
+## Название юнита по id (неизвестный id — сам id).
+static func unit_title(unit_id: String) -> String:
+	var unit: Dictionary = unit_by_id(unit_id)
+	if "title" in unit:
+		return str(unit["title"])
+	return unit_id
+
+
+## id юнитов, доступных в ячейке формирования (в порядке файла).
+static func unit_ids() -> Array[String]:
+	var result: Array[String] = []
+	for entry in units_list():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var unit: Dictionary = entry
+		if "id" in unit:
+			var unit_id: String = str(unit["id"])
+			if unit_id != "":
+				result.append(unit_id)
+	return result
+
+
+## Таблица {id юнита: название} для unit_picker (поле squad_titles).
+static func unit_titles() -> Dictionary:
+	var result: Dictionary = {}
+	for entry in units_list():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var unit: Dictionary = entry
+		if "id" in unit:
+			var unit_id: String = str(unit["id"])
+			var title: String = unit_id
+			if "title" in unit:
+				title = str(unit["title"])
+			result[unit_id] = title
+	return result
+
+
+## Таблица {id юнита: стоимость} для unit_picker (поле unit_costs).
+static func unit_costs() -> Dictionary:
+	var result: Dictionary = {}
+	for entry in units_list():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var unit: Dictionary = entry
+		if "id" in unit:
+			var unit_id: String = str(unit["id"])
+			var cost: int = 0
+			if "cost" in unit:
+				cost = int(unit["cost"])
+			result[unit_id] = cost
+	return result
 
 
 # ==========================================================================
@@ -260,9 +362,9 @@ func _build_card(formation: Dictionary) -> PanelContainer:
 	bottom.add_theme_constant_override("separation", 10)
 	box.add_child(bottom)
 
-	var cost_label := _make_label("Стоимость: %d очк." % _formation_cost(formation), 12, ACCENT_COLOR, false)
-	cost_label.name = "CostLabel"
-	bottom.add_child(cost_label)
+	var unit_slots_label := _make_label("Ячеек юнитов: %d" % _formation_unit_slots(formation), 12, ACCENT_COLOR, false)
+	unit_slots_label.name = "UnitSlotsLabel"
+	bottom.add_child(unit_slots_label)
 	var bottom_spacer := Control.new()
 	bottom_spacer.name = "BottomSpacer"
 	bottom_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -324,9 +426,9 @@ func _button_style(hover: bool) -> StyleBoxFlat:
 	return style
 
 
-func _formation_cost(formation: Dictionary) -> int:
-	if "cost" in formation:
-		return int(formation["cost"])
+func _formation_unit_slots(formation: Dictionary) -> int:
+	if "unit_slots" in formation:
+		return int(formation["unit_slots"])
 	return 0
 
 
@@ -440,15 +542,17 @@ class StructureDiagram extends Control:
 		if font == null:
 			font = ThemeDB.fallback_font
 
-		var hq_title: String = _text_field(formation, "hq_title", "ШТАБ БАТАЛЬОНА")
+		var hq_title: String = "ШТАБ БАТАЛЬОНА"
 		var hq_w: float = minf(160.0, w * 0.48)
 		var hq_rect: Rect2 = Rect2((w - hq_w) * 0.5, 8.0, hq_w, 22.0)
 		_draw_fill(hq_rect, C_BG)
 		_draw_dashed_rect(hq_rect, C_BORDER, 1.0)
 		_draw_text_centered(font, hq_title, hq_rect, 8, C_TEXT)
 
-		var commander: Dictionary = _dict_field(formation, "commander")
-		var commander_title: String = _text_field(commander, "title", "КОМАНДИР")
+		var kind: String = _text_field(formation, "kind", "platoon")
+		var commander_title: String = "ЛЕЙТЕНАНТ / КОМ. ВЗВОДА"
+		if kind == "company":
+			commander_title = "КАПИТАН / КОМ. РОТЫ + УПРАВЛЕНИЕ"
 		var cmd_w: float = minf(208.0, w - 24.0)
 		var cmd_rect: Rect2 = Rect2((w - cmd_w) * 0.5, 64.0, cmd_w, 24.0)
 		_draw_fill(cmd_rect, C_BG)
@@ -459,18 +563,18 @@ class StructureDiagram extends Control:
 		var radio_to: Vector2 = Vector2(cmd_rect.position.x + cmd_rect.size.x * 0.5, cmd_rect.position.y)
 		draw_line(radio_from, radio_to, C_RADIO, 1.5)
 
-		var kind: String = _text_field(formation, "kind", "platoon")
+		var unit_slots: int = _int_field(formation, "unit_slots", 0)
 		if kind == "company":
-			_draw_company(font, w, cmd_rect)
+			_draw_company(font, w, cmd_rect, unit_slots)
 		else:
-			_draw_platoon(font, w, cmd_rect)
+			_draw_platoon(font, w, cmd_rect, unit_slots)
 
-	## Взвод: от командира четыре сплошные зелёные линии к четырём ячейкам.
-	func _draw_platoon(font: Font, w: float, cmd_rect: Rect2) -> void:
-		var slots: Array = _array_field(formation, "slots")
-		var count: int = slots.size()
+	## Взвод: от командира сплошные зелёные линии к ячейкам «ЮНИТ» (их число —
+	## unit_slots).
+	func _draw_platoon(font: Font, w: float, cmd_rect: Rect2, unit_slots: int) -> void:
+		var count: int = unit_slots
 		if count <= 0:
-			return
+			count = 4
 		var margin: float = 4.0
 		var gap: float = 6.0
 		var slot_w: float = (w - margin * 2.0 - gap * float(count - 1)) / float(count)
@@ -478,10 +582,6 @@ class StructureDiagram extends Control:
 		var slot_y: float = 148.0
 		var cmd_bottom: Vector2 = Vector2(cmd_rect.position.x + cmd_rect.size.x * 0.5, cmd_rect.position.y + cmd_rect.size.y)
 		for index in range(count):
-			var raw_slot: Variant = slots[index]
-			if typeof(raw_slot) != TYPE_DICTIONARY:
-				continue
-			var slot: Dictionary = raw_slot
 			var slot_rect: Rect2 = Rect2(margin + float(index) * (slot_w + gap), slot_y, slot_w, slot_h)
 			var slot_top: Vector2 = Vector2(slot_rect.position.x + slot_rect.size.x * 0.5, slot_rect.position.y)
 			draw_line(cmd_bottom, slot_top, C_LINE, 1.0)
@@ -489,56 +589,48 @@ class StructureDiagram extends Control:
 			_draw_frame(slot_rect, C_BORDER, 1.0)
 			_draw_text_centered(font, "ЮНИТ", slot_rect, 8, C_TEXT)
 
-	## Рота: три взвода по три маленьких отделения (пунктир) и слот придания.
-	func _draw_company(font: Font, w: float, cmd_rect: Rect2) -> void:
-		var platoons: Array = _array_field(formation, "platoons")
-		var extra: Dictionary = _dict_field(formation, "extra")
-		var has_extra: bool = "id" in extra
-		var columns: int = platoons.size()
-		if has_extra == true:
-			columns += 1
-		if columns <= 0:
-			return
+	## Рота: три взвода «ЮНИТ» по три ячейки (пунктир) и ячейка усиления «ЮНИТ».
+	## При unit_slots == 12 это 3×3 + 1.
+	func _draw_company(font: Font, w: float, cmd_rect: Rect2, unit_slots: int) -> void:
+		var platoon_count: int = 3
+		var squads_per_platoon: int = 3
+		if unit_slots > 0:
+			var per_platoon: int = int((unit_slots - 1) / platoon_count)
+			if per_platoon > 0:
+				squads_per_platoon = per_platoon
+			if squads_per_platoon > 3:
+				squads_per_platoon = 3
+		var columns: int = platoon_count + 1
 		var margin: float = 3.0
 		var gap: float = 5.0
 		var col_w: float = (w - margin * 2.0 - gap * float(columns - 1)) / float(columns)
 		var top: float = 118.0
 		var cmd_bottom: Vector2 = Vector2(cmd_rect.position.x + cmd_rect.size.x * 0.5, cmd_rect.position.y + cmd_rect.size.y)
-		for index in range(platoons.size()):
-			var raw_platoon: Variant = platoons[index]
-			if typeof(raw_platoon) != TYPE_DICTIONARY:
-				continue
-			var platoon: Dictionary = raw_platoon
+		for index in range(platoon_count):
 			var platoon_rect: Rect2 = Rect2(margin + float(index) * (col_w + gap), top, col_w, 22.0)
 			draw_line(cmd_bottom, Vector2(platoon_rect.position.x + platoon_rect.size.x * 0.5, platoon_rect.position.y), C_LINE, 1.0)
 			_draw_fill(platoon_rect, C_BG)
 			_draw_frame(platoon_rect, C_BORDER, 1.0)
 			_draw_text_centered(font, "ЮНИТ", platoon_rect, 8, C_TEXT)
 
-			var squad_count: int = 3
-			if "squads" in platoon:
-				squad_count = int(platoon["squads"])
-			if squad_count < 1:
-				squad_count = 1
 			var sub_w: float = 16.0
 			var sub_h: float = 10.0
 			var sub_gap: float = 4.0
-			var sub_total: float = float(squad_count) * sub_w + float(squad_count - 1) * sub_gap
+			var sub_total: float = float(squads_per_platoon) * sub_w + float(squads_per_platoon - 1) * sub_gap
 			var sub_start: float = platoon_rect.position.x + (platoon_rect.size.x - sub_total) * 0.5
 			var platoon_bottom: Vector2 = Vector2(platoon_rect.position.x + platoon_rect.size.x * 0.5, platoon_rect.position.y + platoon_rect.size.y)
-			for sub_index in range(squad_count):
+			for sub_index in range(squads_per_platoon):
 				var sub_rect: Rect2 = Rect2(sub_start + float(sub_index) * (sub_w + sub_gap), 158.0, sub_w, sub_h)
 				var sub_top: Vector2 = Vector2(sub_rect.position.x + sub_rect.size.x * 0.5, sub_rect.position.y)
 				_draw_dashed_line(platoon_bottom, sub_top, C_LINE, 1.0, 2.0, 2.0)
 				_draw_fill(sub_rect, C_BG)
 				_draw_frame(sub_rect, C_BORDER, 1.0)
-		if has_extra == true:
-			var extra_index: int = platoons.size()
-			var extra_rect: Rect2 = Rect2(margin + float(extra_index) * (col_w + gap), top, col_w, 34.0)
-			draw_line(cmd_bottom, Vector2(extra_rect.position.x + extra_rect.size.x * 0.5, extra_rect.position.y), C_LINE, 1.0)
-			_draw_fill(extra_rect, C_BG)
-			_draw_frame(extra_rect, C_BORDER, 1.0)
-			_draw_text_centered(font, "ЮНИТ", extra_rect, 8, C_TEXT)
+		var extra_index: int = platoon_count
+		var extra_rect: Rect2 = Rect2(margin + float(extra_index) * (col_w + gap), top, col_w, 34.0)
+		draw_line(cmd_bottom, Vector2(extra_rect.position.x + extra_rect.size.x * 0.5, extra_rect.position.y), C_LINE, 1.0)
+		_draw_fill(extra_rect, C_BG)
+		_draw_frame(extra_rect, C_BORDER, 1.0)
+		_draw_text_centered(font, "ЮНИТ", extra_rect, 8, C_TEXT)
 
 	func _draw_fill(rect: Rect2, color: Color) -> void:
 		draw_rect(rect, color, true)
@@ -598,16 +690,7 @@ class StructureDiagram extends Control:
 			return str(source[key])
 		return fallback
 
-	func _dict_field(source: Dictionary, key: String) -> Dictionary:
+	func _int_field(source: Dictionary, key: String, fallback: int) -> int:
 		if key in source:
-			var raw: Variant = source[key]
-			if typeof(raw) == TYPE_DICTIONARY:
-				return raw
-		return {}
-
-	func _array_field(source: Dictionary, key: String) -> Array:
-		if key in source:
-			var raw: Variant = source[key]
-			if typeof(raw) == TYPE_ARRAY:
-				return raw
-		return []
+			return int(source[key])
+		return fallback
