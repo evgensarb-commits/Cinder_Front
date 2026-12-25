@@ -26,15 +26,19 @@ extends Control
 ## карточке раскрывает строку ячеек формирования (_expanded_formation_index):
 ## заголовок строки — название формирования, плитки — по одной на элемент
 ## entry["units"]; пустая ячейка — «+», занятая — название юнита без цены; клик
-## по ячейке открывает unit_picker.gd в слоте _picker_slot. В строке всегда
-## целое число рядов по TILES_PER_ROW плиток: отряды/формирования раздела
-## (ARMY_ROSTER.entries(0)) + «+», чтобы последний ряд был заполнен целиком
+## по ячейке открывает unit_picker.gd в слоте _picker_slot. В раскрытой строке
+## формирования после ячеек — кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ». В строке всегда
+## целое число рядов по TILES_PER_ROW плиток. Для лимитированных разделов
+## (ROSTER_LIMITS.is_slotted) — занятые записи (ARMY_ROSTER.entries(0)), плитки
+## «+» по числу свободных слотов и пустые держатели до конца ряда; при нулевой
+## ёмкости без записей — одна заблокированная плитка «+», а в конце строки
+## счётчик «занято/всего». Для остальных разделов — записи + «+»
 ## (total = ceil((count + 1) / TILES_PER_ROW) * TILES_PER_ROW). Клик по строке
 ## раздела вне плиток ничего не делает. В обычном режиме все семь строк делят
 ## высоту экрана поровну (SIZE_EXPAND_FILL).
 ## Раздел без формирований в data/formations.json — строка та же, с плитками
 ## «+»; нажатие на «+» ничего не делает (_on_add_pressed выходит при пустом
-## списке формирований раздела).
+## списке формирований раздела или отсутствии свободных слотов).
 ##
 ## Фон экрана — непрозрачный процедурный шейдер (UISkin.add_roster_background):
 ## он закрывает экран «Армии» под редактором целиком. Уголки рамок ui_corner.gd
@@ -45,7 +49,7 @@ extends Control
 ##
 ## _refresh_grid() — единственная отрисовка строк: очищает и строит их заново
 ## (вызывается при подтверждении/отмене формирования, сохранении, удалении
-## отряда и в _ready).
+## отряда/формирования и в _ready).
 ##
 ## «СОХРАНИТЬ» пишет ArmyRoster в файл (RosterStorage.save) и шлёт сигнал saved.
 ## «НАЗАД» / Esc закрывают на один шаг: окно закачки, затем пикер юнита/
@@ -56,6 +60,7 @@ extends Control
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
+const ROSTER_LIMITS := preload("res://scripts/data/roster_limits.gd")
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
 const FORMATION_PICKER := preload("res://scripts/ui/formation_picker.gd")
 const UNIT_PICKER := preload("res://scripts/ui/unit_picker.gd")
@@ -89,6 +94,8 @@ const CELL_FONT_SIZE := 9
 ## «+» заметнее ячеек отрядов: крупный шрифт и ярко-зелёный цвет.
 const ADD_FONT_SIZE := 28
 const ADD_FONT_COLOR := Color(0.6, 1.0, 0.7)
+## Подсказка заблокированной плитки «+»: основа и усиление не дают слотов.
+const NO_SLOTS_TOOLTIP := "Основа и усиление ростера не дают слотов в этот раздел"
 const SECTION_LABEL_WIDTH := 150
 ## Анимация входа в выбор отряда: строка раздела начинает выше рабочей высоты
 ## (_picking_row_height() + ANIM_ROW_START_EXTRA) и сжимается до неё за
@@ -436,6 +443,17 @@ func _make_add_cell() -> Button:
 	return add_cell
 
 
+## Заблокированная плитка «+»: раздел не получает слотов от основы и усиления.
+func _make_locked_add_cell(tooltip: String) -> Button:
+	var add_cell := _make_add_cell()
+	add_cell.disabled = true
+	add_cell.add_theme_stylebox_override("disabled", _cell_style(CELL_BG_DISABLED, CELL_BORDER_DISABLED, 2))
+	add_cell.add_theme_color_override("font_color", Color(0.6, 1.0, 0.7, 0.35))
+	add_cell.add_theme_color_override("font_disabled_color", Color(0.6, 1.0, 0.7, 0.35))
+	add_cell.tooltip_text = tooltip
+	return add_cell
+
+
 ## Обернуть плитку в ячейку-держатель: держатель растягивается на всю ячейку
 ## сетки, а плитка занимает 78 % его ширины и высоты и стоит по центру
 ## (якоря 0.11…0.89, смещения 0). Возвращает держатель для cells.add_child.
@@ -454,6 +472,16 @@ func _wrap_tile(tile: Button) -> Control:
 	tile.offset_right = 0
 	tile.offset_bottom = 0
 	holder.add_child(tile)
+	return holder
+
+
+## Пустой держатель ячейки (как в _wrap_tile, но без плитки): добирает ряд.
+func _make_empty_holder() -> Control:
+	var holder := Control.new()
+	holder.name = "TileHolder"
+	holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return holder
 
 
@@ -568,6 +596,12 @@ func _refresh_grid() -> void:
 					slot_cell.pressed.connect(_on_unit_slot_pressed.bind(_expanded_formation_index, slot_index))
 					cells.add_child(_wrap_tile(slot_cell))
 					section_buttons.append(slot_cell)
+			if picking == false:
+				var remove_button := _make_button("УДАЛИТЬ ФОРМИРОВАНИЕ")
+				remove_button.name = "RemoveFormationButton"
+				remove_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				remove_button.pressed.connect(_on_remove_formation_pressed.bind(_expanded_formation_index))
+				row.add_child(remove_button)
 		else:
 			var entry_indices: Array = _section_entry_indices(section_code)
 			for entry_index in entry_indices:
@@ -595,16 +629,49 @@ func _refresh_grid() -> void:
 					cell.pressed.connect(_open_loadout.bind(entry_index))
 					cells.add_child(_wrap_tile(cell))
 					section_buttons.append(cell)
-			# Пустые плитки — «+»: всего в строке целое число рядов по TILES_PER_ROW
-			# плиток, последний ряд заполняется целиком (+1 — хотя бы одна «+»).
-			var tile_count: int = entry_indices.size()
-			var total_tiles: int = int(ceil(float(tile_count + 1) / float(TILES_PER_ROW))) * TILES_PER_ROW
-			for add_index in range(total_tiles - tile_count):
-				var add_cell: Button = _make_add_cell()
-				add_cell.name = "AddCell%d" % add_index
-				add_cell.pressed.connect(_on_add_pressed.bind(section_code))
-				cells.add_child(_wrap_tile(add_cell))
-				section_buttons.append(add_cell)
+			var capacity: int = _section_capacity(section_code)
+			var used: int = entry_indices.size()
+			if capacity < 0:
+				# Нелимитированный раздел: записи + «+», последний ряд целиком.
+				var total_tiles: int = int(ceil(float(used + 1) / float(TILES_PER_ROW))) * TILES_PER_ROW
+				for add_index in range(total_tiles - used):
+					var add_cell: Button = _make_add_cell()
+					add_cell.name = "AddCell%d" % add_index
+					add_cell.pressed.connect(_on_add_pressed.bind(section_code))
+					cells.add_child(_wrap_tile(add_cell))
+					section_buttons.append(add_cell)
+			else:
+				var add_tile_count: int = 0
+				if capacity == 0 and used == 0:
+					var locked_cell: Button = _make_locked_add_cell(NO_SLOTS_TOOLTIP)
+					locked_cell.name = "AddCellLocked"
+					cells.add_child(_wrap_tile(locked_cell))
+					section_buttons.append(locked_cell)
+					add_tile_count = 1
+				else:
+					var free_slots: int = maxi(capacity - used, 0)
+					for add_index in range(free_slots):
+						var free_cell: Button = _make_add_cell()
+						free_cell.name = "AddCell%d" % add_index
+						free_cell.pressed.connect(_on_add_pressed.bind(section_code))
+						cells.add_child(_wrap_tile(free_cell))
+						section_buttons.append(free_cell)
+					add_tile_count = free_slots
+				# Пустые держатели добирают ряд до целого числа плиток.
+				var row_fill: int = (TILES_PER_ROW - ((used + add_tile_count) % TILES_PER_ROW)) % TILES_PER_ROW
+				for _index in range(row_fill):
+					cells.add_child(_make_empty_holder())
+				var slot_counter := Label.new()
+				slot_counter.name = "SlotCounter"
+				slot_counter.text = "%d/%d" % [used, capacity]
+				slot_counter.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				slot_counter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				slot_counter.tooltip_text = "Занято / всего слотов раздела"
+				slot_counter.add_theme_color_override(
+					"font_color",
+					Color(1.0, 0.5, 0.3) if used > capacity else Color(0.85, 1.0, 0.9)
+				)
+				row.add_child(slot_counter)
 		_grid_buttons.append(section_buttons)
 
 
@@ -617,9 +684,12 @@ func _refresh_points() -> void:
 # ==========================================================================
 
 ## Нажатие на «+» в строке раздела: открыть полноэкранное окно выбора
-## формирования раздела. Раздел без формирований — ничего не делать.
+## формирования раздела. Раздел без формирований или без свободных слотов —
+## ничего не делать.
 func _on_add_pressed(section_code: String) -> void:
 	if _picker != null and is_instance_valid(_picker):
+		return
+	if _section_free(section_code) == 0:
 		return
 	var formations: Array = FORMATION_PICKER.formations_for_section(section_code)
 	if formations.size() == 0:
@@ -627,6 +697,7 @@ func _on_add_pressed(section_code: String) -> void:
 	var picker: Node = FORMATION_PICKER.new()
 	picker.set("section_code", section_code)
 	picker.set("section_title", _section_title(section_code))
+	picker.set("locks", _formation_locks(section_code))
 	picker.connect("formation_chosen", _on_formation_chosen)
 	picker.connect("cancelled", _on_picker_cancelled)
 	picker.tree_exited.connect(_on_picker_closed.bind(picker))
@@ -634,9 +705,19 @@ func _on_add_pressed(section_code: String) -> void:
 	add_child(picker)
 
 
-## Выбрано формирование: закрыть пикер, сразу добавить запись формирования в
-## ростер (пустые ячейки по unit_slots) и обновить сетку.
+## Выбрано формирование: если свободных слотов раздела нет или формирование
+## заблокировано лимитами — ничего не добавлять (пикер закрывается сам); иначе
+## закрыть пикер, сразу добавить запись формирования в ростер (пустые ячейки по
+## unit_slots) и обновить сетку.
 func _on_formation_chosen(formation_id: String) -> void:
+	var section_code: String = FORMATION_PICKER.formation_section(formation_id)
+	if _section_free(section_code) == 0:
+		return
+	var lock_reason: String = ROSTER_LIMITS.formation_lock_reason(
+		formation_id, ARMY_ROSTER.roster_core, ARMY_ROSTER.roster_support, ARMY_ROSTER.entries(0)
+	)
+	if not lock_reason.is_empty():
+		return
 	var old_picker: Node = _picker
 	if old_picker != null and is_instance_valid(old_picker):
 		old_picker.queue_free()
@@ -728,6 +809,19 @@ func _collapse_section_to_formation(formation_entry_index: int) -> void:
 		return
 	_expanded_formation_index = formation_entry_index
 	_collapsed_section = ""
+	_refresh_grid()
+
+
+## Удалить запись формирования по индексу (кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ»).
+## Индекс проверяется; не-формирование не удаляется.
+func _on_remove_formation_pressed(entry_index: int) -> void:
+	var entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
+	if entry_index < 0 or entry_index >= entries.size():
+		return
+	if _is_formation_entry(entries[entry_index]) == false:
+		return
+	entries.remove_at(entry_index)
+	_expanded_formation_index = -1
 	_refresh_grid()
 
 
@@ -837,6 +931,42 @@ func _section_title(section_code: String) -> String:
 		if str(section[0]) == section_code:
 			return str(section[1])
 	return section_code
+
+
+## Ёмкость раздела по слотам (ROSTER_LIMITS): -1 — раздел не лимитируется.
+func _section_capacity(section_code: String) -> int:
+	if ROSTER_LIMITS.is_slotted(section_code) == false:
+		return -1
+	return ROSTER_LIMITS.section_capacity(
+		ARMY_ROSTER.roster_core, ARMY_ROSTER.roster_support, section_code
+	)
+
+
+## Сколько ещё записей раздел может взять: -1 — раздел не лимитируется.
+func _section_free(section_code: String) -> int:
+	var capacity: int = _section_capacity(section_code)
+	if capacity < 0:
+		return -1
+	return maxi(capacity - _section_entry_indices(section_code).size(), 0)
+
+
+## Причины блокировки формирований раздела лимитами: {id: причина} только для
+## недоступных (пустая причина — доступно).
+func _formation_locks(section_code: String) -> Dictionary:
+	var locks: Dictionary = {}
+	for entry in FORMATION_PICKER.formations_for_section(section_code):
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var formation: Dictionary = entry
+		var id: String = str(formation.get("id", ""))
+		if id.is_empty():
+			continue
+		var reason: String = ROSTER_LIMITS.formation_lock_reason(
+			id, ARMY_ROSTER.roster_core, ARMY_ROSTER.roster_support, ARMY_ROSTER.entries(0)
+		)
+		if not reason.is_empty():
+			locks[id] = reason
+	return locks
 
 
 ## Отряды, которые ростер может взять в раздел: единственный доступный отряд

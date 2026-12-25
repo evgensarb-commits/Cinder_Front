@@ -5,6 +5,10 @@ extends Control
 ## альянс (КАСР / Союзники), контингент (список зависит от альянса) и боевой
 ## состав — сетка из шести батальонов (data/battalions.json): первым кликом
 ## выбирается основа, вторым — усиление, третий клик начинает выбор заново.
+## Бокс — кнопка без текста; внутри VBoxContainer BoxText с названием
+## (TitleLabel) и строкой слотов (SlotsLabel, ROSTER_LIMITS.slots_text).
+## В строке состояния при выбранных основе и усилении выводятся слоты состава
+## (ROSTER_LIMITS.roster_slots_text).
 ## «СОЗДАТЬ» шлёт confirmed(альянс, сторона, основа, усиление, имя) и
 ## закрывается, «ОТМЕНА» / Esc — cancelled и закрывается.
 ##
@@ -23,6 +27,7 @@ const SIDES_BY_ALLIANCE := {
 	"allies": [["Сводный", "allies_joint"], ["Армия Пропатрии", "propatria"], ["Наёмники Сан-Ауэра", "mercenaries"]],
 }
 const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
+const ROSTER_LIMITS := preload("res://scripts/data/roster_limits.gd")
 const BATTALIONS_PATH := "res://data/battalions.json"
 ## Стили боксов батальонов: основа — ярко-зелёная рамка 2 px, усиление —
 ## рамка 2 px другого оттенка, невыбранный — тусклая рамка 1 px.
@@ -34,6 +39,11 @@ const CORE_BORDER := Color(0.4, 1.0, 0.6)
 const SUPPORT_BG := Color(0.10, 0.10, 0.02, 0.9)
 const SUPPORT_BORDER := Color(0.85, 1.0, 0.55)
 const SELECTED_BORDER_WIDTH := 2
+## Размеры шрифтов бокса: название и строка слотов.
+const BOX_TITLE_FONT_SIZE := 14
+const BOX_SLOTS_FONT_SIZE := 12
+## Приглушённый цвет подписи слотов; выбранный бокс — COMPOSE_COLOR.
+const MUTED_COLOR := Color(0.6, 0.8, 0.7)
 ## Цвет надписи состояния состава: обычный и тревожный (не выбрано всё).
 const COMPOSE_COLOR := Color(0.85, 1.0, 0.9)
 const COMPOSE_ALARM_COLOR := Color(1.0, 0.5, 0.3)
@@ -47,6 +57,8 @@ var _support_id: String = ""
 var _composition_label: Label = null
 ## Кнопки-боксы батальонов в порядке data/battalions.json.
 var _battalion_buttons: Array[Button] = []
+## Подписи слотов боксов (SlotsLabel) в том же порядке, что _battalion_buttons.
+var _battalion_slot_labels: Array[Label] = []
 ## Коды сторон текущего альянса (id пункта OptionButton = индекс здесь).
 var _side_codes: Array[String] = []
 ## Идёт анимация закрытия окна (повторно не запускать, Esc не обрабатывать).
@@ -160,17 +172,44 @@ func _build_ui() -> void:
 		var id := str(battalion.get("id", ""))
 		if id.is_empty():
 			continue
+		var title := str(battalion.get("title", id))
 		var button := Button.new()
 		button.name = "BattalionBox_%s" % id
-		button.text = str(battalion.get("title", id))
-		button.custom_minimum_size = Vector2(0, 44)
+		button.text = ""
+		button.custom_minimum_size = Vector2(0, 58)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.clip_text = false
-		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		button.set_meta("id", id)
 		button.pressed.connect(_on_battalion_pressed.bind(id))
 		grid.add_child(button)
+
+		# Внутри кнопки — название и строка слотов; мышь ловит только кнопка.
+		var box_text := VBoxContainer.new()
+		box_text.name = "BoxText"
+		box_text.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		box_text.alignment = BoxContainer.ALIGNMENT_CENTER
+		box_text.add_theme_constant_override("separation", 2)
+		box_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		button.add_child(box_text)
+
+		var title_label := Label.new()
+		title_label.name = "TitleLabel"
+		title_label.text = title
+		title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		title_label.add_theme_font_size_override("font_size", BOX_TITLE_FONT_SIZE)
+		title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box_text.add_child(title_label)
+
+		var slots_label := Label.new()
+		slots_label.name = "SlotsLabel"
+		slots_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		slots_label.add_theme_font_size_override("font_size", BOX_SLOTS_FONT_SIZE)
+		slots_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box_text.add_child(slots_label)
+
 		_battalion_buttons.append(button)
+		_battalion_slot_labels.append(slots_label)
 	_refresh_battalions()
 
 	var buttons := HBoxContainer.new()
@@ -257,9 +296,25 @@ func _on_battalion_pressed(id: String) -> void:
 	_refresh_battalions()
 
 
+## Роль бокса для ROSTER_LIMITS.slots_text: "core" или "support". Совпавший
+## с выбранной основой — core, с усилением — support; для невыбранного —
+## core, пока основа пуста, затем support, пока пусто усиление, иначе core.
+func _tile_role(id: String) -> String:
+	if id == _core_id:
+		return "core"
+	if id == _support_id:
+		return "support"
+	if _core_id.is_empty():
+		return "core"
+	if _support_id.is_empty():
+		return "support"
+	return "core"
+
+
 ## Перерисовать боксы под текущий выбор и обновить надпись состояния.
 func _refresh_battalions() -> void:
-	for button in _battalion_buttons:
+	for index in range(_battalion_buttons.size()):
+		var button: Button = _battalion_buttons[index]
 		var id := str(button.get_meta("id", ""))
 		var is_core: bool = (id == _core_id) and (not _core_id.is_empty())
 		var is_support: bool = (id == _support_id) and (not _support_id.is_empty())
@@ -277,6 +332,13 @@ func _refresh_battalions() -> void:
 			width = SELECTED_BORDER_WIDTH
 		for state in ["normal", "hover", "pressed", "disabled"]:
 			button.add_theme_stylebox_override(str(state), _battalion_style(bg, border, width))
+		# Строка слотов: выбранный бокс ярче, остальные приглушены.
+		var slots_label: Label = _battalion_slot_labels[index]
+		slots_label.text = ROSTER_LIMITS.slots_text(id, _tile_role(id), _core_id)
+		if is_core or is_support:
+			slots_label.add_theme_color_override("font_color", COMPOSE_COLOR)
+		else:
+			slots_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_update_composition_label()
 
 
@@ -301,9 +363,10 @@ func _update_composition_label() -> void:
 	elif _support_id.is_empty():
 		_composition_label.text = "Основа: %s. Выберите усиление (30 %% лимитов)" % battalion_title(_core_id)
 	else:
-		_composition_label.text = "Основа: %s · Усиление: %s. Кликните бокс, чтобы начать заново" % [
+		_composition_label.text = "Основа: %s · Усиление: %s · Слоты: %s. Кликните бокс, чтобы начать заново" % [
 			battalion_title(_core_id),
 			battalion_title(_support_id),
+			ROSTER_LIMITS.roster_slots_text(_core_id, _support_id),
 		]
 	_composition_label.add_theme_color_override("font_color", COMPOSE_COLOR)
 

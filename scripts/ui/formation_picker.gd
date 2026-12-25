@@ -9,7 +9,10 @@ extends Control
 ## cancelled и закрывают. Открытие и закрытие — через SCREEN_ANIM (preload, без
 ## class_name).
 ##
-## Поля section_code и section_title задаёт вызывающий до add_child. Уголки
+## Поля section_code, section_title и locks задаёт вызывающий до add_child.
+## locks — словарь {"id формирования": причина блокировки}: заблокированная
+## карточка показывает неактивную кнопку «ВЫБРАТЬ» (с причиной в подсказке) и
+## подпись причины под нижним рядом. Уголки
 ## рамки главного окна — восемь обычных ColorRect (не top_level), позиции
 ## пересчитываются по NOTIFICATION_RESIZED. Панели-карточки помечены
 ## meta "no_corners": тема и шрифт Terminus задаются UISkin.decorate(self)
@@ -37,6 +40,8 @@ const CORNER_THICK := 2.0
 ## Задаются вызывающим до add_child.
 var section_code: String = ""
 var section_title: String = ""
+## {id формирования: причина блокировки}; пусто — все формирования доступны.
+var locks: Dictionary = {}
 
 var _closing: bool = false
 var _main_panel: PanelContainer = null
@@ -373,6 +378,18 @@ func _build_card(formation: Dictionary) -> PanelContainer:
 	choose_button.name = "ChooseButton"
 	choose_button.pressed.connect(_on_choose_pressed.bind(formation_id))
 	bottom.add_child(choose_button)
+
+	if locks.has(formation_id) == true:
+		var lock_reason: String = str(locks[formation_id])
+		choose_button.disabled = true
+		choose_button.add_theme_stylebox_override("disabled", _button_style(false))
+		choose_button.add_theme_color_override("font_disabled_color", MUTED_COLOR)
+		choose_button.tooltip_text = lock_reason
+		var lock_label := _make_label(lock_reason, 11, Color(1.0, 0.5, 0.3), true)
+		lock_label.name = "LockReasonLabel"
+		lock_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lock_label.custom_minimum_size = Vector2(0, 30)
+		box.add_child(lock_label)
 	return card
 
 
@@ -498,6 +515,8 @@ func _notification(what: int) -> void:
 
 func _on_choose_pressed(formation_id: String) -> void:
 	if _closing == true:
+		return
+	if locks.has(formation_id) == true:
 		return
 	formation_chosen.emit(formation_id)
 	_play_close()
