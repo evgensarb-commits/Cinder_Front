@@ -19,8 +19,9 @@ extends Control
 ## в начале _ready.
 ##
 ## Статические помощники (formation_title, formation_subtitle,
-## formation_unit_slots, unit_ids, unit_titles, unit_costs, unit_title) читают
-## тот же data/formations.json — их использует roster_editor.gd.
+## formation_unit_slots, formation_command_slot, formation_command_rank,
+## unit_ids, unit_titles, unit_costs, unit_title) читают тот же
+## data/formations.json — их использует roster_editor.gd.
 
 signal formation_chosen(formation_id: String)
 signal cancelled
@@ -153,6 +154,22 @@ static func formation_unit_slots(formation_id: String) -> int:
 	if "unit_slots" in formation:
 		return int(formation["unit_slots"])
 	return 0
+
+
+## Индекс командирской ячейки формирования (поле "command_slot"; -1 — её нет).
+static func formation_command_slot(formation_id: String) -> int:
+	var formation: Dictionary = formation_by_id(formation_id)
+	if "command_slot" in formation:
+		return int(formation["command_slot"])
+	return -1
+
+
+## Звание командира формирования (поле "command_rank"; "" — её нет).
+static func formation_command_rank(formation_id: String) -> String:
+	var formation: Dictionary = formation_by_id(formation_id)
+	if "command_rank" in formation:
+		return str(formation["command_rank"])
+	return ""
 
 
 ## Список юнитов из data/formations.json (поле "units"; нет — пустой массив).
@@ -574,6 +591,12 @@ class StructureDiagram extends Control:
 		var commander_title: String = "ЛЕЙТЕНАНТ / КОМ. ВЗВОДА"
 		if kind == "company":
 			commander_title = "КАПИТАН / КОМ. РОТЫ + УПРАВЛЕНИЕ"
+		# Командирская ячейка взвода (command_slot): верхний блок — сама
+		# командирская ячейка (юнит + звание командира), ниже — остальные юниты.
+		var cmd_slot: int = _int_field(formation, "command_slot", -1)
+		var command_rank: String = _text_field(formation, "command_rank", "")
+		if kind == "platoon" and cmd_slot >= 0:
+			commander_title = "ЮНИТ + %s" % command_rank.to_upper()
 		var cmd_w: float = minf(208.0, w - 24.0)
 		var cmd_rect: Rect2 = Rect2((w - cmd_w) * 0.5, 64.0, cmd_w, 24.0)
 		_draw_fill(cmd_rect, C_BG)
@@ -588,10 +611,17 @@ class StructureDiagram extends Control:
 		if kind == "company":
 			_draw_company(font, w, cmd_rect, unit_slots)
 		else:
-			_draw_platoon(font, w, cmd_rect, unit_slots)
+			# У взвода с командирской ячейкой верхний блок занят ею самой:
+			# под ним рисуются остальные ячейки (unit_slots - 1, минимум 1).
+			var below_slots: int = unit_slots
+			if cmd_slot >= 0:
+				below_slots = maxi(unit_slots - 1, 1)
+			_draw_platoon(font, w, cmd_rect, below_slots)
 
-	## Взвод: от командира сплошные зелёные линии к ячейкам «ЮНИТ» (их число —
-	## unit_slots).
+	## Взвод: от командира сплошные зелёные линии к ячейкам «ЮНИТ». Их число —
+	## unit_slots; для взвода с командирской ячейкой (command_slot) сюда приходит
+	## unit_slots - 1 (минимум 1): верхний блок — сама командирская ячейка,
+	## остальные стоят под ней.
 	func _draw_platoon(font: Font, w: float, cmd_rect: Rect2, unit_slots: int) -> void:
 		var count: int = unit_slots
 		if count <= 0:

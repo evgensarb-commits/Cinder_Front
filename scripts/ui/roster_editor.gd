@@ -30,6 +30,9 @@ extends Control
 ## _picker_slot, клик по занятой — окно закачки этого юнита
 ## (roster_loadout_window.gd, slot_index = номер ячейки). В пикер юнита
 ## попадают только кандидаты, прошедшие _unit_allowed (requires_battalions).
+## Командирская ячейка формирования (command_slot): пустая показывает «+» и
+## звание командира (command_rank), занятая — название юнита и то же звание;
+## подсказка обеих — «Командирский юнит: Gruppenführer заменяется на <звание>».
 ## Раскрытие анимировано: прочие строки разделов уезжают вниз за край экрана и
 ## гаснут; прочие плитки этой строки гаснут; карточка переезжает на первое место
 ## в строке; из карточки вправо по очереди выдвигаются ячейки юнитов; сразу
@@ -355,12 +358,17 @@ func _make_cell(text: String) -> Button:
 
 
 ## Занятый прямоугольник: Button без текста, внутри VBoxContainer с двумя
-## Label (название отряда, цена) на всю кнопку; мышь ловит только кнопка.
-## Цена 0 не выводится — строка цены остаётся пустой.
-func _make_squad_cell(title: String, price: int) -> Button:
+## Label (название отряда и вторая строка — цена или звание командира) на всю
+## кнопку; мышь ловит только кнопка. Цена 0 не выводится — строка цены остаётся
+## пустой. note — звание командира командирской ячейки: вторая строка (PriceLabel)
+## показывает его в верхнем регистре шрифтом 8 приглушённым зелёным, подсказка —
+## «Командирский юнит: Gruppenführer заменяется на <note>».
+func _make_squad_cell(title: String, price: int, note: String = "") -> Button:
 	var button := _make_cell("")
 	var tooltip: String = title
-	if price != 0:
+	if note != "":
+		tooltip = "Командирский юнит: Gruppenführer заменяется на %s" % note
+	elif price != 0:
 		tooltip = "%s — %d очк." % [title, price]
 	button.tooltip_text = tooltip
 	var box := VBoxContainer.new()
@@ -384,13 +392,18 @@ func _make_squad_cell(title: String, price: int) -> Button:
 	var price_label := Label.new()
 	price_label.name = "PriceLabel"
 	price_label.text = ""
-	if price != 0:
+	if note != "":
+		price_label.text = note.to_upper()
+		price_label.add_theme_font_size_override("font_size", 8)
+		price_label.add_theme_color_override("font_color", Color(0.6, 0.8, 0.7))
+	elif price != 0:
 		price_label.text = "%d очк." % price
 	price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	price_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	price_label.clip_text = true
 	price_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	price_label.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
+	if note == "":
+		price_label.add_theme_font_size_override("font_size", CELL_FONT_SIZE)
 	box.add_child(price_label)
 	return button
 
@@ -465,6 +478,45 @@ func _make_add_cell() -> Button:
 	add_cell.add_theme_stylebox_override("hover", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
 	add_cell.add_theme_stylebox_override("pressed", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
 	add_cell.disabled = false
+	return add_cell
+
+
+## Пустая командирская ячейка взвода: как _make_add_cell (те же стили и рамка),
+## но text = "", а внутри VBoxContainer — «+» (шрифт ADD_FONT_SIZE, цвет
+## ADD_FONT_COLOR) и звание командира в верхнем регистре (шрифт 8, приглушённый
+## зелёный, обрезка). Подсказка — «Командирский юнит: Gruppenführer заменяется
+## на <rank>». Нажатие подключает вызывающий.
+func _make_command_add_cell(rank: String) -> Button:
+	var add_cell := _make_add_cell()
+	add_cell.text = ""
+	add_cell.tooltip_text = "Командирский юнит: Gruppenführer заменяется на %s" % rank
+	var box := VBoxContainer.new()
+	box.name = "CellText"
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", 0)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_cell.add_child(box)
+
+	var plus_label := Label.new()
+	plus_label.name = "PlusLabel"
+	plus_label.text = "+"
+	plus_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	plus_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	plus_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	plus_label.add_theme_font_size_override("font_size", ADD_FONT_SIZE)
+	plus_label.add_theme_color_override("font_color", ADD_FONT_COLOR)
+	box.add_child(plus_label)
+
+	var rank_label := Label.new()
+	rank_label.name = "RankLabel"
+	rank_label.text = rank.to_upper()
+	rank_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rank_label.clip_text = true
+	rank_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rank_label.add_theme_font_size_override("font_size", 8)
+	rank_label.add_theme_color_override("font_color", Color(0.6, 0.8, 0.7))
+	box.add_child(rank_label)
 	return add_cell
 
 
@@ -641,6 +693,10 @@ func _refresh_grid() -> void:
 		row.add_child(cells)
 		if formation_expanded == true:
 			var expanded_index: int = _expanded_formation_index
+			# Командирская ячейка раскрытого формирования: её индекс и звание
+			# командира (-1 и "" — командирской ячейки нет).
+			var cmd_slot: int = FORMATION_PICKER.formation_command_slot(expanded_base_id)
+			var cmd_rank: String = FORMATION_PICKER.formation_command_rank(expanded_base_id)
 			# Первой плиткой — карточка формирования: по ней строка и раскрыта.
 			var expanded_entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
 			var card: Button = _make_formation_card(expanded_entries[expanded_index])
@@ -652,10 +708,21 @@ func _refresh_grid() -> void:
 			for slot_index in range(slot_units.size()):
 				var unit_id: String = str(slot_units[slot_index])
 				var slot_cell: Button
+				# Командирская ячейка (slot_index == command_slot) помечается
+				# званием командира: пустая — «+» и звание, занятая — юнит и звание.
+				var is_command_slot: bool = cmd_rank != "" and slot_index == cmd_slot
 				if unit_id == "":
-					slot_cell = _make_add_cell()
+					if is_command_slot == true:
+						slot_cell = _make_command_add_cell(cmd_rank)
+					else:
+						slot_cell = _make_add_cell()
 				else:
-					slot_cell = _make_squad_cell(FORMATION_PICKER.unit_title(unit_id), 0)
+					if is_command_slot == true:
+						slot_cell = _make_squad_cell(
+							FORMATION_PICKER.unit_title(unit_id), 0, cmd_rank
+						)
+					else:
+						slot_cell = _make_squad_cell(FORMATION_PICKER.unit_title(unit_id), 0)
 				slot_cell.name = "UnitSlotCell%d" % slot_index
 				slot_cell.pressed.connect(_on_unit_slot_pressed.bind(expanded_index, slot_index))
 				# Ячейки выдвинутся из карточки (_slide_slots_out).
