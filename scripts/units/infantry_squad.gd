@@ -202,6 +202,22 @@ var _loss_order_indices: Array[int] = []
 
 var _accent: Color = DEFAULT_ACCENT
 var _view_radius := 700.0
+## ОБЗОР В ДВИЖЕНИИ, м: действует, пока отряд идёт; после остановки за
+## _view_ramp_s плавно возвращается к _view_radius (обзор в стойке).
+var _view_radius_moving := 700.0
+## Время плавного перехода обзора от _view_radius_moving к _view_radius после
+## остановки, с; 0 — перехода нет (сразу view_radius).
+var _view_ramp_s := 0.0
+## СКРЫТНОСТЬ: во сколько раз сокращается дистанция обнаружения отряда
+## противником в стойке (делитель дальности); 1 — скрытности нет. В движении
+## делитель 1 (отряд не скрыт).
+var _stealth_max := 1.0
+## Время плавного перехода скрытности от 1 (движение) к _stealth_max (стойка)
+## после остановки, с; 0 — перехода нет (сразу _stealth_max).
+var _stealth_ramp_s := 0.0
+## Сколько секунд отряд непрерывно стоит; сбрасывается в движении. От него
+## считаются доли плавных переходов обзора и скрытности после остановки.
+var _stopped_time := 0.0
 var _move_speed := 4.5
 ## РЕЖИМ СТРОЯ: id карточки formation_modes (data/combat.json). По умолчанию
 ## dense («ПЛОТНЫЙ СТРОЙ»), второй режим — dispersed («РАЗОЙТИСЬ»).
@@ -331,6 +347,15 @@ func setup(
 		_spacing = float(formation_def.get("spacing", _spacing))
 	_move_speed = float(definition.get("move_speed", _move_speed))
 	_view_radius = float(definition.get("view_radius", _view_radius))
+	# Обзор в движении (нет поля — как обзор в стойке) и время плавного перехода
+	# обзора после остановки; отрицательные значения — 0 (перехода/обзора нет).
+	_view_radius_moving = maxf(float(definition.get("view_radius_moving", _view_radius)), 0.0)
+	_view_ramp_s = maxf(float(definition.get("view_ramp_s", 0.0)), 0.0)
+	# Скрытность в стойке — делитель дальности обнаружения (минимум 0.01, чтобы не
+	# делить на ноль) и время её плавного перехода после остановки.
+	_stealth_max = maxf(float(definition.get("stealth", 1.0)), 0.01)
+	_stealth_ramp_s = maxf(float(definition.get("stealth_ramp_s", 0.0)), 0.0)
+	_stopped_time = 0.0
 
 	# --- Состав: ростер ВНУТРИ карточки отряда; HP — squad_def.soldier_hp ---
 	var soldier_hp := maxf(float(definition.get("soldier_hp", 100.0)), 1.0)
@@ -555,6 +580,9 @@ func tick_movement(delta: float) -> void:
 	if _has_order:
 		_step_anchor(delta)
 	formation.step_soldiers(self, delta)
+	# Таймер стоянки — ДО расчёта видимости огнём: доля перехода после остановки
+	# берётся из него в get_view_radius()/get_stealth_divisor().
+	_update_stationary_time(delta)
 	formation.tick_pickup_run(self, delta)
 	formation.separate_soldiers(self)
 	visuals.push_transforms(self)
@@ -905,6 +933,15 @@ func has_pickup_runs() -> bool:
 ## Стоит ли отряд (нет приказа движения и пути).
 func is_stopped() -> bool:
 	return not _has_order and _path.is_empty()
+
+
+## Таймер стоянки для плавных переходов обзора и скрытности: в движении
+## сбрасывается, в стойке растёт на delta. Зовётся из tick_movement.
+func _update_stationary_time(delta: float) -> void:
+	if is_moving():
+		_stopped_time = 0.0
+	else:
+		_stopped_time += delta
 
 
 ## ОСТАВШИЕСЯ точки маршрута (от текущей до финиша) — для отрисовки движения.
@@ -1413,8 +1450,25 @@ func get_effective_move_speed() -> float:
 	return _move_speed * morale.speed_multiplier() * formation_speed_multiplier()
 
 
+## Доля плавного перехода после остановки: 0 — отряд только что встал,
+## 1 — переход завершён. ramp_s <= 0 — перехода нет, сразу 1.0.
+func stationary_fraction(ramp_s: float) -> float:
+	if ramp_s <= 0.0:
+		return 1.0
+	return clampf(_stopped_time / ramp_s, 0.0, 1.0)
+
+
+## Текущий обзор отряда, м: в движении — _view_radius_moving, после остановки за
+## _view_ramp_s плавно возвращается к _view_radius (обзор в стойке).
 func get_view_radius() -> float:
-	return _view_radius
+	return lerpf(_view_radius_moving, _view_radius, stationary_fraction(_view_ramp_s))
+
+
+## Делитель дистанции обнаружения отряда противником: 1 в движении, после
+## остановки за _stealth_ramp_s плавно приходит к _stealth_max (в стойке). Чем
+## больше делитель, тем на меньшей дистанции противник замечает отряд.
+func get_stealth_divisor() -> float:
+	return lerpf(1.0, _stealth_max, stationary_fraction(_stealth_ramp_s))
 
 
 func get_accent_color() -> Color:
@@ -1875,7 +1929,7 @@ func get_ui_data() -> Dictionary:
 		"stats": {
 			"armor": int(squad_def.get("armor", 0)),
 			"move_speed": float(squad_def.get("move_speed", 0.0)),
-			"view_radius": _view_radius,
+			"view_radius": get_view_radius(),
 		},
 	}
 

@@ -6,6 +6,10 @@ extends RefCounted
 ## alliance/side — альянс и сторона ростера; core/support — основа и усиление
 ## боевого состава (id батальонов из data/battalions.json);
 ## player/enemy — массивы записей стороны ({"base_id": String, "loadout": Dictionary}).
+## Записи формирований — те же поля плюс "formation": true, "units": [String, ...]
+## и "loadouts": [Dictionary, ...]: массив "loadouts" (закачка юнита каждой ячейки)
+## хранится внутри записи формирования автоматически, как есть; пустой словарь или
+## отсутствие записи — штатная закачка юнита (RosterLoadout.default_loadout).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
@@ -60,6 +64,7 @@ static func save(name: String) -> bool:
 
 ## Прочитать файл ростера и заполнить ArmyRoster. false — файла нет или он не
 ## читается как JSON-словарь. Записи стороны без "base_id" и "loadout" пропускаются.
+## Поле "loadouts" записи формирования ("formation": true) переносится как есть.
 ## Старый файл с одним полем "kind" (без core/support): core и support —
 ## "motshutzen" / "motshutzen", значение kind не используется.
 static func load_into(name: String) -> bool:
@@ -107,8 +112,9 @@ static func load_into(name: String) -> bool:
 ## Прочитать сводку файла ростера БЕЗ изменения текущего ArmyRoster:
 ## {"name": String (поле "name" файла), "alliance": String, "side": String
 ## (код стороны), "core": String, "support": String (основа и усиление —
-## коды батальонов), "limit": int, "spent": int (сумма цен отрядов ОБЕИХ сторон:
-## RosterLoadout.cost по закачкам + карточка отряда)}. Нет полей alliance/side —
+## коды батальонов), "limit": int, "spent": int (сумма цен записей ОБЕИХ сторон:
+## RosterLoadout.cost по закачке отряда, для формирования —
+## ArmyRoster.formation_entry_cost по юнитам его ячеек)}. Нет полей alliance/side —
 ## значения по умолчанию "kasr" / "nsr_joint"; нет core/support — "motshutzen" /
 ## "motshutzen".
 ## Пусто — файла нет или он не читается как JSON-словарь.
@@ -148,8 +154,12 @@ static func read_summary(name: String) -> Dictionary:
 	}
 
 
-## Цена одной записи отряда: RosterLoadout.cost(loadout, карточка отряда, weapons).
+## Цена одной записи отряда: RosterLoadout.cost(loadout, карточка отряда, weapons);
+## для записи формирования — ArmyRoster.formation_entry_cost (сумма по юнитам
+## его непустых ячеек).
 static func _entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
+	if ARMY_ROSTER.is_formation_entry(entry):
+		return ARMY_ROSTER.formation_entry_cost(entry, weapons)
 	var base_id := str(entry.get("base_id", ""))
 	var raw_loadout: Variant = entry.get("loadout", {})
 	var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
@@ -157,6 +167,8 @@ static func _entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
 
 
 ## Отфильтровать записи стороны: только словари с "base_id" и "loadout".
+## Записи формирований ("formation": true) проходят так же; их "units" и "loadouts"
+## копируются вместе с записью (глубокая копия).
 static func _entries_of(raw: Variant) -> Array:
 	var result: Array = []
 	if typeof(raw) != TYPE_ARRAY:

@@ -9,8 +9,10 @@ const GRID_PATH := "res://data/grid.json"
 ## Юнит-2: данные отделения живут по фракциям: фракция → род войск → тип отделения.
 ## В папке только числа; код механики — в scripts/.
 ## ЧИСТКА ДАННЫХ: один отряд = один файл. Карточка отряда (со встроенным
-## ростером "soldiers") лежит рядом с weapons.json и читается load_squads(папка).
-const SQUAD_DATA_DIR := "res://data/nsr/infantry/rifle_squad"
+## ростером "soldiers") лежит в папке рода войск или в её непосредственной
+## подпапке (подпапка — тип отделения) и читается load_squads(папка):
+## обход самой папки и одного уровня вниз.
+const SQUAD_DATA_DIR := "res://data/nsr/infantry"
 ## ОБЩИЕ КАРТОЧКИ ОРУЖИЯ: одна папка на все фракции, один файл = один ствол.
 ## Файлы-справки (имя начинается с "_", например _meta.json) код не читает.
 const WEAPONS_DIR := "res://data/weapons"
@@ -108,8 +110,9 @@ static func _load_indexed(path: String, root_key: String) -> Dictionary:
 
 
 ## id отделения -> словарь отделения (MECHANICS.md §11 — Squad).
-## ЧИСТКА ДАННЫХ: path — ПАПКА фракции. Один отряд = один файл: читаются все
-## *.json в папке, КРОМЕ weapons.json (это карточки оружия, не отряды).
+## ЧИСТКА ДАННЫХ: path — ПАПКА рода войск. Один отряд = один файл: читаются все
+## *.json в самой папке И в каждой её непосредственной подпапке (подпапка —
+## тип отделения), КРОМЕ weapons.json (это карточки оружия, не отряды).
 ## Файл без "id" — push_warning и пропуск; пустой/битый JSON — через load_json.
 static func load_squads(path: String = SQUAD_DATA_DIR) -> Dictionary:
 	var result: Dictionary = {}
@@ -117,6 +120,19 @@ static func load_squads(path: String = SQUAD_DATA_DIR) -> Dictionary:
 	if dir == null:
 		push_warning("DataLoader: папка отрядов не найдена — %s" % path)
 		return result
+	_load_squad_files_in(path, result)
+	for sub_name in dir.get_directories():
+		_load_squad_files_in(path.path_join(sub_name), result)
+	return result
+
+
+## Прочитать карточки отрядов из ОДНОЙ папки в result (id -> карточка).
+## weapons.json и файлы не *.json пропускаются; файл без "id" — push_warning
+## и пропуск; пустой/битый JSON — через load_json.
+static func _load_squad_files_in(path: String, result: Dictionary) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
 	for file_name in dir.get_files():
 		if not file_name.ends_with(".json"):
 			continue
@@ -131,7 +147,6 @@ static func load_squads(path: String = SQUAD_DATA_DIR) -> Dictionary:
 			push_warning("DataLoader: карточка отряда без id пропущена в %s" % file_path)
 			continue
 		result[id] = item
-	return result
 
 
 ## id оружия -> словарь оружия (MECHANICS.md §11 — Weapon, M2.2/M2.3).

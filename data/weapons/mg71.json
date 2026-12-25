@@ -1,6 +1,7 @@
 {
   "id": "mg71",
   "name": "MG-71",
+  "carrier_role": "MG-Schütze",
   "type": "mg",
   "group": "mg",
   "enabled": true,

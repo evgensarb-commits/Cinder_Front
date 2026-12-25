@@ -7,6 +7,11 @@ extends RefCounted
 ## Один отряд стороны — словарь {"base_id": String, "loadout": Dictionary}:
 ## base_id — id карточки отряда в data/*.json, loadout — закачка слотов
 ## (см. RosterLoadout: primary / underbarrel / special).
+## Запись формирования — {"base_id": String, "loadout": {}, "formation": true,
+## "units": [String, ...], "loadouts": [Dictionary, ...]}: base_id — id
+## формирования из data/formations.json, units — id юнитов ячеек ("" — пустая
+## ячейка), loadouts — закачка юнита каждой ячейки той же длины (пустой словарь
+## или отсутствие записи — штатная закачка юнита, RosterLoadout.default_loadout).
 ##
 ## Числа баланса — только в data/*.json: здесь лишь лимит очков стороны (по
 ## постановке задачи) и штатный состав по умолчанию.
@@ -24,9 +29,9 @@ static var roster_side: String = "nsr_joint"
 static var roster_core: String = "motshutzen"
 ## Усиление боевого состава: id батальона из data/battalions.json.
 static var roster_support: String = "motshutzen"
-## Отряды игрока: [{"base_id": String, "loadout": Dictionary}].
+## Отряды игрока: обычные записи и записи формирований (см. шапку).
 static var player_entries: Array[Dictionary] = []
-## Отряды врага: [{"base_id": String, "loadout": Dictionary}].
+## Отряды врага: обычные записи и записи формирований (см. шапку).
 static var enemy_entries: Array[Dictionary] = []
 ## Штатная армия (экран сборки не открывался): столько отрядов на сторону.
 const DEFAULT_SQUADS := 4
@@ -68,15 +73,107 @@ static func entries(side: int) -> Array[Dictionary]:
 
 
 # ==========================================================================
+# ФОРМИРОВАНИЯ
+# ==========================================================================
+
+## Запись ростера — формирование ("formation": true).
+static func is_formation_entry(entry: Dictionary) -> bool:
+	return bool(entry.get("formation", false))
+
+
+## Закачка юнита ячейки формирования: entry["loadouts"][slot], если это словарь
+## с ключом "primary"; иначе — штатная закачка юнита
+## (RosterLoadout.default_loadout(entry["units"][slot])). Ячейки нет (slot вне
+## "units") — {}.
+static func formation_unit_loadout(entry: Dictionary, slot: int) -> Dictionary:
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) != TYPE_ARRAY:
+		return {}
+	var units: Array = raw_units
+	if slot < 0 or slot >= units.size():
+		return {}
+	var raw_loadouts: Variant = entry.get("loadouts", [])
+	if typeof(raw_loadouts) == TYPE_ARRAY and slot < (raw_loadouts as Array).size():
+		var raw_loadout: Variant = (raw_loadouts as Array)[slot]
+		if typeof(raw_loadout) == TYPE_DICTIONARY and (raw_loadout as Dictionary).has("primary"):
+			var cell_loadout: Dictionary = raw_loadout
+			return cell_loadout
+	return ROSTER_LOADOUT.default_loadout(str(units[slot]))
+
+
+## Записать закачку юнита ячейки формирования (глубокая копия loadout).
+## "loadouts" дополняется пустыми словарями до длины "units" (и до slot+1).
+## Отрицательный slot — ничего не меняется.
+static func set_formation_unit_loadout(entry: Dictionary, slot: int, loadout: Dictionary) -> void:
+	if slot < 0:
+		return
+	var units_len := 0
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) == TYPE_ARRAY:
+		units_len = (raw_units as Array).size()
+	var loadouts: Array = []
+	var raw_loadouts: Variant = entry.get("loadouts", [])
+	if typeof(raw_loadouts) == TYPE_ARRAY:
+		for value in (raw_loadouts as Array):
+			loadouts.append(value)
+	var length := maxi(units_len, slot + 1)
+	while loadouts.size() < length:
+		loadouts.append({})
+	loadouts[slot] = loadout.duplicate(true)
+	entry["loadouts"] = loadouts
+
+
+## Очистить ячейку формирования: units[slot] = "" и loadouts[slot] = {}.
+## Индекс вне массива "units" — ничего не меняется.
+static func clear_formation_unit(entry: Dictionary, slot: int) -> void:
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) != TYPE_ARRAY:
+		return
+	var units: Array = raw_units
+	if slot < 0 or slot >= units.size():
+		return
+	units[slot] = ""
+	var loadouts: Array = []
+	var raw_loadouts: Variant = entry.get("loadouts", [])
+	if typeof(raw_loadouts) == TYPE_ARRAY:
+		for value in (raw_loadouts as Array):
+			loadouts.append(value)
+	while loadouts.size() < units.size():
+		loadouts.append({})
+	loadouts[slot] = {}
+	entry["loadouts"] = loadouts
+
+
+## Цена формирования: сумма по непустым ячейкам "units" —
+## RosterLoadout.cost(formation_unit_loadout(entry, i), карточка юнита, weapons).
+static func formation_entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
+	var total := 0
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) != TYPE_ARRAY:
+		return total
+	var units: Array = raw_units
+	for index in range(units.size()):
+		var unit_id := str(units[index])
+		if unit_id.is_empty():
+			continue
+		total += ROSTER_LOADOUT.cost(formation_unit_loadout(entry, index), _base_def(unit_id), weapons)
+	return total
+
+
+# ==========================================================================
 # ЦЕНА
 # ==========================================================================
 
-## Сумма цен отрядов стороны по закачкам: для каждой записи —
-## RosterLoadout.cost(loadout, карточка отряда, weapons). weapons — результат
+## Сумма цен записей стороны: для обычной записи —
+## RosterLoadout.cost(loadout, карточка отряда, weapons), для формирования —
+## formation_entry_cost(entry, weapons). weapons — результат
 ## DataLoader.load_weapons(). Карточки читаются из тех же файлов, что и в бою.
 static func total_cost(side: int, weapons: Dictionary) -> int:
 	var total := 0
 	for entry in entries(side):
+		if is_formation_entry(entry):
+			total += formation_entry_cost(entry, weapons)
+			continue
 		var base_id := str(entry.get("base_id", ""))
 		var raw_loadout: Variant = entry.get("loadout", {})
 		var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}

@@ -1,0 +1,32 @@
+{
+  "id": "ssg71",
+  "name": "SSG-71",
+  "carrier_role": "Scharfschütze",
+  "type": "rifle",
+  "group": "rifles",
+  "enabled": true,
+  "caliber": "6,5×55 мм",
+  "tags": [
+    "rifle"
+  ],
+  "fire_rate_rpm": 300,
+  "burst_rounds": 1,
+  "burst_pause_min": 2.0,
+  "burst_pause_max": 2.5,
+  "aim_time": 1.5,
+  "muzzle_velocity": 800.0,
+  "damage_per_round": 12.0,
+  "morale_damage_on_hit": 0.5,
+  "ranging_step": 10.0,
+  "ranging_cap": 20.0,
+  "ap": 10,
+  "can_fire_on_move": false,
+  "move_penalty": 0,
+  "range_short_bonus": 20.0,
+  "close_bonus_disabled_below": 50.0,
+  "range_short_end": 500.0,
+  "range_medium_end": 650.0,
+  "range_max": 750.0,
+  "own_ammo": 120,
+  "cost": 18
+}

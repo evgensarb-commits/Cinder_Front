@@ -22,17 +22,21 @@ extends Control
 ##     карточки рамка 2 px ярко-зелёная, у остальных 1 px тусклая. base_id лежит
 ##     в метаданных кнопки.
 ##   СПРАВА СВЕРХУ: карточка юнита (только чтение, мышь пропускает к вьюверу) —
-##     название (font_size 18), квадрат стороны 64×40, строки характеристик из
-##     ARMY_ROSTER._base_def(base_id), список оружия бойцов. Для юнита без
-##     карточки отряда (заглушка) — нули и без оружия, строй не строится.
+##     название (font_size 18), под ним роль юнита (UnitRoleLabel, font_size 12,
+##     из unit_roles), квадрат стороны 64×40, строки характеристик из
+##     ARMY_ROSTER._base_def(base_id), среди них «Обзор» (в движении → в стойке
+##     при view_radius_moving, иначе view_radius) и «Скрытность» (при stealth),
+##     список оружия бойцов. Для юнита без карточки отряда (заглушка) — нули,
+##     «Обзор: 0 м», «Скрытность: ×1», без оружия, строй не строится.
 ## Внизу справа: [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ДОБАВИТЬ» шлёт picked(base_id)
 ## и закрывается (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют
 ## cancelled и закрываются. Начальный выбор — первая доступная карточка.
 ##
 ## Поля side, section_code, section_title, side_title, weapons, limit_points,
-## spent_points, candidates, squad_titles и unit_costs задаёт вызывающий
-## (roster_editor.gd) ДО add_child. candidates — доступные юниты; unit_costs —
-## {id юнита: стоимость} (цена 0 показывается как «0 очк.»).
+## spent_points, candidates, squad_titles, unit_costs и unit_roles задаёт
+## вызывающий (roster_editor.gd) ДО add_child. candidates — доступные юниты;
+## unit_costs — {id юнита: стоимость} (цена 0 показывается как «0 очк.»);
+## unit_roles — {id юнита: роль} (нет роли — пусто).
 ##
 ## ArmyRoster / RosterLoadout подключаются preload-константами, а не class_name.
 
@@ -65,6 +69,9 @@ const CARD_NAME_FONT_SIZE := 10
 const CARD_PRICE_FONT_SIZE := 9
 const SECTION_TITLE_FONT_SIZE := 16
 const TITLE_FONT_SIZE := 18
+## Роль юнита под названием: шрифт и приглушённый цвет.
+const ROLE_FONT_SIZE := 12
+const ROLE_COLOR := Color(0.6, 0.8, 0.7)
 ## Подложки и рамки карточек: выбранная — 2 px ярко-зелёная, прочие — 1 px тусклая.
 const CARD_BG := Color(0.0, 0.05, 0.02, 0.72)
 const CARD_BG_HOVER := Color(0.06, 0.16, 0.09, 0.82)
@@ -114,6 +121,8 @@ var candidates: Array[String] = []
 var squad_titles: Dictionary = {}
 ## Стоимость юнитов (id -> стоимость): цена в карточке и в правой панели.
 var unit_costs: Dictionary = {}
+## Роли юнитов (id -> роль): подпись под названием в правой панели.
+var unit_roles: Dictionary = {}
 
 var _cards_grid: GridContainer = null
 ## Блок карточек (левый верхний) и ряд кнопок (правый нижний): мышь над ними
@@ -127,6 +136,8 @@ var _disabled: Dictionary = {}
 ## base_id выбранной карточки.
 var _selected_base_id: String = ""
 var _title_label: Label = null
+## Роль выбранного юнита под названием (текст — из unit_roles).
+var _role_label: Label = null
 var _card_box: VBoxContainer = null
 var _side_color: Color = SIDE_COLORS[0]
 
@@ -303,6 +314,14 @@ func _build_right_block() -> Control:
 	_title_label.clip_text = true
 	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_title_label)
+
+	_role_label = Label.new()
+	_role_label.name = "UnitRoleLabel"
+	_role_label.add_theme_font_size_override("font_size", ROLE_FONT_SIZE)
+	_role_label.add_theme_color_override("font_color", ROLE_COLOR)
+	_role_label.clip_text = true
+	_role_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(_role_label)
 
 	var side_image := TextureRect.new()
 	side_image.name = "SideImage"
@@ -559,12 +578,13 @@ func _update_card_styles() -> void:
 
 
 ## Обновить правую панель и строй в центре по base_id. Юнит без карточки отряда
-## (заглушка) показывает нули, без оружия и без строя.
+## (заглушка) показывает нули (обзор 0, скрытность ×1), без оружия и без строя.
 func _show_unit(base_id: String) -> void:
 	if base_id == "":
 		return
 	var definition: Dictionary = ARMY_ROSTER._base_def(base_id)
 	_title_label.text = _squad_title(base_id)
+	_role_label.text = str(unit_roles.get(base_id, ""))
 	_clear_card()
 	if definition.size() == 0:
 		_card_box.add_child(_make_line("Бойцов: 0"))
@@ -573,6 +593,8 @@ func _show_unit(base_id: String) -> void:
 		_card_box.add_child(_make_line("Точность: 0 %"))
 		_card_box.add_child(_make_line("Мораль: 0"))
 		_card_box.add_child(_make_line("Скорость: 0 м/с"))
+		_card_box.add_child(_make_line("Обзор: 0 м"))
+		_card_box.add_child(_make_line("Скрытность: ×1"))
 		_card_box.add_child(_make_line("Цена: %d очк." % _unit_price(base_id)))
 		_clear_squad()
 		return
@@ -584,6 +606,17 @@ func _show_unit(base_id: String) -> void:
 	_card_box.add_child(_make_line("Точность: %s %%" % _format_value(_definition_value(definition, "base_accuracy"))))
 	_card_box.add_child(_make_line("Мораль: %s" % _format_value(_definition_value(definition, "morale"))))
 	_card_box.add_child(_make_line("Скорость: %s м/с" % _format_value(_definition_value(definition, "move_speed"))))
+	# Обзор: в движении → в стойке при view_radius_moving, иначе постоянный
+	# view_radius. Скрытность — множитель дальности обнаружения (если есть).
+	if "view_radius_moving" in definition:
+		_card_box.add_child(_make_line("Обзор: %s → %s м" % [
+			_format_value(definition["view_radius_moving"]),
+			_format_value(_definition_value(definition, "view_radius")),
+		]))
+	else:
+		_card_box.add_child(_make_line("Обзор: %s м" % _format_value(_definition_value(definition, "view_radius"))))
+	if "stealth" in definition:
+		_card_box.add_child(_make_line("Скрытность: ×%s" % _format_value(definition["stealth"])))
 	_card_box.add_child(_make_line("Цена: %d очк." % _unit_price(base_id)))
 	var weapons_title: Label = Label.new()
 	weapons_title.name = "WeaponsTitle"

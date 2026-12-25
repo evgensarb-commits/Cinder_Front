@@ -26,7 +26,10 @@ extends Control
 ## карточке раскрывает строку ячеек формирования (_expanded_formation_index):
 ## заголовок строки — название раздела, плитки — карточка формирования, затем
 ## по одной на элемент entry["units"]; пустая ячейка — «+», занятая — название
-## юнита без цены; клик по ячейке открывает unit_picker.gd в слоте _picker_slot.
+## юнита без цены; клик по пустой ячейке открывает unit_picker.gd в слоте
+## _picker_slot, клик по занятой — окно закачки этого юнита
+## (roster_loadout_window.gd, slot_index = номер ячейки). В пикер юнита
+## попадают только кандидаты, прошедшие _unit_allowed (requires_battalions).
 ## Раскрытие анимировано: прочие строки разделов уезжают вниз за край экрана и
 ## гаснут; прочие плитки этой строки гаснут; карточка переезжает на первое место
 ## в строке; из карточки вправо по очереди выдвигаются ячейки юнитов; сразу
@@ -818,13 +821,26 @@ func _on_picker_cancelled() -> void:
 		_picker.queue_free()
 
 
-## Клик по ячейке формирования: общий вход в выбор юнита (_enter_picking).
-## Уже раскрытая строка (пикер закрыт) — ячейки на месте, пикер откроется сразу.
+## Клик по ячейке формирования: занятая ячейка открывает окно закачки юнита
+## этой ячейки (_open_cell_loadout), пустая — общий вход в выбор юнита
+## (_enter_picking). Пока идёт анимация или открыт пикер/окно закачки — выход.
 func _on_unit_slot_pressed(entry_index: int, slot_index: int) -> void:
+	if _animating:
+		return
+	if _picker != null and is_instance_valid(_picker):
+		return
+	if _loadout_window != null and is_instance_valid(_loadout_window):
+		return
+	var units: Array = _formation_units(entry_index)
+	if slot_index >= 0 and slot_index < units.size() and str(units[slot_index]) != "":
+		_open_cell_loadout(entry_index, slot_index)
+		return
 	_enter_picking(entry_index, slot_index)
 
 
-## Выбран юнит: записать его в entry["units"][slot_index] и обновить строку.
+## Выбран юнит: записать его в entry["units"][slot_index] (закачка ячейки
+## сбрасывается: ARMY_ROSTER.set_formation_unit_loadout с пустым словарём) и
+## обновить строку.
 ## Пикер сам открывается для следующей пустой ячейки этого формирования; пустых
 ## не осталось — закрывается (прочие строки вернутся снизу). Старый пикер сам
 ## делает queue_free: новый уже записан в _picker, и _on_picker_closed старого
@@ -839,6 +855,7 @@ func _on_unit_slot_picked(base_id: String, entry_index: int, slot_index: int) ->
 				var units: Array = raw_units
 				if slot_index >= 0 and slot_index < units.size():
 					units[slot_index] = base_id
+					ARMY_ROSTER.set_formation_unit_loadout(entry, slot_index, {})
 	_refresh_grid()
 	var next_slot: int = _first_empty_slot(entry_index, slot_index + 1)
 	if next_slot >= 0:
@@ -933,9 +950,27 @@ func _open_unit_picker(entry_index: int, slot_index: int) -> void:
 	picker.set("weapons", _weapons)
 	picker.set("limit_points", ARMY_ROSTER.limit)
 	picker.set("spent_points", ARMY_ROSTER.total_cost(0, _weapons))
-	picker.set("candidates", FORMATION_PICKER.unit_ids())
-	picker.set("squad_titles", FORMATION_PICKER.unit_titles())
-	picker.set("unit_costs", FORMATION_PICKER.unit_costs())
+	# Кандидаты — только юниты, разрешённые основе/усилению ростера
+	# (_unit_allowed). Названия и роли — только для них. Цена из unit_costs нужна
+	# лишь юнитам без карточки отряда: настоящим отрядам пикер считает цену сам.
+	var candidate_ids: Array[String] = []
+	for unit_id in FORMATION_PICKER.unit_ids():
+		if _unit_allowed(unit_id) == true:
+			candidate_ids.append(unit_id)
+	var all_titles: Dictionary = FORMATION_PICKER.unit_titles()
+	var all_costs: Dictionary = FORMATION_PICKER.unit_costs()
+	var squad_titles: Dictionary = {}
+	var unit_costs: Dictionary = {}
+	var unit_roles: Dictionary = {}
+	for unit_id in candidate_ids:
+		squad_titles[unit_id] = all_titles.get(unit_id, unit_id)
+		if ARMY_ROSTER._base_def(unit_id).is_empty():
+			unit_costs[unit_id] = int(all_costs[unit_id])
+		unit_roles[unit_id] = str(FORMATION_PICKER.unit_by_id(unit_id).get("role", ""))
+	picker.set("candidates", candidate_ids)
+	picker.set("squad_titles", squad_titles)
+	picker.set("unit_costs", unit_costs)
+	picker.set("unit_roles", unit_roles)
 	picker.connect("picked", _on_unit_slot_picked.bind(entry_index, slot_index))
 	picker.connect("cancelled", _on_picker_closed)
 	picker.tree_exited.connect(_on_picker_closed.bind(picker))
@@ -1102,6 +1137,36 @@ func _open_loadout(entry_index: int) -> void:
 	window.set("entry_index", entry_index)
 	window.set("weapons", _weapons)
 	window.set("squad_title", _squad_title(base_id))
+	window.connect("saved", _refresh_grid)
+	window.connect("removed", _refresh_grid)
+	window.tree_exited.connect(_on_loadout_window_closed)
+	_loadout_window = window
+	add_child(window)
+
+
+## Нажатие на занятую ячейку формирования: окно закачки юнита этой ячейки
+## (slot_index — номер ячейки, entry_index — индекс записи формирования).
+## Заголовок окна — название юнита этой ячейки.
+func _open_cell_loadout(entry_index: int, slot_index: int) -> void:
+	if _animating:
+		return
+	var entries := ARMY_ROSTER.entries(0)
+	if entry_index < 0 or entry_index >= entries.size():
+		return
+	if _loadout_window != null and is_instance_valid(_loadout_window):
+		return
+	var units: Array = _formation_units(entry_index)
+	if slot_index < 0 or slot_index >= units.size():
+		return
+	var unit_id: String = str(units[slot_index])
+	if unit_id.is_empty():
+		return
+	var window: Node = LOADOUT_WINDOW_SCRIPT.new()
+	window.set("side", 0)
+	window.set("entry_index", entry_index)
+	window.set("slot_index", slot_index)
+	window.set("weapons", _weapons)
+	window.set("squad_title", FORMATION_PICKER.unit_title(unit_id))
 	window.connect("saved", _refresh_grid)
 	window.connect("removed", _refresh_grid)
 	window.tree_exited.connect(_on_loadout_window_closed)
@@ -1346,6 +1411,22 @@ func _section_available(section_code: String) -> bool:
 func _is_formation_entry(entry: Dictionary) -> bool:
 	if "formation" in entry:
 		return bool(entry["formation"])
+	return false
+
+
+## Доступен ли юнит в ячейке формирования: если у записи юнита
+## (FORMATION_PICKER.unit_by_id) непустой массив requires_battalions и в нём нет
+## ни основы, ни усиления ростера — false, иначе true.
+func _unit_allowed(unit_id: String) -> bool:
+	var unit: Dictionary = FORMATION_PICKER.unit_by_id(unit_id)
+	var raw_requires: Variant = unit.get("requires_battalions", [])
+	if typeof(raw_requires) != TYPE_ARRAY:
+		return true
+	var requires: Array = raw_requires
+	if requires.is_empty():
+		return true
+	if requires.has(ARMY_ROSTER.roster_core) or requires.has(ARMY_ROSTER.roster_support):
+		return true
 	return false
 
 

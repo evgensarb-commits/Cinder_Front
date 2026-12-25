@@ -157,16 +157,22 @@ static func set_special(loadout: Dictionary, squad_id: String, index: int, id: S
 ##   1. primary — ВСЕМ бойцам, кроме получивших спецоружие как единственное;
 ##      первым элементом weapons стоит primary;
 ##   2. underbarrel (если не "") — ВТОРЫМ элементом weapons ПЕРВОГО бойца (сержант);
-##   3. special: каждый непустой слот сначала выдаётся бойцам подходящих ролей
-##      (ROLE_MATCH; роль бойца — key_role, иначе role; совпадение точное или по
-##      префиксу), затем — с ПОСЛЕДНЕГО свободного бойца назад (сержант
+##   3. special: каждый непустой слот N сначала выдаётся бойцам подходящих ролей:
+##      носитель слота — боец с ТОЧНОЙ ролью "special_N" (N — номер слота с 1),
+##      затем — ROLE_MATCH (роль бойца — key_role, иначе role; совпадение точное
+##      или по префиксу), затем — с ПОСЛЕДНЕГО свободного бойца назад (сержант
 ##      спецоружие не получает). Если спецоружие — основное оружие бойца в
 ##      base_def (стоит первым в его weapons) или пулемёт (type "mg"), оно
 ##      единственное: [спецоружие]; иначе — [primary, спецоружие]. LAW —
 ##      исключение: один слот выдаёт LAW_CARRIERS бойцов, каждому
 ##      [primary, "propatria_law"].
 ## Лишнее спецоружие, не поместившееся на свободных бойцов, молча не выдаётся.
-## role и key_role бойцов НЕ меняются (правило потерь Пропатрии опирается на key_role).
+## 4. Имена: получивший спецоружие с непустым "carrier_role" (карточка оружия)
+##    получает name = carrier_role; боец, оставшийся только с основным оружием,
+##    но носивший такое спецоружие в ИСХОДНОЙ карточке отряда, — name =
+##    "soldier_base_name" карточки отряда (нет поля — имя не меняется).
+##    Остальные имена не меняются. role и key_role бойцов НЕ меняются (правило
+##    потерь Пропатрии опирается на key_role).
 static func build_definition(base_id: String, loadout: Dictionary, base_def: Dictionary,
 		weapons: Dictionary) -> Dictionary:
 	var card: Dictionary = base_def.duplicate(true)
@@ -192,14 +198,18 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 		weapons_by_soldier.append(list)
 
 	# 3) Спецоружие — сначала по ролям бойцов, затем с последнего свободного назад.
+	#    Носитель слота N — боец с ролью "special_N" (точное совпадение), затем ROLE_MATCH.
 	var occupied: Dictionary = {}
+	# Индекс бойца -> id выданного ему спецоружия (для имён по carrier_role).
+	var special_by_soldier: Dictionary = {}
 	var cursor := count - 1
-	for value in special:
-		var special_id := str(value)
+	for slot_index in range(special.size()):
+		var special_id := str(special[slot_index])
 		if special_id.is_empty():
 			continue
 		var carriers := LAW_CARRIERS if special_id == LAW_WEAPON else 1
 		var only_weapon := _weapon_type(special_id, weapons) == "mg"
+		var slot_role := "special_%d" % (slot_index + 1)
 		var candidates: Array = ROLE_MATCH.get(special_id, [])
 		var assigned := 0
 		for index in range(SERGEANT_INDEX + 1, count):
@@ -213,14 +223,15 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 			var role := str((soldier as Dictionary).get("key_role", ""))
 			if role.is_empty():
 				role = str((soldier as Dictionary).get("role", ""))
-			var matched := false
-			for candidate in candidates:
-				var expected := str(candidate)
-				if expected.is_empty():
-					continue
-				if role == expected or role.begins_with(expected):
-					matched = true
-					break
+			var matched := role == slot_role
+			if not matched:
+				for candidate in candidates:
+					var expected := str(candidate)
+					if expected.is_empty():
+						continue
+					if role == expected or role.begins_with(expected):
+						matched = true
+						break
 			if not matched:
 				continue
 			var base_weapons: Variant = (soldier as Dictionary).get("weapons", [])
@@ -232,6 +243,7 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 			else:
 				weapons_by_soldier[index] = [primary, special_id]
 			occupied[index] = true
+			special_by_soldier[index] = special_id
 			assigned += 1
 		while assigned < carriers and cursor > SERGEANT_INDEX:
 			if occupied.has(cursor):
@@ -249,14 +261,31 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 			else:
 				weapons_by_soldier[cursor] = [primary, special_id]
 			occupied[cursor] = true
+			special_by_soldier[cursor] = special_id
 			assigned += 1
 			cursor -= 1
 
+	# 4) Имена: носитель спецоружия — по carrier_role; оставшийся с основным
+	#    оружием, но носивший такое спецоружие в исходной карточке, — soldier_base_name.
+	var base_name := str(card.get("soldier_base_name", ""))
+	var base_soldiers: Variant = base_def.get("soldiers", [])
 	for index in range(count):
 		var entry: Variant = soldiers[index]
 		if typeof(entry) != TYPE_DICTIONARY:
 			continue
-		(entry as Dictionary)["weapons"] = weapons_by_soldier[index]
+		var soldier_card: Dictionary = entry
+		var original_soldier: Dictionary = {}
+		if typeof(base_soldiers) == TYPE_ARRAY and index < (base_soldiers as Array).size():
+			var original_entry: Variant = (base_soldiers as Array)[index]
+			if typeof(original_entry) == TYPE_DICTIONARY:
+				original_soldier = original_entry
+		soldier_card["weapons"] = weapons_by_soldier[index]
+		var special_id := str(special_by_soldier.get(index, ""))
+		var role_name := carrier_role(special_id, weapons)
+		if not role_name.is_empty():
+			soldier_card["name"] = role_name
+		elif special_id.is_empty() and not base_name.is_empty() and has_carrier_weapon(original_soldier, weapons):
+			soldier_card["name"] = base_name
 	return card
 
 
@@ -317,3 +346,24 @@ static func _weapon_type(weapon_id: String, weapons: Dictionary) -> String:
 	if typeof(card) != TYPE_DICTIONARY:
 		return ""
 	return str((card as Dictionary).get("type", ""))
+
+
+## carrier_role карточки оружия ("" — оружия нет или поля нет).
+static func carrier_role(weapon_id: String, weapons: Dictionary) -> String:
+	if weapon_id.is_empty():
+		return ""
+	var card: Variant = weapons.get(weapon_id, {})
+	if typeof(card) != TYPE_DICTIONARY:
+		return ""
+	return str((card as Dictionary).get("carrier_role", ""))
+
+
+## Есть ли у бойца (поле "weapons") хоть одно оружие с непустым carrier_role.
+static func has_carrier_weapon(soldier: Dictionary, weapons: Dictionary) -> bool:
+	var raw: Variant = soldier.get("weapons", [])
+	if typeof(raw) != TYPE_ARRAY:
+		return false
+	for value in raw:
+		if not carrier_role(str(value), weapons).is_empty():
+			return true
+	return false

@@ -1,15 +1,21 @@
 extends Control
 ## Модальное окно закачки одного отряда (перед боем).
 ##
-## Открывается из roster_setup.gd кнопкой «ЗАКАЧКА...» для выбранного отряда
-## стороны. Работает с КОПИЕЙ закачки: «ГОТОВО» записывает её в выбранную
-## запись ArmyRoster, только если новая цена стороны не выходит за лимит
-## (иначе сообщение, изменения не сохраняются). Esc — закрыть без сохранения.
+## Открывается из roster_setup.gd кнопкой «ЗАКАЧКА...» (запись отряда целиком,
+## slot_index = -1) и из roster_editor.gd кликом по занятой ячейке формирования
+## (slot_index >= 0 — номер ячейки entry["units"]). Работает с КОПИЕЙ закачки:
+## «ГОТОВО» пишет её в запись ArmyRoster (запись отряда — entry["loadout"],
+## ячейка формирования — ARMY_ROSTER.set_formation_unit_loadout), только если
+## новая цена стороны не выходит за лимит (иначе сообщение, изменения не
+## сохраняются). Esc — закрыть без сохранения. Кнопка удаления: в ячейке —
+## «УБРАТЬ ИЗ ЯЧЕЙКИ» (ARMY_ROSTER.clear_formation_unit), у отряда —
+## «УДАЛИТЬ ОТРЯД».
 ##
 ## Слоты — из data/roster_slots.json (RosterLoadout.slots_for):
 ##   • ОСНОВНОЕ ОРУЖИЕ — primary_pool;
 ##   • СУБ-СЛОТ — underbarrel_by_primary[primary] («— нет —» — пусто);
-##   • СПЕЦОРУЖИЕ — special_count слотов из special_pool (дубликаты разрешены).
+##   • СПЕЦОРУЖИЕ — special_count слотов из special_pool (дубликаты разрешены);
+##     подпись строки — «Слот N» и carrier_role выбранного оружия (если поле есть).
 ## Цена и счётчик стороны считаются RosterLoadout.cost / ArmyRoster.total_cost.
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
@@ -19,9 +25,11 @@ const ROSTER_COST := preload("res://scripts/data/roster_cost.gd")
 signal saved
 signal removed
 
-## Заполняются вызывающим до add_child (см. roster_setup.gd).
+## Заполняются вызывающим до add_child (см. roster_setup.gd, roster_editor.gd).
 var side: int = 0
 var entry_index: int = -1
+## Номер ячейки формирования (entry["units"]); -1 — запись отряда целиком.
+var slot_index: int = -1
 var weapons: Dictionary = {}
 var squad_title: String = ""
 
@@ -32,6 +40,8 @@ var _original_price := 0
 var _primary_option: OptionButton = null
 var _underbarrel_option: OptionButton = null
 var _special_options: Array[OptionButton] = []
+## Label строк слотов спецоружия: подпись обновляется с carrier_role оружия.
+var _special_labels: Array[Label] = []
 var _primary_ids: Array[String] = []
 var _underbarrel_ids: Array[String] = []
 var _special_ids: Array = []
@@ -49,11 +59,29 @@ func _ready() -> void:
 		queue_free()
 		return
 	var entry: Dictionary = entries[entry_index]
-	_base_id = str(entry.get("base_id", ""))
+	var loadout: Dictionary = {}
+	if slot_index >= 0:
+		# Ячейка формирования: отряд — entry["units"][slot_index], закачка —
+		# ARMY_ROSTER.formation_unit_loadout; пустой id — закрыться.
+		var raw_units: Variant = entry.get("units", [])
+		if typeof(raw_units) != TYPE_ARRAY or slot_index >= (raw_units as Array).size():
+			queue_free()
+			return
+		_base_id = str((raw_units as Array)[slot_index])
+		if _base_id.is_empty():
+			queue_free()
+			return
+		var raw_cell_loadout: Variant = ARMY_ROSTER.formation_unit_loadout(entry, slot_index)
+		loadout = raw_cell_loadout if typeof(raw_cell_loadout) == TYPE_DICTIONARY else {}
+	else:
+		_base_id = str(entry.get("base_id", ""))
+		if _base_id.is_empty():
+			queue_free()
+			return
+		var raw_loadout: Variant = entry.get("loadout", {})
+		loadout = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
 	if squad_title.is_empty():
 		squad_title = _base_id
-	var raw_loadout: Variant = entry.get("loadout", {})
-	var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
 	_loadout = ROSTER_LOADOUT.sanitize(loadout, _base_id)
 	_original_price = ROSTER_LOADOUT.cost(_loadout, ARMY_ROSTER._base_def(_base_id), weapons)
 	_build_ui()
@@ -134,7 +162,10 @@ func _build_ui() -> void:
 		option.item_selected.connect(_on_special_selected.bind(slot))
 		_special_options.append(option)
 		_special_ids.append([])
-		box.add_child(_make_row("Слот %d" % (slot + 1), option))
+		var row := _make_row("Слот %d" % (slot + 1), option)
+		# Первый ребёнок строки — Label подписи слота (см. _make_row).
+		_special_labels.append(row.get_child(0) as Label)
+		box.add_child(row)
 
 	var spacer := Control.new()
 	spacer.name = "Spacer"
@@ -161,7 +192,7 @@ func _build_ui() -> void:
 	buttons.add_theme_constant_override("separation", 12)
 	var remove_button := Button.new()
 	remove_button.name = "RemoveButton"
-	remove_button.text = "УДАЛИТЬ ОТРЯД"
+	remove_button.text = "УБРАТЬ ИЗ ЯЧЕЙКИ" if slot_index >= 0 else "УДАЛИТЬ ОТРЯД"
 	remove_button.pressed.connect(_on_remove_pressed)
 	buttons.add_child(remove_button)
 	var done_button := Button.new()
@@ -228,6 +259,27 @@ func _refresh_special_options() -> void:
 		if typeof(special) == TYPE_ARRAY and slot < (special as Array).size():
 			current = str((special as Array)[slot])
 		_select_option(option, ids, current)
+		# Подпись «Слот N — <carrier_role>» для реально выбранного пункта.
+		var selected: int = option.selected
+		var selected_id := ""
+		if selected >= 0 and selected < ids.size():
+			selected_id = ids[selected]
+		_update_special_label(slot, selected_id)
+
+
+## Подпись строки слота спецоружия: «Слот N» и carrier_role выбранного оружия
+## из weapons (нет поля или оно пустое — без суффикса).
+func _update_special_label(slot: int, weapon_id: String) -> void:
+	if slot < 0 or slot >= _special_labels.size():
+		return
+	var text := "Слот %d" % (slot + 1)
+	if not weapon_id.is_empty():
+		var card: Variant = weapons.get(weapon_id, {})
+		if typeof(card) == TYPE_DICTIONARY:
+			var carrier_role := str((card as Dictionary).get("carrier_role", ""))
+			if not carrier_role.is_empty():
+				text = "%s — %s" % [text, carrier_role]
+	_special_labels[slot].text = text
 
 
 ## Выбрать в OptionButton пункт, чей id == current (0 — «— нет —» / первый).
@@ -263,6 +315,8 @@ func _on_special_selected(item_index: int, slot: int) -> void:
 	if item_index < 0 or item_index >= ids.size():
 		return
 	_loadout = ROSTER_LOADOUT.set_special(_loadout, _base_id, slot, ids[item_index])
+	# Подпись слота — с ролью носителя выбранного оружия.
+	_update_special_label(slot, ids[item_index])
 	_refresh_totals()
 
 
@@ -285,14 +339,19 @@ func _side_total() -> int:
 	return ARMY_ROSTER.total_cost(side, weapons) - _original_price + _current_price()
 
 
-## «УДАЛИТЬ ОТРЯД»: убрать запись entry_index стороны side, сообщить removed
-## и закрыть окно (без сохранения закачки).
+## Кнопка удаления: в ячейке формирования — «УБРАТЬ ИЗ ЯЧЕЙКИ»
+## (ARMY_ROSTER.clear_formation_unit), у отряда — «УДАЛИТЬ ОТРЯД» (запись
+## entry_index стороны side). В обоих случаях removed и закрытие окна (без
+## сохранения закачки).
 func _on_remove_pressed() -> void:
 	var entries := ARMY_ROSTER.entries(side)
 	if entry_index < 0 or entry_index >= entries.size():
 		queue_free()
 		return
-	entries.remove_at(entry_index)
+	if slot_index >= 0:
+		ARMY_ROSTER.clear_formation_unit(entries[entry_index], slot_index)
+	else:
+		entries.remove_at(entry_index)
 	removed.emit()
 	queue_free()
 
@@ -309,8 +368,12 @@ func _on_done_pressed() -> void:
 	if entry_index < 0 or entry_index >= entries.size():
 		queue_free()
 		return
-	var entry: Dictionary = entries[entry_index]
-	entry["loadout"] = _loadout.duplicate(true)
+	if slot_index >= 0:
+		# Ячейка формирования: закачка юнита в ячейку.
+		ARMY_ROSTER.set_formation_unit_loadout(entries[entry_index], slot_index, _loadout.duplicate(true))
+	else:
+		var entry: Dictionary = entries[entry_index]
+		entry["loadout"] = _loadout.duplicate(true)
 	saved.emit()
 	queue_free()
 

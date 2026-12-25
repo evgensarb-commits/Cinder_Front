@@ -1,6 +1,7 @@
 {
   "id": "rpg_placeholder",
   "name": "РПГ-7",
+  "carrier_role": "Panzerjäger",
   "type": "rpg",
   "group": "rpg",
   "enabled": true,

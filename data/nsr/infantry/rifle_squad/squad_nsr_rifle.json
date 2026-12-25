@@ -6,7 +6,9 @@
     "morale": "morale — МАКСИМУМ морали отряда в очках; текущая мораль считается в механике (scripts/units/infantry_morale.gd). morale_regen_per_sec — восстановление очков в секунду, когда по отряду не стреляют. morale_loss_per_death — потеря очков за гибель одного бойца. Пороги состояний — в ДОЛЯХ от максимума (выше 0.80 норма, 0.30–0.80 дебафы с максимумом при 0.25, 0.05–0.30 прижат, ниже 0.05 отступление).",
     "sprint": "sprint_duration_s — длительность спринта, с; sprint_cooldown_s — пауза между спринтами после окончания, с. Множитель скорости спринта — структурная константа кода.",
     "callsigns": "Позывной отряда — случайный из этого списка, БЕЗ ПОВТОРОВ на поле: имена, занятые другими отрядами, пропускаются; отряд уничтожен или эвакуирован — его позывной освобождается. Все имена списка заняты — отряд берёт свободное имя из запаса (списки позывных других карточек отрядов).",
-    "cost": "cost_base — цена отряда без оружия; к ней прибавляются цены стволов в слотах (cost карточек оружия). Базовое отделение НСР в штатной закачке стоит 150."
+    "cost": "cost_base — цена отряда без оружия; к ней прибавляются цены стволов в слотах (cost карточек оружия). Базовое отделение НСР в штатной закачке стоит 150.",
+    "names": "Имя бойца — носителя спецоружия берётся из поля carrier_role карточки оружия; soldier_base_name — имя бойца, оставшегося только с основным оружием.",
+    "roles": "special_N — роль носителя слота спецоружия N (один боец на слот)."
   },
   "id": "squad_nsr_rifle",
   "type": "infantry_rifle",
@@ -47,6 +49,7 @@
     "Blei",
     "Keller"
   ],
+  "soldier_base_name": "Schütze",
   "loss_order": [
     "rifleman_1",
     "rifleman_2",
@@ -80,13 +83,13 @@
   "soldiers": [
     { "id": "sold_01", "name": "Боец 01", "rank": "placeholder", "role": "sergeant", "weapons": ["sg71", "ag71"] },
     { "id": "sold_02", "name": "Боец 02", "rank": "placeholder", "role": "radio", "weapons": ["sg71"] },
-    { "id": "sold_03", "name": "Боец 03", "rank": "placeholder", "role": "mg_gunner", "weapons": ["mg71"] },
-    { "id": "sold_04", "name": "Боец 04", "rank": "placeholder", "role": "mg_assist", "weapons": ["sg71"] },
-    { "id": "sold_05", "name": "Боец 05", "rank": "placeholder", "role": "rpg_gunner", "weapons": ["rpg_placeholder"] },
-    { "id": "sold_06", "name": "Боец 06", "rank": "placeholder", "role": "rpg_assist", "weapons": ["sg71"] },
-    { "id": "sold_07", "name": "Боец 07", "rank": "placeholder", "role": "rifleman_1", "weapons": ["sg71"] },
-    { "id": "sold_08", "name": "Боец 08", "rank": "placeholder", "role": "rifleman_2", "weapons": ["sg71"] },
-    { "id": "sold_09", "name": "Боец 09", "rank": "placeholder", "role": "rifleman_3", "weapons": ["sg71"] },
-    { "id": "sold_10", "name": "Боец 10", "rank": "placeholder", "role": "rifleman_4", "weapons": ["sg71"] }
+    { "id": "sold_03", "name": "MG-Schütze", "rank": "placeholder", "role": "mg_gunner", "weapons": ["mg71"] },
+    { "id": "sold_04", "name": "Schütze", "rank": "placeholder", "role": "mg_assist", "weapons": ["sg71"] },
+    { "id": "sold_05", "name": "Panzerjäger", "rank": "placeholder", "role": "rpg_gunner", "weapons": ["rpg_placeholder"] },
+    { "id": "sold_06", "name": "Schütze", "rank": "placeholder", "role": "rpg_assist", "weapons": ["sg71"] },
+    { "id": "sold_07", "name": "Schütze", "rank": "placeholder", "role": "rifleman_1", "weapons": ["sg71"] },
+    { "id": "sold_08", "name": "Schütze", "rank": "placeholder", "role": "rifleman_2", "weapons": ["sg71"] },
+    { "id": "sold_09", "name": "Schütze", "rank": "placeholder", "role": "rifleman_3", "weapons": ["sg71"] },
+    { "id": "sold_10", "name": "Schütze", "rank": "placeholder", "role": "rifleman_4", "weapons": ["sg71"] }
   ]
 }

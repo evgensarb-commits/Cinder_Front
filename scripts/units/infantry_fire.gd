@@ -30,7 +30,8 @@ extends RefCounted
 ##     стартовой задержкой 0..(burst_pause_max − burst_pause_min) из карточки
 ##     оружия (против одновременного залпа; ≤ 0 → задержки нет).
 ##  4) ЦЕЛЬ ОТРЯДА — скан раз в 1 c: ближайший вражеский отряд (по расстоянию
-##     ЦЕНТРОВ), у которого есть живой боец в view_radius от ЦЕНТРА нашего
+##     ЦЕНТРОВ), у которого есть живой боец в нашем view_radius (с учётом
+##     скрытности этого отряда — его get_stealth_divisor) от ЦЕНТРА нашего
 ##     отряда и с чистой линией центр → боец по GridData (blockSight).
 ##  5) ЦЕЛЬ СТРЕЛКА — случайный живой боец целевого отряда, видимый СТРЕЛКУ
 ##     (линия позиция стрелка → позиция бойца чиста по сетке). Список видимых
@@ -496,15 +497,17 @@ func clear_attack_order() -> void:
 
 
 ## true — цель видна ИЗ ЗАДАННОЙ ТОЧКИ (центр отряда, если точка не задана):
-## у цели есть живой боец в пределах view_radius с чистой линией по сетке.
-## Нужно приказу attack-move (Стадия 4C) и скану целей.
+## у цели есть живой боец в пределах view_radius / делителя скрытности цели
+## (get_stealth_divisor: в стойке — stealth, в движении — 1) и с чистой линией
+## по сетке. Нужно приказу attack-move (Стадия 4C) и скану целей.
 func is_visible_from(squad, target, from_point: Vector3 = Vector3.INF) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
 	if not target.has_alive_soldiers():
 		return false
 	var origin: Vector3 = squad.squad_anchor() if from_point == Vector3.INF else from_point
-	var view_radius: float = squad.get_view_radius()
+	# Скрытный отряд в стойке замечается только на view_radius / его stealth.
+	var view_radius: float = squad.get_view_radius() / target.get_stealth_divisor()
 	for index in range(target.get_soldier_count()):
 		if not target.soldier_alive(index):
 			continue
@@ -517,7 +520,8 @@ func is_visible_from(squad, target, from_point: Vector3 = Vector3.INF) -> bool:
 
 
 ## Виден ли ЖИВОЙ боец target_index отряда target из точки from_point:
-## в пределах view_radius и с чистой линией по сетке. ОДИН проход линии.
+## в пределах view_radius / делителя скрытности цели и с чистой линией по сетке.
+## ОДИН проход линии.
 func is_soldier_visible_from(squad, target, target_index: int, from_point: Vector3) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
@@ -526,7 +530,9 @@ func is_soldier_visible_from(squad, target, target_index: int, from_point: Vecto
 	if not target.soldier_alive(target_index):
 		return false
 	var point: Vector3 = target.soldier_position(target_index)
-	if squad.flat_distance(from_point, point) > squad.get_view_radius():
+	# Скрытный отряд в стойке замечается только на view_radius / его stealth.
+	var view_radius: float = squad.get_view_radius() / target.get_stealth_divisor()
+	if squad.flat_distance(from_point, point) > view_radius:
 		return false
 	return _line_clear(squad, from_point, point)
 
@@ -698,7 +704,8 @@ func _rescan_targets(squad, enemies: Array) -> void:
 
 
 ## Ближайший вражеский отряд (по расстоянию ЦЕНТРОВ), у которого есть хотя бы
-## один живой боец в нашем view_radius и с чистой линией от нашего ЦЕНТРА.
+## один живой боец в нашем view_radius с учётом скрытности этого отряда и с
+## чистой линией от нашего ЦЕНТРА.
 ## Стадия 4: при назначенной цели автоподбор не работает — только она.
 func _pick_enemy_squad(squad, enemies: Array):
 	if _ordered_target != null:
@@ -725,8 +732,8 @@ func _pick_enemy_squad(squad, enemies: Array):
 	return best
 
 
-## Есть ли у отряда other живой боец в нашем view_radius с чистой линией от
-## нашего ЦЕНТРА (пункты 4а и 4б).
+## Есть ли у отряда other живой боец в нашем view_radius (с учётом скрытности
+## other) с чистой линией от нашего ЦЕНТРА (пункты 4а и 4б).
 func _has_visible_soldier(squad, other) -> bool:
 	return is_visible_from(squad, other)
 
