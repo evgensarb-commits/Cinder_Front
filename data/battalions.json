@@ -1,0 +1,13 @@
+{
+  "_meta": { "note": "Батальоны боевого состава ростера (пока армия Шварцвальдена без Штурмового корпуса). Первый клик выбирает ОСНОВУ (70 % лимитов, набор спецюнитов), второй — УСИЛЕНИЕ (30 % лимитов). Можно выбрать один батальон дважды. title — подпись на боксе." },
+  "battalions": [
+    { "id": "sonder", "title": "Sonderkommando (спецназ)" },
+    { "id": "motshutzen", "title": "Mot.-Schützen (мотострелки)" },
+    { "id": "panzerinf", "title": "Panzer-Inf. (механизированная пехота)" },
+    { "id": "panzer", "title": "Panzer (танки)" },
+    { "id": "luftjager", "title": "Luftjäger (ВДВ)" },
+    { "id": "artspez", "title": "Art.-Spez. (саппорт)" }
+  ],
+  "core_share": 0.7,
+  "support_share": 0.3
+}

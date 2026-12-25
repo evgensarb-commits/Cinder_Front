@@ -535,7 +535,7 @@ func _refresh_roster_list() -> void:
 ## Перестроить таблицу ростеров: по строке на файл RosterStorage.
 ## КОНТИНГЕНТ — иконка-флаг контингента (цвет по side-коду) и подсказка с названием
 ## контингента; РОСТЕР — поле "name" файла (иначе имя файла); АЛЬЯНС — название
-## альянса; ТИП — название типа подразделения; ОЧКИ — «<spent> / <limit>»;
+## альянса; БОЕВОЙ СОСТАВ — «<основа> + <усиление>» батальонов; ОЧКИ — «<spent> / <limit>»;
 ## РАСПРЕДЕЛЕНИЕ — «0/<spent>/0/0/0/0/0». item_metadata: имя файла ростера.
 func _refresh_roster_table() -> void:
 	if _roster_table == null or not is_instance_valid(_roster_table):
@@ -546,7 +546,8 @@ func _refresh_roster_table() -> void:
 		var summary := ROSTER_STORAGE.read_summary(file_name)
 		var alliance := str(summary.get("alliance", "kasr"))
 		var side_code := str(summary.get("side", "nsr_joint"))
-		var kind := str(summary.get("kind", "mixed"))
+		var core := str(summary.get("core", "motshutzen"))
+		var support := str(summary.get("support", "motshutzen"))
 		var display_name := str(summary.get("name", ""))
 		if display_name.is_empty():
 			display_name = file_name
@@ -561,7 +562,7 @@ func _refresh_roster_table() -> void:
 		item.set_tooltip_text(0, ROSTER_CREATE_DIALOG.side_title(alliance, side_code))
 		item.set_text(1, display_name)
 		item.set_text(2, ROSTER_CREATE_DIALOG.alliance_title(alliance))
-		item.set_text(3, ROSTER_CREATE_DIALOG.kind_title(kind))
+		item.set_text(3, ROSTER_CREATE_DIALOG.battalion_titles(core, support))
 		item.set_text(4, "%d / %d" % [spent, limit])
 		item.set_text(5, "0/%d/0/0/0/0/0" % spent)
 		item.set_metadata(0, file_name)
@@ -696,7 +697,8 @@ func _unique_roster_name() -> String:
 	return candidate
 
 
-## «СОЗДАТЬ»: открыть окно создания ростера (имя, альянс, сторона, тип).
+## «СОЗДАТЬ»: открыть окно создания ростера (имя, альянс, сторона, основа и
+## усиление состава).
 func _on_roster_create_pressed() -> void:
 	if _create_dialog != null and is_instance_valid(_create_dialog):
 		return
@@ -718,14 +720,15 @@ func _on_roster_create_cancelled() -> void:
 
 
 ## Новый ростер из окна создания: пустое имя — «Новый ростер» (с номером, если
-## занято), записать альянс/сторону/тип, сохранить файл и открыть редактор.
-func _on_roster_created(alliance: String, side: String, kind: String, roster_name: String) -> void:
+## занято), записать альянс/сторону/основу и усиление состава, сохранить файл и
+## открыть редактор.
+func _on_roster_created(alliance: String, side: String, core: String, support: String, roster_name: String) -> void:
 	var final_name := roster_name.strip_edges()
 	if final_name.is_empty():
 		final_name = _unique_roster_name()
 	ARMY_ROSTER.reset()
 	ARMY_ROSTER.limit = 5000
-	ARMY_ROSTER.set_identity(alliance, side, kind)
+	ARMY_ROSTER.set_identity(alliance, side, core, support)
 	_roster_name = final_name
 	if not ROSTER_STORAGE.save(final_name):
 		return

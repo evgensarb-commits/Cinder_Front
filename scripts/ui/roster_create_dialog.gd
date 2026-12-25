@@ -1,17 +1,19 @@
 extends Control
 ## Оверлей окна создания нового ростера (экран «Армии» → СОЗДАТЬ).
 ##
-## Полноэкранное затемнение + панель по центру 520×0: имя ростера (LineEdit),
+## Полноэкранное затемнение + панель по центру 640×0: имя ростера (LineEdit),
 ## альянс (КАСР / Союзники), контингент (список зависит от альянса) и боевой
-## состав. «СОЗДАТЬ» шлёт confirmed(альянс, сторона, тип, имя) и
+## состав — сетка из шести батальонов (data/battalions.json): первым кликом
+## выбирается основа, вторым — усиление, третий клик начинает выбор заново.
+## «СОЗДАТЬ» шлёт confirmed(альянс, сторона, основа, усиление, имя) и
 ## закрывается, «ОТМЕНА» / Esc — cancelled и закрывается.
 ##
-## Коды альянса, стороны и типа — те же, что пишутся в файл ростера
-## (RosterStorage: "alliance", "side", "kind") и читаются таблицей ростеров.
+## Коды альянса и стороны — те же, что пишутся в файл ростера
+## (RosterStorage: "alliance", "side"), коды основы и усиления — "core"/"support".
 ## id пунктов OptionButton альянса — индекс в ALLIANCE_CODES, контингента — индекс
-## в списке SIDES_BY_ALLIANCE[альянс], боевого состава — индекс в KINDS.
+## в списке SIDES_BY_ALLIANCE[альянс].
 
-signal confirmed(alliance: String, side: String, kind: String, roster_name: String)
+signal confirmed(alliance: String, side: String, core: String, support: String, roster_name: String)
 signal cancelled
 
 const ALLIANCE_CODES := ["kasr", "allies"]
@@ -20,17 +22,37 @@ const SIDES_BY_ALLIANCE := {
 	"kasr": [["Сводный", "nsr_joint"], ["Армия НСР", "nsr"], ["Штурмовой корпус", "sk"]],
 	"allies": [["Сводный", "allies_joint"], ["Армия Пропатрии", "propatria"], ["Наёмники Сан-Ауэра", "mercenaries"]],
 }
-const KINDS := [["Смешанное", "mixed"], ["Мотострелковое", "motor"], ["Механизированное", "mech"], ["Бронетанковое", "armor"], ["Поддержки", "support"]]
 const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
+const BATTALIONS_PATH := "res://data/battalions.json"
+## Стили боксов батальонов: основа — ярко-зелёная рамка 2 px, усиление —
+## рамка 2 px другого оттенка, невыбранный — тусклая рамка 1 px.
+const BOX_BG := Color(0.0, 0.05, 0.02, 0.72)
+const BOX_BORDER := Color(0.4, 1.0, 0.6, 0.35)
+const BOX_BORDER_WIDTH := 1
+const CORE_BG := Color(0.0, 0.08, 0.03, 0.9)
+const CORE_BORDER := Color(0.4, 1.0, 0.6)
+const SUPPORT_BG := Color(0.10, 0.10, 0.02, 0.9)
+const SUPPORT_BORDER := Color(0.85, 1.0, 0.55)
+const SELECTED_BORDER_WIDTH := 2
+## Цвет надписи состояния состава: обычный и тревожный (не выбрано всё).
+const COMPOSE_COLOR := Color(0.85, 1.0, 0.9)
+const COMPOSE_ALARM_COLOR := Color(1.0, 0.5, 0.3)
 
 var _name_edit: LineEdit = null
 var _alliance_option: OptionButton = null
 var _side_option: OptionButton = null
-var _kind_option: OptionButton = null
+## Выбранные основа и усиление состава (id батальонов; "" — не выбрано).
+var _core_id: String = ""
+var _support_id: String = ""
+var _composition_label: Label = null
+## Кнопки-боксы батальонов в порядке data/battalions.json.
+var _battalion_buttons: Array[Button] = []
 ## Коды сторон текущего альянса (id пункта OptionButton = индекс здесь).
 var _side_codes: Array[String] = []
 ## Идёт анимация закрытия окна (повторно не запускать, Esc не обрабатывать).
 var _closing: bool = false
+## Кэш батальонов из data/battalions.json (на процесс).
+static var _battalions_cache: Array = []
 
 
 func _ready() -> void:
@@ -75,7 +97,7 @@ func _build_ui() -> void:
 
 	var panel := PanelContainer.new()
 	panel.name = "CreatePanel"
-	panel.custom_minimum_size = Vector2(520, 0)
+	panel.custom_minimum_size = Vector2(640, 0)
 	center.add_child(panel)
 
 	var margin := MarginContainer.new()
@@ -115,12 +137,41 @@ func _build_ui() -> void:
 	_side_option.name = "SideOption"
 	box.add_child(_make_row("КОНТИНГЕНТ", _side_option))
 
-	_kind_option = OptionButton.new()
-	_kind_option.name = "KindOption"
-	for index in range(KINDS.size()):
-		_kind_option.add_item(str(KINDS[index][0]), index)
-	_kind_option.select(0)
-	box.add_child(_make_row("БОЕВОЙ СОСТАВ", _kind_option))
+	var composition_title := Label.new()
+	composition_title.name = "CompositionTitle"
+	composition_title.text = "БОЕВОЙ СОСТАВ"
+	box.add_child(composition_title)
+
+	_composition_label = Label.new()
+	_composition_label.name = "CompositionLabel"
+	_composition_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_composition_label)
+
+	var grid := GridContainer.new()
+	grid.name = "BattalionGrid"
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	box.add_child(grid)
+	for entry in load_battalions():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var battalion: Dictionary = entry
+		var id := str(battalion.get("id", ""))
+		if id.is_empty():
+			continue
+		var button := Button.new()
+		button.name = "BattalionBox_%s" % id
+		button.text = str(battalion.get("title", id))
+		button.custom_minimum_size = Vector2(0, 44)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.clip_text = false
+		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		button.set_meta("id", id)
+		button.pressed.connect(_on_battalion_pressed.bind(id))
+		grid.add_child(button)
+		_battalion_buttons.append(button)
+	_refresh_battalions()
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "ButtonsRow"
@@ -191,20 +242,84 @@ func _selected_side() -> String:
 	return _side_codes[id]
 
 
-## Код выбранного типа подразделения (нет выбора — первый тип).
-func _selected_kind() -> String:
-	var id := _kind_option.get_selected_id()
-	if id < 0 or id >= KINDS.size():
-		return str(KINDS[0][1])
-	return str(KINDS[id][1])
+## Клик по боксу батальона: 1-й — основа, 2-й — усиление (можно тот же
+## батальон), 3-й — сброс и новая основа (выбор начинается заново).
+func _on_battalion_pressed(id: String) -> void:
+	var has_core: bool = not _core_id.is_empty()
+	var has_support: bool = not _support_id.is_empty()
+	if not has_core:
+		_core_id = id
+	elif not has_support:
+		_support_id = id
+	else:
+		_core_id = id
+		_support_id = ""
+	_refresh_battalions()
 
 
-## «СОЗДАТЬ»: сообщить выбранные альянс, сторону, тип и имя ростера и закрыться.
+## Перерисовать боксы под текущий выбор и обновить надпись состояния.
+func _refresh_battalions() -> void:
+	for button in _battalion_buttons:
+		var id := str(button.get_meta("id", ""))
+		var is_core: bool = (id == _core_id) and (not _core_id.is_empty())
+		var is_support: bool = (id == _support_id) and (not _support_id.is_empty())
+		var bg := BOX_BG
+		var border := BOX_BORDER
+		var width := BOX_BORDER_WIDTH
+		if is_core:
+			# Один и тот же батальон в основе и усилении — рамка основы.
+			bg = CORE_BG
+			border = CORE_BORDER
+			width = SELECTED_BORDER_WIDTH
+		elif is_support:
+			bg = SUPPORT_BG
+			border = SUPPORT_BORDER
+			width = SELECTED_BORDER_WIDTH
+		for state in ["normal", "hover", "pressed", "disabled"]:
+			button.add_theme_stylebox_override(str(state), _battalion_style(bg, border, width))
+	_update_composition_label()
+
+
+## Стиль бокса батальона: подложка bg и рамка width px цвета border.
+func _battalion_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(width)
+	style.set_corner_radius_all(0)
+	style.content_margin_left = 4.0
+	style.content_margin_right = 4.0
+	style.content_margin_top = 2.0
+	style.content_margin_bottom = 2.0
+	return style
+
+
+## Надпись состояния выбора: что выбрано и что делать дальше.
+func _update_composition_label() -> void:
+	if _core_id.is_empty():
+		_composition_label.text = "Выберите основу (70 % лимитов)"
+	elif _support_id.is_empty():
+		_composition_label.text = "Основа: %s. Выберите усиление (30 %% лимитов)" % battalion_title(_core_id)
+	else:
+		_composition_label.text = "Основа: %s · Усиление: %s. Кликните бокс, чтобы начать заново" % [
+			battalion_title(_core_id),
+			battalion_title(_support_id),
+		]
+	_composition_label.add_theme_color_override("font_color", COMPOSE_COLOR)
+
+
+## «СОЗДАТЬ»: без основы и усиления не создавать (подсказка тревожным цветом);
+## иначе сообщить выбранные альянс, сторону, состав и имя ростера и закрыться.
 func _on_create_pressed() -> void:
+	var has_core: bool = not _core_id.is_empty()
+	var has_support: bool = not _support_id.is_empty()
+	if not has_core or not has_support:
+		_composition_label.text = "Выберите основу и усиление"
+		_composition_label.add_theme_color_override("font_color", COMPOSE_ALARM_COLOR)
+		return
 	var alliance := _selected_code(_alliance_option, ALLIANCE_CODES)
 	var side := _selected_side()
-	var kind := _selected_kind()
-	confirmed.emit(alliance, side, kind, _name_edit.text.strip_edges())
+	confirmed.emit(alliance, side, _core_id, _support_id, _name_edit.text.strip_edges())
 	_play_close()
 
 
@@ -244,9 +359,41 @@ static func side_title(alliance: String, side_code: String) -> String:
 	return side_code
 
 
-## Название типа подразделения по коду (неизвестный код — сам код).
-static func kind_title(code: String) -> String:
-	for pair in KINDS:
-		if typeof(pair) == TYPE_ARRAY and pair.size() >= 2 and str(pair[1]) == code:
-			return str(pair[0])
-	return code
+## Батальоны из data/battalions.json в порядке файла (кэш на процесс).
+## Пусто — файла нет или он не читается как JSON-объект с массивом "battalions".
+static func load_battalions() -> Array:
+	if not _battalions_cache.is_empty():
+		return _battalions_cache
+	if not FileAccess.file_exists(BATTALIONS_PATH):
+		return _battalions_cache
+	var text := FileAccess.get_file_as_string(BATTALIONS_PATH)
+	if text.is_empty():
+		return _battalions_cache
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return _battalions_cache
+	var data: Dictionary = parsed
+	var raw: Variant = data.get("battalions", [])
+	if typeof(raw) != TYPE_ARRAY:
+		return _battalions_cache
+	var entries: Array = raw
+	for entry in entries:
+		if typeof(entry) == TYPE_DICTIONARY:
+			_battalions_cache.append(entry)
+	return _battalions_cache
+
+
+## Подпись батальона по коду (неизвестный код — сам код).
+static func battalion_title(id: String) -> String:
+	for entry in load_battalions():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var battalion: Dictionary = entry
+		if str(battalion.get("id", "")) == id:
+			return str(battalion.get("title", id))
+	return id
+
+
+## Подписи основы и усиления для таблицы ростеров: "<основа> + <усиление>".
+static func battalion_titles(core: String, support: String) -> String:
+	return "%s + %s" % [battalion_title(core), battalion_title(support)]
