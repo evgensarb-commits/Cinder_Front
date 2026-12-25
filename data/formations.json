@@ -1,0 +1,51 @@
+{
+  "_meta": { "note": "Формирования для слотов ростера. kind: 'platoon' (взвод) или 'company' (рота). slots — штатные ячейки: id, title, kind ('hq' — командир, 'squad' — отделение, 'attach' — слот придания/усиления). Тексты — контент автора." },
+  "formations": [
+    {
+      "id": "recon_platoon",
+      "section": "recon",
+      "kind": "platoon",
+      "title": "РАЗВЕДВЗВОД",
+      "subtitle_de": "Aufklärungszug",
+      "tagline": "Компактное формирование • Высокая скрытность • Детальный тюнинг",
+      "cost": 300,
+      "commander": { "id": "cmd", "title": "ЛЕЙТЕНАНТ / КОМ. ВЗВОДА" },
+      "slots": [
+        { "id": "s1", "title": "1-е отд.", "kind": "squad" },
+        { "id": "s2", "title": "2-е отд.", "kind": "squad" },
+        { "id": "s3", "title": "Снайперы", "kind": "squad" },
+        { "id": "s4", "title": "+ Придание", "kind": "attach" }
+      ],
+      "hq_title": "ШТАБ БАТАЛЬОНА"
+    },
+    {
+      "id": "recon_company",
+      "section": "recon",
+      "kind": "company",
+      "title": "РАЗВЕДРОТА",
+      "subtitle_de": "Aufklärungskompanie",
+      "tagline": "Крупное формирование • Массовый охват • Управление ИИ-офицером",
+      "cost": 900,
+      "commander": { "id": "cmd", "title": "КАПИТАН / КОМ. РОТЫ + УПРАВЛЕНИЕ" },
+      "platoons": [
+        { "id": "p1", "title": "1-й взвод", "squads": 3 },
+        { "id": "p2", "title": "2-й взвод", "squads": 3 },
+        { "id": "p3", "title": "3-й взвод", "squads": 3 }
+      ],
+      "extra": { "id": "x1", "title": "+ РЛС / Спецсредства", "kind": "attach" },
+      "hq_title": "ШТАБ БАТАЛЬОНА"
+    }
+  ],
+  "units": [
+    { "id": "aufklarer", "title": "Aufklärer", "symbol": "RECON" },
+    { "id": "scharfschutzen", "title": "Scharfschützen", "symbol": "SNIPER" },
+    { "id": "sonder", "title": "Sonderkommando", "symbol": "SF" },
+    { "id": "funkradar", "title": "Funk- & Radartrupp", "symbol": "RADAR" }
+  ],
+  "transports": [
+    { "id": "foot", "title": "Пешком" },
+    { "id": "motorcycles", "title": "Мотоциклы" },
+    { "id": "brdm", "title": "БРДМ-2" }
+  ],
+  "costs": { "aufklarer": 40, "scharfschutzen": 50, "sonder": 70, "funkradar": 45, "transport_foot": 0, "transport_motorcycles": 10, "transport_brdm": 30 }
+}

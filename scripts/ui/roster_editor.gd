@@ -15,24 +15,24 @@ extends Control
 ## название раздела, справа сетка плиток (GridContainer SectionCells,
 ## TILES_PER_ROW колонок). Плитка — Button в ячейке-держателе (_wrap_tile),
 ## занимает 78 % её ширины и высоты и стоит по центру: занятая показывает
-## отряд (два Label: название, цена), нажатие открывает окно
-## закачки (roster_loadout_window.gd); пустая — крупный ярко-зелёный «+» с
-## рамкой 2 px, нажатие открывает встроенную панель выбора отряда
-## (unit_picker.gd) для этого раздела. В строке всегда целое число рядов по
-## TILES_PER_ROW плиток: отряды раздела у стороны ростера
+## отряд (два Label: название, цена), нажатие открывает окно закачки
+## (roster_loadout_window.gd). Плитка записи формирования показывает название
+## формирования и его стоимость (entry.cost) и окно закачки отряда не открывает.
+## Пустая — крупный ярко-зелёный «+» с рамкой 2 px, нажатие открывает
+## полноэкранное окно выбора формирования (formation_picker.gd), затем
+## конструктор схемы (formation_builder.gd); «ПОДТВЕРДИТЬ» конструктора
+## добавляет запись формирования в ростер. В строке всегда целое число рядов по
+## TILES_PER_ROW плиток: отряды/формирования раздела
 ## (ARMY_ROSTER.entries(0)) + «+», чтобы последний ряд был заполнен целиком
 ## (total = ceil((count + 1) / TILES_PER_ROW) * TILES_PER_ROW). Клик ЛКМ по
-## любому месту строки раздела (вне кнопок-плиток) открывает ту же панель
-## выбора: у кнопок-плиток mouse_filter = STOP, поэтому событие доходит до
-## панели строки только если клик не съела кнопка. Пока панель выбора открыта,
-## в сетке остаётся только строка нажатого раздела (_collapsed_section) высотой
-## 1/9 экрана (не меньше 64 px), а под ней в слоте PickerSlot — сама панель;
-## после закрытия — снова все строки. В обычном режиме все семь строк делят
-## высоту экрана поровну (SIZE_EXPAND_FILL).
-## Раздел без доступных отрядов (не "infantry") или у стороны ростера нет
-## отрядов (_side_squad_id == "") — строка та же, с плитками «+»; нажатие на
-## «+» ничего не делает, потому что _on_add_pressed выходит при пустом списке
-## кандидатов (_section_candidates).
+## любому месту строки раздела (вне кнопок-плиток) открывает тот же выбор
+## формирования: у кнопок-плиток mouse_filter = STOP, поэтому событие доходит до
+## панели строки только если клик не съела кнопка. В обычном режиме все семь
+## строк делят высоту экрана поровну (SIZE_EXPAND_FILL).
+## Раздел без формирований в data/formations.json — строка та же, с плитками
+## «+»; нажатие на «+» ничего не делает (_on_add_pressed выходит при пустом
+## списке формирований раздела). unit_picker.gd остаётся в проекте, но в этом
+## потоке не открывается.
 ##
 ## Фон экрана — непрозрачный процедурный шейдер (UISkin.add_roster_background):
 ## он закрывает экран «Армии» под редактором целиком. Уголки рамок ui_corner.gd
@@ -42,19 +42,21 @@ extends Control
 ## поверх зелёного фона.
 ##
 ## _refresh_grid() — единственная отрисовка строк: очищает и строит их заново
-## (вызывается при выборе/отмене юнита, сохранении, удалении отряда и в _ready).
+## (вызывается при подтверждении/отмене формирования, сохранении, удалении
+## отряда и в _ready).
 ##
 ## «СОХРАНИТЬ» пишет ArmyRoster в файл (RosterStorage.save) и шлёт сигнал saved.
-## «НАЗАД» / Esc закрывают на один шаг: окно закачки, затем панель выбора
-## отряда, затем сам редактор (без сохранения файла; изменения в ArmyRoster
-## остаются). Имя ростера задаёт вызывающий до add_child:
+## «НАЗАД» / Esc закрывают на один шаг: окно закачки, затем окно выбора
+## формирования/конструктор, затем сам редактор (без сохранения файла;
+## изменения в ArmyRoster остаются). Имя ростера задаёт вызывающий до add_child:
 ## set("roster_name", имя).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
-const UNIT_PICKER := preload("res://scripts/ui/unit_picker.gd")
+const FORMATION_PICKER := preload("res://scripts/ui/formation_picker.gd")
+const FORMATION_BUILDER := preload("res://scripts/ui/formation_builder.gd")
 ## Названия стороны и альянса ростера (static side_title / alliance_title).
 const ROSTER_CREATE_DIALOG := preload("res://scripts/ui/roster_create_dialog.gd")
 const SCREEN_ANIM := preload("res://scripts/ui/screen_anim.gd")
@@ -108,12 +110,14 @@ var roster_name: String = ""
 
 var _weapons: Dictionary = {}
 var _loadout_window: Node = null
-## Открытая встроенная панель выбора юнита (unit_picker.gd); null — закрыта.
+## Открытое полноэкранное окно выбора формирования или конструктор схемы
+## (formation_picker.gd / formation_builder.gd); null — закрыто.
 var _picker: Node = null
-## Слот под строкой раздела, в который встроена панель выбора (PickerSlot).
+## Устаревший слот встроенной панели unit_picker (в потоке формирований не
+## используется; оставлен для совместимости старого кода).
 var _picker_slot: Control = null
 ## Код раздела, строки которого только и показываются ("" — все разделы).
-## Пока открыта панель выбора юнита, остальные строки скрыты.
+## Устаревший режим встроенной панели unit_picker; в потоке формирований пусто.
 var _collapsed_section: String = ""
 ## Идёт анимация закрытия экрана (повторно не запускать, Esc не обрабатывать).
 var _closing: bool = false
@@ -455,14 +459,29 @@ func _refresh_grid() -> void:
 		row.add_child(cells)
 		var entry_indices: Array = _section_entry_indices(section_code)
 		for entry_index in entry_indices:
-			var entries := ARMY_ROSTER.entries(0)
-			var base_id := str(entries[entry_index].get("base_id", ""))
-			var raw_loadout: Variant = entries[entry_index].get("loadout", {})
-			var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-			var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
-			var cell := _make_squad_cell(_squad_title(base_id), price)
+			var entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
+			var entry: Dictionary = entries[entry_index]
+			var base_id: String = ""
+			if "base_id" in entry:
+				base_id = str(entry["base_id"])
+			var formation_entry: bool = _is_formation_entry(entry)
+			var cell_title: String = _squad_title(base_id)
+			var price: int = 0
+			if formation_entry == true:
+				cell_title = FORMATION_PICKER.formation_title(base_id)
+				if "cost" in entry:
+					price = int(entry["cost"])
+			else:
+				var loadout: Dictionary = {}
+				if "loadout" in entry:
+					var raw_loadout: Variant = entry["loadout"]
+					if typeof(raw_loadout) == TYPE_DICTIONARY:
+						loadout = raw_loadout
+				price = ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+			var cell: Button = _make_squad_cell(cell_title, price)
 			cell.name = "SquadCell%d" % entry_index
-			cell.pressed.connect(_open_loadout.bind(entry_index))
+			if formation_entry == false:
+				cell.pressed.connect(_open_loadout.bind(entry_index))
 			cells.add_child(_wrap_tile(cell))
 			section_buttons.append(cell)
 		# Пустые плитки — «+»: всего в строке целое число рядов по TILES_PER_ROW
@@ -481,8 +500,8 @@ func _refresh_grid() -> void:
 			add_cell.add_theme_stylebox_override("normal", _cell_style(CELL_BG, CELL_BORDER, 2))
 			add_cell.add_theme_stylebox_override("hover", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
 			add_cell.add_theme_stylebox_override("pressed", _cell_style(CELL_BG_HOVER, CELL_BORDER, 2))
-			# Кнопка не disabled (плюс виден ярко): в разделе без доступных
-			# отрядов _on_add_pressed сам ничего не делает — кандидатов нет.
+			# Кнопка не disabled (плюс виден ярко): в разделе без формирований
+			# _on_add_pressed сам ничего не делает — списков формирований нет.
 			add_cell.disabled = false
 			add_cell.pressed.connect(_on_add_pressed.bind(section_code))
 			cells.add_child(_wrap_tile(add_cell))
@@ -498,9 +517,9 @@ func _refresh_points() -> void:
 # ДЕЙСТВИЯ
 # ==========================================================================
 
-## Клик ЛКМ по строке раздела (вне кнопок-ячеек): то же, что «+» — окно выбора
-## отряда. Кнопки-ячейки с mouse_filter = STOP съедают свой клик, поэтому сюда
-## он не доходит. accept_event() — чтобы событие не обработалось дважды.
+## Клик ЛКМ по строке раздела (вне кнопок-ячеек): то же, что «+» — выбор
+## формирования. Кнопки-ячейки с mouse_filter = STOP съедают свой клик, поэтому
+## сюда он не доходит. accept_event() — чтобы событие не обработалось дважды.
 func _on_section_row_input(event: InputEvent, section_code: String) -> void:
 	if not (event is InputEventMouseButton):
 		return
@@ -511,52 +530,66 @@ func _on_section_row_input(event: InputEvent, section_code: String) -> void:
 	_on_add_pressed(section_code)
 
 
-## Нажатие на «+» или клик по строке: свернуть остальные строки и открыть
-## панель выбора юнита. Если у раздела нет доступных отрядов — ничего не делать.
+## Нажатие на «+» или клик по строке: открыть полноэкранное окно выбора
+## формирования раздела. Раздел без формирований — ничего не делать.
 func _on_add_pressed(section_code: String) -> void:
 	if _picker != null and is_instance_valid(_picker):
 		return
-	var candidates := _section_candidates(section_code)
-	if candidates.is_empty():
+	var formations: Array = FORMATION_PICKER.formations_for_section(section_code)
+	if formations.size() == 0:
 		return
-	_row_anim_pending = true
-	_collapsed_section = section_code
-	_refresh_grid()
-	var picker := UNIT_PICKER.new()
-	picker.set("side", 0)
+	var picker: Node = FORMATION_PICKER.new()
 	picker.set("section_code", section_code)
 	picker.set("section_title", _section_title(section_code))
-	picker.set("side_title", _roster_side_title())
-	picker.set("weapons", _weapons)
-	picker.set("limit_points", ARMY_ROSTER.limit)
-	picker.set("spent_points", ARMY_ROSTER.total_cost(0, _weapons))
-	picker.set("candidates", candidates)
-	# Названия отрядов для строк списка и заголовка карточки (таблица редактора).
-	picker.set("squad_titles", SQUAD_TITLES)
-	# Сколько отрядов каждого типа уже в ростере: {base_id: count} — для «В ростере: N».
-	var counts: Dictionary = {}
-	for base_id in candidates:
-		var count := 0
-		for entry in ARMY_ROSTER.entries(0):
-			if str(entry.get("base_id", "")) == base_id:
-				count += 1
-		counts[base_id] = count
-	picker.set("in_roster_counts", counts)
-	picker.connect("picked", _on_unit_picked)
-	picker.connect("cancelled", _on_picker_closed)
-	picker.tree_exited.connect(_on_picker_closed)
+	picker.connect("formation_chosen", _on_formation_chosen)
+	picker.connect("cancelled", _on_picker_cancelled)
+	picker.tree_exited.connect(_on_picker_closed.bind(picker))
 	_picker = picker
-	# Панель встраивается в слот под строкой раздела, а не поверх всего экрана.
-	_picker_slot.visible = true
-	picker.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_picker_slot.add_child(picker)
-	picker.modulate.a = 0.0
-	var pt: Tween = picker.create_tween()
-	pt.tween_property(picker, "modulate:a", 1.0, ANIM_PANEL_TIME)
+	add_child(picker)
 
 
-## Игрок выбрал отряд в панели выбора: добавить его в ростер стороны со штатной
-## закачкой, показать все строки и обновить сетку.
+## Выбрано формирование: закрыть пикер и открыть конструктор схемы.
+func _on_formation_chosen(formation_id: String) -> void:
+	var old_picker: Node = _picker
+	if old_picker != null and is_instance_valid(old_picker):
+		old_picker.queue_free()
+	_open_formation_builder(formation_id)
+
+
+## Открыть конструктор схемы выбранного формирования.
+func _open_formation_builder(formation_id: String) -> void:
+	var builder: Node = FORMATION_BUILDER.new()
+	builder.set("formation_id", formation_id)
+	builder.connect("confirmed", _on_formation_confirmed)
+	builder.connect("cancelled", _on_picker_cancelled)
+	builder.tree_exited.connect(_on_picker_closed.bind(builder))
+	_picker = builder
+	add_child(builder)
+
+
+## Конструктор подтверждён: добавить формирование в ростер стороны со слотами,
+## транспортом и стоимостью. Сетка обновится по tree_exited конструктора.
+func _on_formation_confirmed(formation_id: String, slots: Dictionary, transport_id: String, total_cost: int) -> void:
+	var entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
+	entries.append({
+		"base_id": formation_id,
+		"loadout": {},
+		"formation": true,
+		"slots": slots,
+		"transport": transport_id,
+		"cost": total_cost,
+	})
+
+
+## Окно выбора или конструктор отменено: освободить его (очистку и обновление
+## сетки выполнит _on_picker_closed по tree_exited).
+func _on_picker_cancelled() -> void:
+	if _picker != null and is_instance_valid(_picker):
+		_picker.queue_free()
+
+
+## Прежний путь встроенной панели unit_picker: добавить отряд в ростер стороны со
+## штатной закачкой. В потоке формирований не используется.
 func _on_unit_picked(base_id: String) -> void:
 	var entries := ARMY_ROSTER.entries(0)
 	entries.append({
@@ -567,9 +600,12 @@ func _on_unit_picked(base_id: String) -> void:
 	_refresh_grid()
 
 
-## Панель выбора закрыта (отмена, выбор или освобождение): освободить слот,
-## показать все строки и обновить сетку.
-func _on_picker_closed() -> void:
+## Окно выбора/конструктор закрыто: освободить устаревший слот, снять ссылку и
+## обновить сетку. picker — узел, чьё tree_exited пришло (закрытие старого окна
+## не должно сбрасывать уже открытое следующее).
+func _on_picker_closed(picker: Node = null) -> void:
+	if picker != null and _picker != picker:
+		return
 	for child in _picker_slot.get_children():
 		child.queue_free()
 	_picker_slot.visible = false
@@ -578,9 +614,9 @@ func _on_picker_closed() -> void:
 	_refresh_grid()
 
 
-## Закрыть панель выбора (шаг «НАЗАД» / Esc): освободить её; очистку слота и
-## показ всех строк выполнит _on_picker_closed по tree_exited (или сразу, если
-## панели уже нет).
+## Закрыть окно выбора/конструктор (шаг «НАЗАД» / Esc): освободить его; очистку
+## слота и обновление сетки выполнит _on_picker_closed по tree_exited (или
+## сразу, если окна уже нет).
 func _close_picker() -> void:
 	if _picker != null and is_instance_valid(_picker):
 		_picker.queue_free()
@@ -618,8 +654,8 @@ func _on_save_pressed() -> void:
 		saved.emit()
 
 
-## «НАЗАД» / Esc: закрыть на один шаг — окно закачки, затем панель выбора
-## отряда, затем сам редактор (без сохранения файла).
+## «НАЗАД» / Esc: закрыть на один шаг — окно закачки, затем окно выбора
+## формирования/конструктор, затем сам редактор (без сохранения файла).
 func _on_back_pressed() -> void:
 	if _closing:
 		return
@@ -685,13 +721,27 @@ func _section_available(section_code: String) -> bool:
 	return _squad_kind(base_id) == section_code
 
 
-## Индексы отрядов ростера (ARMY_ROSTER.entries(0)), относящихся к разделу.
+## Запись ростера — сформированное подразделение ("formation": true).
+func _is_formation_entry(entry: Dictionary) -> bool:
+	if "formation" in entry:
+		return bool(entry["formation"])
+	return false
+
+
+## Индексы отрядов и формирований ростера (ARMY_ROSTER.entries(0)),
+## относящихся к разделу.
 func _section_entry_indices(section_code: String) -> Array:
 	var result: Array = []
-	var entries := ARMY_ROSTER.entries(0)
+	var entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
 	for index in range(entries.size()):
-		var base_id := str(entries[index].get("base_id", ""))
-		if _squad_kind(base_id) == section_code:
+		var entry: Dictionary = entries[index]
+		var base_id: String = ""
+		if "base_id" in entry:
+			base_id = str(entry["base_id"])
+		if _is_formation_entry(entry) == true:
+			if FORMATION_PICKER.formation_section(base_id) == section_code:
+				result.append(index)
+		elif _squad_kind(base_id) == section_code:
 			result.append(index)
 	return result
 
