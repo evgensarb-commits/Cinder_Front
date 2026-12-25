@@ -487,7 +487,7 @@ class StructureDiagram extends Control:
 			draw_line(cmd_bottom, slot_top, C_LINE, 1.0)
 			_draw_fill(slot_rect, C_BG)
 			_draw_frame(slot_rect, C_BORDER, 1.0)
-			_draw_text_centered(font, _text_field(slot, "title", ""), slot_rect, 8, C_TEXT)
+			_draw_text_centered(font, "ЮНИТ", slot_rect, 8, C_TEXT)
 
 	## Рота: три взвода по три маленьких отделения (пунктир) и слот придания.
 	func _draw_company(font: Font, w: float, cmd_rect: Rect2) -> void:
@@ -513,7 +513,7 @@ class StructureDiagram extends Control:
 			draw_line(cmd_bottom, Vector2(platoon_rect.position.x + platoon_rect.size.x * 0.5, platoon_rect.position.y), C_LINE, 1.0)
 			_draw_fill(platoon_rect, C_BG)
 			_draw_frame(platoon_rect, C_BORDER, 1.0)
-			_draw_text_centered(font, _text_field(platoon, "title", ""), platoon_rect, 8, C_TEXT)
+			_draw_text_centered(font, "ЮНИТ", platoon_rect, 8, C_TEXT)
 
 			var squad_count: int = 3
 			if "squads" in platoon:
@@ -538,7 +538,7 @@ class StructureDiagram extends Control:
 			draw_line(cmd_bottom, Vector2(extra_rect.position.x + extra_rect.size.x * 0.5, extra_rect.position.y), C_LINE, 1.0)
 			_draw_fill(extra_rect, C_BG)
 			_draw_frame(extra_rect, C_BORDER, 1.0)
-			_draw_slash_title(font, _text_field(extra, "title", ""), extra_rect, 8, C_TEXT)
+			_draw_text_centered(font, "ЮНИТ", extra_rect, 8, C_TEXT)
 
 	func _draw_fill(rect: Rect2, color: Color) -> void:
 		draw_rect(rect, color, true)

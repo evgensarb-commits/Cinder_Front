@@ -779,7 +779,7 @@ class BuilderDiagram extends Control:
 			var header_rect: Rect2 = header_item["rect"]
 			_draw_fill(header_rect, C_BG)
 			_draw_frame(header_rect, C_BORDER, 1.0)
-			_draw_text_centered(font, str(header_item["title"]), header_rect, 10, C_TEXT)
+			_draw_text_centered(font, "ЮНИТ", header_rect, 10, C_TEXT)
 			var header_bottom: Vector2 = Vector2(header_rect.position.x + header_rect.size.x * 0.5, header_rect.position.y + header_rect.size.y)
 			var squads: Array = header_item["squads"]
 			for raw_squad in squads:
@@ -819,7 +819,7 @@ class BuilderDiagram extends Control:
 
 	func _draw_cell(font: Font, entry: Dictionary, rect: Rect2) -> void:
 		var slot_id: String = _text_field(entry, "id", "")
-		var title: String = _text_field(entry, "title", "")
+		var title: String = "ЮНИТ"
 		var selected: bool = selected_slot_id == slot_id
 		_draw_fill(rect, C_BG)
 		_draw_frame(rect, C_ACCENT if selected == true else C_BORDER, 2.0 if selected == true else 1.0)
@@ -873,7 +873,7 @@ class BuilderDiagram extends Control:
 			_compute_platoon(w, h, margin)
 
 	func _compute_platoon(w: float, h: float, margin: float) -> void:
-		var slots_data: Array = _field_array(layout, "platoon_slots")
+		var slots_data: Array = _field_array_local(layout, "platoon_slots")
 		var count: int = slots_data.size()
 		if count <= 0:
 			return
@@ -896,8 +896,8 @@ class BuilderDiagram extends Control:
 				_slot_rects[slot_id] = slot_rect
 
 	func _compute_company(w: float, h: float, margin: float) -> void:
-		var platoons: Array = _field_array(layout, "platoons")
-		var extra: Dictionary = _field_dict(layout, "extra")
+		var platoons: Array = _field_array_local(layout, "platoons")
+		var extra: Dictionary = _dict_field(layout, "extra")
 		var has_extra: bool = "id" in extra
 		var columns: int = platoons.size()
 		if has_extra == true:
@@ -918,7 +918,7 @@ class BuilderDiagram extends Control:
 			var platoon_id: String = _text_field(platoon, "id", "")
 			var platoon_title: String = _text_field(platoon, "title", platoon_id)
 			var header_rect: Rect2 = Rect2(margin + float(index) * (col_w + gap), top, col_w, header_h)
-			var squads: Array = _field_array(platoon, "squads")
+			var squads: Array = _field_array_local(platoon, "squads")
 			var squad_count: int = squads.size()
 			var squad_gap: float = 8.0
 			var squad_h: float = 0.0
@@ -1082,6 +1082,13 @@ class BuilderDiagram extends Control:
 		return {}
 
 	func _field_array(source: Dictionary, key: String) -> Array:
+		if key in source:
+			var raw: Variant = source[key]
+			if typeof(raw) == TYPE_ARRAY:
+				return raw
+		return []
+
+	func _field_array_local(source: Dictionary, key: String) -> Array:
 		if key in source:
 			var raw: Variant = source[key]
 			if typeof(raw) == TYPE_ARRAY:
