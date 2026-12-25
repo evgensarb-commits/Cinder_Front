@@ -382,8 +382,8 @@ func _build_card(formation: Dictionary) -> PanelContainer:
 	if locks.has(formation_id) == true:
 		var lock_reason: String = str(locks[formation_id])
 		choose_button.disabled = true
-		choose_button.add_theme_stylebox_override("disabled", _button_style(false))
-		choose_button.add_theme_color_override("font_disabled_color", MUTED_COLOR)
+		choose_button.add_theme_stylebox_override("disabled", _button_disabled_style())
+		choose_button.add_theme_color_override("font_disabled_color", Color(0.4, 0.55, 0.47))
 		choose_button.tooltip_text = lock_reason
 		var lock_label := _make_label(lock_reason, 11, Color(1.0, 0.5, 0.3), true)
 		lock_label.name = "LockReasonLabel"
@@ -427,6 +427,15 @@ func _panel_style() -> StyleBoxFlat:
 	style.content_margin_right = 0.0
 	style.content_margin_top = 0.0
 	style.content_margin_bottom = 0.0
+	return style
+
+
+## Приглушённый стиль заблокированной кнопки «ВЫБРАТЬ»: как обычная, но
+## подложка и рамка заметно темнее и прозрачнее.
+func _button_disabled_style() -> StyleBoxFlat:
+	var style: StyleBoxFlat = _button_style(false)
+	style.bg_color = Color(0.0, 0.03, 0.015, 0.6)
+	style.border_color = Color(0.243, 0.557, 0.388, 0.4)
 	return style
 
 

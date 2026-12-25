@@ -21,6 +21,7 @@ extends Control
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
+const FORMATION_PICKER := preload("res://scripts/ui/formation_picker.gd")
 
 const MODE_BEFORE_BATTLE := 0
 const MODE_ARMIES := 1
@@ -440,8 +441,11 @@ func _refresh_points() -> void:
 
 func _update_buttons() -> void:
 	var has_selection: bool = _selected_index >= 0 and _selected_index < ARMY_ROSTER.entries(_side).size()
+	var selected_formation: bool = false
+	if has_selection:
+		selected_formation = bool(ARMY_ROSTER.entries(_side)[_selected_index].get("formation", false))
 	_remove_button.disabled = not has_selection
-	_loadout_button.disabled = not has_selection
+	_loadout_button.disabled = not has_selection or selected_formation
 	_add_button.disabled = not _can_add_squad()
 
 
@@ -487,6 +491,8 @@ func _on_remove_pressed() -> void:
 func _on_loadout_pressed() -> void:
 	var entries := ARMY_ROSTER.entries(_side)
 	if _selected_index < 0 or _selected_index >= entries.size():
+		return
+	if bool(entries[_selected_index].get("formation", false)):
 		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):
 		return
@@ -872,7 +878,10 @@ func _unhandled_input(event: InputEvent) -> void:
 # ВСПОМОГАТЕЛЬНОЕ
 # ==========================================================================
 
-## Название отряда по base_id (неизвестный id — сам id).
+## Название отряда по base_id (неизвестный id — сам id); для формирования —
+## название из data/formations.json.
 func _squad_title(base_id: String) -> String:
+	if FORMATION_PICKER.formation_section(base_id) != "":
+		return FORMATION_PICKER.formation_title(base_id)
 	var title: Variant = SQUAD_TITLES.get(base_id, base_id)
 	return str(title)

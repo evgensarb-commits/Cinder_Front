@@ -366,10 +366,11 @@ func _make_squad_cell(title: String, price: int) -> Button:
 	return button
 
 
-## Сложенная карточка формирования: Button без текста; внутри HBoxContainer —
-## StackArt (стопка рамок с тактическим символом) и два Label: название
-## формирования (шрифт 10) и немецкое название (шрифт 8, приглушённое). Клик по
-## карточке раскрывает строку ячеек (connect делает _refresh_grid).
+## Сложенная карточка формирования: Button без текста; внутри VBoxContainer —
+## StackArt (стопка рамок с тактическим символом, 30×20) и два Label по центру:
+## название формирования (шрифт 9) и немецкое название (шрифт 7, приглушённое),
+## длинные строки обрезаются многоточием. Клик по карточке раскрывает строку
+## ячеек (connect делает _refresh_grid).
 func _make_formation_card(entry: Dictionary) -> Button:
 	var base_id: String = ""
 	if "base_id" in entry:
@@ -377,17 +378,18 @@ func _make_formation_card(entry: Dictionary) -> Button:
 	var title: String = FORMATION_PICKER.formation_title(base_id)
 	var subtitle: String = FORMATION_PICKER.formation_subtitle(base_id)
 	var button := _make_cell("")
-	button.tooltip_text = title
-	var row := HBoxContainer.new()
+	button.tooltip_text = "%s — %s" % [title, subtitle]
+	var row := VBoxContainer.new()
 	row.name = "FormationCardRow"
 	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	row.add_theme_constant_override("separation", 6)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 1)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.add_child(row)
 
 	var art := StackArt.new()
 	art.name = "StackArt"
-	art.custom_minimum_size = Vector2(40, 30)
+	art.custom_minimum_size = Vector2(30, 20)
 	art.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	art.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -397,33 +399,27 @@ func _make_formation_card(entry: Dictionary) -> Button:
 	art.symbol_color = Color(0.85, 1.0, 0.9)
 	row.add_child(art)
 
-	var labels := VBoxContainer.new()
-	labels.name = "FormationCardLabels"
-	labels.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	labels.alignment = BoxContainer.ALIGNMENT_CENTER
-	labels.add_theme_constant_override("separation", 0)
-	labels.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(labels)
-
 	var title_label := Label.new()
 	title_label.name = "FormationTitleLabel"
 	title_label.text = title
+	title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_label.clip_text = true
-	title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_label.add_theme_font_size_override("font_size", 10)
+	title_label.add_theme_font_size_override("font_size", 9)
 	title_label.add_theme_color_override("font_color", Color(0.85, 1.0, 0.9))
-	labels.add_child(title_label)
+	row.add_child(title_label)
 
 	var subtitle_label := Label.new()
 	subtitle_label.name = "FormationSubtitleLabel"
 	subtitle_label.text = subtitle
+	subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle_label.clip_text = true
-	subtitle_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	subtitle_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	subtitle_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	subtitle_label.add_theme_font_size_override("font_size", 8)
+	subtitle_label.add_theme_font_size_override("font_size", 7)
 	subtitle_label.add_theme_color_override("font_color", Color(0.6, 0.8, 0.7))
-	labels.add_child(subtitle_label)
+	row.add_child(subtitle_label)
 	return button
 
 
