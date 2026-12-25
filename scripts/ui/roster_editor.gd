@@ -23,29 +23,33 @@ extends Control
 ## рамкой 2 px: нажатие открывает полноэкранное окно выбора формирования
 ## (formation_picker.gd), «ВЫБРАТЬ» которого сразу добавляет запись
 ## формирования с пустыми ячейками (unit_slots) в ростер. Клик по сложенной
-## карточке раскрывает строку ячеек формирования (_expanded_formation_index):
-## заголовок строки — название раздела, плитки — карточка формирования, затем
-## по одной на элемент entry["units"]; пустая ячейка — «+», занятая — название
-## юнита без цены; клик по пустой ячейке открывает unit_picker.gd в слоте
-## _picker_slot, клик по занятой — окно закачки этого юнита
-## (roster_loadout_window.gd, slot_index = номер ячейки). В пикер юнита
+## карточке открывает ЭКРАН ФОРМИРОВАНИЯ (режим с пикером, _collapsed_section !=
+## ""): заголовок строки — название формирования (с номером «№N», если в
+## ростере несколько формирований с тем же base_id), плитки — ТОЛЬКО ячейки
+## юнитов (карточки формирования на экране нет), после ячеек — кнопка «УДАЛИТЬ
+## ФОРМИРОВАНИЕ». Пустая ячейка — «+», занятая — название юнита без цены; клик
+## по любой ячейке (в том числе занятой) закрывает текущий пикер и открывает
+## unit_picker.gd в слоте _picker_slot для этой ячейки; окно закачки по клику не
+## открывается (его открывает кнопка «ЗАКАЧКА...» пикера). В пикер юнита
 ## попадают только кандидаты, прошедшие _unit_allowed (requires_battalions).
 ## Командирская ячейка формирования (command_slot): пустая показывает «+» и
 ## звание командира (command_rank), занятая — название юнита и то же звание;
 ## подсказка обеих — «Командирский юнит: Gruppenführer заменяется на <звание>».
-## Раскрытие анимировано: прочие строки разделов уезжают вниз за край экрана и
-## гаснут; прочие плитки этой строки гаснут; карточка переезжает на первое место
-## в строке; из карточки вправо по очереди выдвигаются ячейки юнитов; сразу
-## после этого пикер открывается для первой пустой ячейки. Пустых ячеек нет —
-## пикер не открывается, прочие строки не уезжают, строка раскрывается на месте.
-## После выбора юнита пикер сам
-## открывается для следующей пустой ячейки этого формирования, а когда пустых
-## не осталось — закрывается, и прочие строки возвращаются на место снизу.
-## Свёртывание строки (_collapse_formation): ячейки убираются влево в карточку и
-## гаснут, кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ» гаснет, затем карточка переезжает на
-## своё место среди плиток, а остальные плитки строки проявляются. В раскрытой
-## строке формирования после ячеек — кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ» (только без
-## пикера). В строке всегда целое число рядов по TILES_PER_ROW плиток. Для
+## Вход на экран формирования анимирован: прочие строки разделов уезжают вниз
+## за край экрана и гаснут; прочие плитки этой строки гаснут; из карточки вправо
+## по очереди выдвигаются ячейки юнитов; сразу после этого пикер открывается
+## для первой пустой ячейки (пустых нет — для ячейки 0). После выбора юнита
+## пикер сам открывается для следующей пустой ячейки (по кругу; пустых не
+## осталось — для той же ячейки): экран формирования сам не закрывается.
+## Закрытие пикера (Esc, «ЗАКРЫТЬ», «НАЗАД»): прочие строки возвращаются на
+## место снизу, и одновременно запускается свёртывание (_collapse_formation):
+## ячейки убираются влево в карточку и гаснут, кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ»
+## гаснет, строка перестраивается в обычную, карточка переезжает на своё место
+## среди плиток, остальные плитки строки проявляются; ввод блокирован до конца
+## обеих анимаций. Если формирования уже нет (удалено) — только возврат строк.
+## Промежуточная раскладка «раскрытая строка с карточкой и ячейками, без
+## пикера» существует только внутри этой анимации закрытия. В строке всегда
+## целое число рядов по TILES_PER_ROW плиток. Для
 ## лимитированных разделов (ROSTER_LIMITS.is_slotted) — занятые записи
 ## (ARMY_ROSTER.entries(0)), плитки «+» по числу свободных слотов и пустые
 ## держатели до конца ряда; при нулевой ёмкости без записей — одна
@@ -151,11 +155,13 @@ var _picker: Node = null
 ## (_collapsed_section не пусто).
 var _picker_slot: Control = null
 ## Код раздела, строка которого только и показывается ("" — все разделы).
-## Режим выбора: показана одна строка раскрытого формирования (её высота —
-## _picking_row_height() на ряд плиток), под ней — пикер юнита в _picker_slot.
+## Экран формирования: показана одна строка формирования (её высота —
+## _picking_row_height() на ряд ячеек), под ней — пикер юнита в _picker_slot.
 var _collapsed_section: String = ""
 ## Индекс раскрытой записи формирования в ARMY_ROSTER.entries(0) (-1 — строки
-## разделов обычные: плитки — карточки формирований и отряды).
+## разделов обычные: плитки — карточки формирований и отряды). В режиме
+## формирования строка показывает ячейки юнитов; в промежуточной раскладке
+## закрытия (без пикера) — карточку и ячейки.
 var _expanded_formation_index: int = -1
 ## Идёт анимация закрытия экрана (повторно не запускать, Esc не обрабатывать).
 var _closing: bool = false
@@ -628,13 +634,15 @@ func _refresh_grid() -> void:
 			continue
 		var section_title := str(section[1])
 		var formation_expanded: bool = expanded_base_id != "" and section_code == expanded_section
-		# Минимальная высота раскрытой строки: _picking_row_height() на каждый
-		# ряд плиток (карточка формирования + ячейки юнитов).
+		# Минимальная высота строки формирования: на экране формирования (с
+		# пикером) — _picking_row_height() на ряд ячеек юнитов; в промежуточной
+		# раскладке закрытия (карточка + ячейки, без пикера) — ещё и с карточкой.
 		var formation_row_height: float = 0.0
 		if formation_expanded == true:
 			var formation_cells: int = _formation_units(_expanded_formation_index).size()
+			var formation_tiles: int = formation_cells + (0 if picking == true else 1)
 			formation_row_height = _picking_row_height() * ceil(
-				float(1 + formation_cells) / float(TILES_PER_ROW)
+				float(formation_tiles) / float(TILES_PER_ROW)
 			)
 		# Плитки этой строки проявляются после свёртывания формирования.
 		var hide_tiles: bool = fade_section != "" and section_code == fade_section
@@ -674,6 +682,10 @@ func _refresh_grid() -> void:
 		var label := Label.new()
 		label.name = "SectionLabel"
 		label.text = section_title
+		if picking == true and formation_expanded == true:
+			# Экран формирования: заголовок — название формирования (с номером,
+			# если таких формирований в ростере несколько).
+			label.text = _formation_row_title(_expanded_formation_index)
 		label.custom_minimum_size = Vector2(SECTION_LABEL_WIDTH, 0)
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -697,12 +709,14 @@ func _refresh_grid() -> void:
 			# командира (-1 и "" — командирской ячейки нет).
 			var cmd_slot: int = FORMATION_PICKER.formation_command_slot(expanded_base_id)
 			var cmd_rank: String = FORMATION_PICKER.formation_command_rank(expanded_base_id)
-			# Первой плиткой — карточка формирования: по ней строка и раскрыта.
-			var expanded_entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
-			var card: Button = _make_formation_card(expanded_entries[expanded_index])
-			card.name = "FormationCard%d" % expanded_index
-			cells.add_child(_wrap_tile(card))
-			section_buttons.append(card)
+			# Карточка формирования — только в промежуточной раскладке закрытия
+			# (без пикера): на экране формирования плитки — только ячейки юнитов.
+			if picking == false:
+				var expanded_entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
+				var card: Button = _make_formation_card(expanded_entries[expanded_index])
+				card.name = "FormationCard%d" % expanded_index
+				cells.add_child(_wrap_tile(card))
+				section_buttons.append(card)
 			# Строка ячеек формирования: по плитке на элемент entry["units"].
 			var slot_units: Array = _formation_units(expanded_index)
 			for slot_index in range(slot_units.size()):
@@ -730,12 +744,13 @@ func _refresh_grid() -> void:
 					slot_cell.modulate.a = 0.0
 				cells.add_child(_wrap_tile(slot_cell))
 				section_buttons.append(slot_cell)
-			if picking == false:
-				var remove_button := _make_button("УДАЛИТЬ ФОРМИРОВАНИЕ")
-				remove_button.name = "RemoveFormationButton"
-				remove_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-				remove_button.pressed.connect(_on_remove_formation_pressed.bind(expanded_index))
-				row.add_child(remove_button)
+			# Кнопка удаления — и на экране формирования (с пикером), и в
+			# промежуточной раскладке закрытия.
+			var remove_button := _make_button("УДАЛИТЬ ФОРМИРОВАНИЕ")
+			remove_button.name = "RemoveFormationButton"
+			remove_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			remove_button.pressed.connect(_on_remove_formation_pressed.bind(expanded_index))
+			row.add_child(remove_button)
 		else:
 			var entry_indices: Array = _section_entry_indices(section_code)
 			for entry_index in entry_indices:
@@ -888,30 +903,33 @@ func _on_picker_cancelled() -> void:
 		_picker.queue_free()
 
 
-## Клик по ячейке формирования: занятая ячейка открывает окно закачки юнита
-## этой ячейки (_open_cell_loadout), пустая — общий вход в выбор юнита
-## (_enter_picking). Пока идёт анимация или открыт пикер/окно закачки — выход.
+## Клик по ячейке на экране формирования: если это тот же экран формирования —
+## закрыть текущий пикер (queue_free; его tree_exited не тронет новый — см.
+## проверку _picker != picker в _on_picker_closed) и открыть пикер для этой
+## ячейки, в том числе для занятой. Окно закачки по клику больше не открывается
+## (его открывает кнопка «ЗАКАЧКА...» пикера). Вне экрана формирования — общий
+## вход в выбор юнита (_enter_picking). Пока идёт анимация или открыто окно
+## закачки — выход.
 func _on_unit_slot_pressed(entry_index: int, slot_index: int) -> void:
 	if _animating:
 		return
-	if _picker != null and is_instance_valid(_picker):
-		return
 	if _loadout_window != null and is_instance_valid(_loadout_window):
 		return
-	var units: Array = _formation_units(entry_index)
-	if slot_index >= 0 and slot_index < units.size() and str(units[slot_index]) != "":
-		_open_cell_loadout(entry_index, slot_index)
+	if _collapsed_section != "" and _expanded_formation_index == entry_index:
+		if _picker != null and is_instance_valid(_picker):
+			_picker.queue_free()
+		_open_unit_picker(entry_index, slot_index)
 		return
 	_enter_picking(entry_index, slot_index)
 
 
 ## Выбран юнит: записать его в entry["units"][slot_index] (закачка ячейки
 ## сбрасывается: ARMY_ROSTER.set_formation_unit_loadout с пустым словарём) и
-## обновить строку.
-## Пикер сам открывается для следующей пустой ячейки этого формирования; пустых
-## не осталось — закрывается (прочие строки вернутся снизу). Старый пикер сам
-## делает queue_free: новый уже записан в _picker, и _on_picker_closed старого
-## выходит по проверке _picker != picker.
+## обновить строку. Затем пикер открывается для следующей пустой ячейки (после
+## slot_index, затем с начала, исключая текущую); пустых не осталось — для той
+## же ячейки. Экран формирования сам не закрывается. Старый пикер сам делает
+## queue_free: новый уже записан в _picker, и _on_picker_closed старого выходит
+## по проверке _picker != picker.
 func _on_unit_slot_picked(base_id: String, entry_index: int, slot_index: int) -> void:
 	var entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
 	if entry_index >= 0 and entry_index < entries.size():
@@ -924,21 +942,23 @@ func _on_unit_slot_picked(base_id: String, entry_index: int, slot_index: int) ->
 					units[slot_index] = base_id
 					ARMY_ROSTER.set_formation_unit_loadout(entry, slot_index, {})
 	_refresh_grid()
-	var next_slot: int = _first_empty_slot(entry_index, slot_index + 1)
-	if next_slot >= 0:
-		_open_unit_picker(entry_index, next_slot)
-	else:
-		_close_picker()
+	var next_slot: int = _next_empty_slot(entry_index, slot_index)
+	if next_slot < 0:
+		next_slot = slot_index
+	_open_unit_picker(entry_index, next_slot)
 
 
-## Раскрыть строку ячеек формирования по индексу записи в ARMY_ROSTER.entries(0)
-## (клик по карточке; анимация — в _enter_picking).
+## Открыть экран формирования по индексу записи в ARMY_ROSTER.entries(0)
+## (клик по карточке; вход — _enter_picking(..., -1): пикер для первой пустой
+## ячейки, пустых нет — для ячейки 0).
 func _collapse_section_to_formation(formation_entry_index: int) -> void:
 	_enter_picking(formation_entry_index, -1)
 
 
 ## Удалить запись формирования по индексу (кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ»).
-## Индекс проверяется; не-формирование не удаляется.
+## Индекс проверяется; не-формирование не удаляется. Если пикер открыт —
+## закрыть его (_on_picker_closed вернёт строки; свёртывать уже нечего), иначе —
+## сразу обновить сетку.
 func _on_remove_formation_pressed(entry_index: int) -> void:
 	if _animating:
 		return
@@ -949,15 +969,23 @@ func _on_remove_formation_pressed(entry_index: int) -> void:
 		return
 	entries.remove_at(entry_index)
 	_expanded_formation_index = -1
-	_refresh_grid()
+	if _picker != null and is_instance_valid(_picker):
+		_close_picker()
+	else:
+		_refresh_grid()
 
 
 ## Пикер (юнита в _picker_slot или окно выбора формирования) закрыт: освободить
 ## слот, снять ссылку и обновить сетку. picker — узел, чьё tree_exited пришло
 ## (закрытие старого окна не должно сбрасывать уже открытое следующее).
-## _collapsed_section сбрасывается: раскрытая строка формирования остаётся, а
-## прочие строки, уехавшие вниз при открытии пикера, возвращаются на место
-## снизу (анимация).
+## _collapsed_section сбрасывается: строка формирования остаётся раскрытой (в
+## промежуточной раскладке с карточкой, без пикера), а прочие строки, уехавшие
+## вниз при открытии пикера, возвращаются на место снизу. Одновременно с
+## возвратом строк запускается _collapse_formation(): ячейки убираются в
+## карточку, кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ» гаснет, строка перестраивается в
+## обычную, карточка переезжает на место, плитки проявляются. Ввод блокирован
+## (_animating) до конца обеих анимаций. Если формирования уже нет (удалено) —
+## только возврат строк.
 func _on_picker_closed(picker: Node = null) -> void:
 	if picker != null and _picker != picker:
 		return
@@ -980,7 +1008,11 @@ func _on_picker_closed(picker: Node = null) -> void:
 		if laid_out == false:
 			return
 		_slide_rows_back(section)
-		await get_tree().create_timer(ANIM_ROW_TIME + 8 * ANIM_ROW_STAGGER + 0.05).timeout
+		if section != "" and _expanded_formation_index >= 0 \
+				and _rows_box.find_child("FormationCard%d" % _expanded_formation_index, true, false) != null:
+			await _collapse_formation()
+		else:
+			await get_tree().create_timer(ANIM_ROW_TIME + 8 * ANIM_ROW_STAGGER + 0.05).timeout
 		if not is_inside_tree():
 			return
 		_animating = false
@@ -1038,7 +1070,14 @@ func _open_unit_picker(entry_index: int, slot_index: int) -> void:
 	picker.set("squad_titles", squad_titles)
 	picker.set("unit_costs", unit_costs)
 	picker.set("unit_roles", unit_roles)
+	# Кнопка «ЗАКАЧКА...» активна, только если в выбранной ячейке уже есть юнит.
+	var units: Array = _formation_units(entry_index)
+	var cell_has_unit: bool = false
+	if slot_index >= 0 and slot_index < units.size():
+		cell_has_unit = str(units[slot_index]) != ""
+	picker.set("cell_has_unit", cell_has_unit)
 	picker.connect("picked", _on_unit_slot_picked.bind(entry_index, slot_index))
+	picker.connect("loadout_requested", _on_unit_loadout_requested.bind(entry_index, slot_index))
 	picker.connect("cancelled", _on_picker_closed)
 	picker.tree_exited.connect(_on_picker_closed.bind(picker))
 	_picker = picker
@@ -1050,15 +1089,20 @@ func _open_unit_picker(entry_index: int, slot_index: int) -> void:
 	pt.tween_property(picker, "modulate:a", 1.0, ANIM_PANEL_TIME)
 
 
-## Общий вход в выбор юнита: из _collapse_section_to_formation (slot_index = -1,
-## клик по карточке) и _on_unit_slot_pressed (клик по ячейке). Строка, ещё не
-## раскрытая, раскрывается с анимацией: прочие строки уезжают вниз за край
-## экрана, прочие плитки строки гаснут, карточка переезжает на первое место,
-## ячейки выдвигаются из неё вправо. Затем пикер открывается для первой пустой
-## ячейки (клик по карточке) или для нажатой ячейки (уже раскрытая строка).
-## Пустых ячеек нет и клик по карточке (slot_index = -1) — пикер не открывается,
-## прочие строки не уезжают, _collapsed_section не меняется: строка раскрывается
-## на месте, как обычная (с кнопкой «УДАЛИТЬ ФОРМИРОВАНИЕ»).
+## «ЗАКАЧКА...» в пикере юнита: открыть окно закачки юнита этой ячейки
+## (roster_loadout_window.gd, slot_index = номер ячейки). Пикер остаётся
+## открытым под окном.
+func _on_unit_loadout_requested(entry_index: int, slot_index: int) -> void:
+	_open_cell_loadout(entry_index, slot_index)
+
+
+## Общий вход на экран формирования: из _collapse_section_to_formation
+## (slot_index = -1, клик по карточке) и _on_unit_slot_pressed (клик по ячейке
+## вне экрана формирования). Экран формирования открывается всегда: прочие
+## строки уезжают вниз за край экрана, прочие плитки строки гаснут, из карточки
+## вправо по очереди выдвигаются ячейки юнитов (карточки на экране нет), после
+## чего пикер открывается для первой пустой ячейки (пустых нет — для ячейки 0)
+## или для нажатой ячейки (slot_index >= 0).
 func _enter_picking(entry_index: int, slot_index: int) -> void:
 	if _animating:
 		return
@@ -1077,76 +1121,58 @@ func _enter_picking(entry_index: int, slot_index: int) -> void:
 	if section_code == "":
 		return
 	_animating = true
-	var was_expanded: bool = _expanded_formation_index == entry_index
+	_slots_slide_pending = true
+	# Откуда выдвигаются ячейки: место карточки формирования в обычной строке.
+	_card_from = Vector2.INF
 	var card_name: String = "FormationCard%d" % entry_index
-	if was_expanded == false:
-		_slots_slide_pending = true
-		var row_panel: Node = _rows_box.get_node_or_null("SectionPanel_%s" % section_code)
-		var old_card: Button = null
-		if row_panel != null:
-			old_card = row_panel.find_child(card_name, true, false) as Button
-		if old_card != null:
-			_card_from = old_card.global_position
-			# Прочие плитки этой строки отпускаем и гасим: останется карточка.
-			var card_holder: Node = old_card.get_parent()
-			var cells: Node = card_holder.get_parent()
-			if cells != null:
-				for child in cells.get_children():
-					if child == card_holder:
-						continue
-					var holder: Control = child as Control
-					if holder == null:
-						continue
-					_detach(holder)
-					var ft: Tween = holder.create_tween()
-					ft.tween_property(holder, "modulate:a", 0.0, ANIM_FADE_TIME)
-					ft.tween_callback(holder.queue_free)
-		# Пустых ячеек нет: пикер не открывается, прочие строки не уезжают и
-		# _collapsed_section не меняется — строка просто раскрывается на месте.
-		if slot_index < 0 and _first_empty_slot(entry_index, 0) < 0:
-			_expanded_formation_index = entry_index
-			_refresh_grid()
-			var laid_out: bool = await _await_layout()
-			if laid_out == false:
-				return
-			var empty_card: Button = _rows_box.find_child(card_name, true, false) as Button
-			_move_card(empty_card)
-			_slide_slots_out(empty_card)
-			await get_tree().create_timer(ANIM_PANEL_TIME + 7 * ANIM_SLOT_STAGGER + 0.05).timeout
-			if not is_inside_tree():
-				return
-			_animating = false
-			return
+	var row_panel: Node = _rows_box.get_node_or_null("SectionPanel_%s" % section_code)
+	var old_card: Button = null
+	if row_panel != null:
+		old_card = row_panel.find_child(card_name, true, false) as Button
+	if old_card != null:
+		_card_from = old_card.global_position
+		# Прочие плитки этой строки отпускаем и гасим: на экране формирования
+		# останутся только ячейки юнитов.
+		var card_holder: Node = old_card.get_parent()
+		var cells: Node = card_holder.get_parent()
+		if cells != null:
+			for child in cells.get_children():
+				if child == card_holder:
+					continue
+				var holder: Control = child as Control
+				if holder == null:
+					continue
+				_detach(holder)
+				var ft: Tween = holder.create_tween()
+				ft.tween_property(holder, "modulate:a", 0.0, ANIM_FADE_TIME)
+				ft.tween_callback(holder.queue_free)
 	_slide_rows_away(section_code)
 	_expanded_formation_index = entry_index
 	_collapsed_section = section_code
 	_refresh_grid()
-	if was_expanded == false:
-		var laid_out: bool = await _await_layout()
-		if laid_out == false:
-			return
-		var new_card: Button = _rows_box.find_child(card_name, true, false) as Button
-		_move_card(new_card)
-		_slide_slots_out(new_card)
-		await get_tree().create_timer(ANIM_PANEL_TIME + 7 * ANIM_SLOT_STAGGER + 0.05).timeout
-	else:
-		await get_tree().create_timer(ANIM_ROW_TIME + 0.05).timeout
+	var laid_out: bool = await _await_layout()
+	if laid_out == false:
+		return
+	_slide_slots_out(null)
+	await get_tree().create_timer(ANIM_PANEL_TIME + 7 * ANIM_SLOT_STAGGER + 0.05).timeout
 	if not is_inside_tree():
 		return
 	_animating = false
-	var slot: int = slot_index if was_expanded else _first_empty_slot(entry_index, 0)
-	if slot >= 0:
-		_open_unit_picker(entry_index, slot)
-	else:
-		# Пустых ячеек нет: пикер не открывается, прочие строки возвращаются.
-		_close_picker()
+	var slot: int = slot_index
+	if slot < 0:
+		# Клик по карточке: первая пустая ячейка, пустых нет — ячейка 0.
+		slot = _first_empty_slot(entry_index, 0)
+	if slot < 0:
+		slot = 0
+	_open_unit_picker(entry_index, slot)
 
 
-## Свернуть раскрытую строку формирования обратно в обычную строку раздела
-## («НАЗАД» / Esc на раскрытой строке): ячейки убираются влево в карточку и
-## гаснут, кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ» гаснет; затем строка становится
-## обычной: карточка переезжает на своё место среди плиток, остальные плитки
-## строки проявляются.
+## Свернуть строку формирования обратно в обычную строку раздела: ячейки
+## убираются влево в карточку и гаснут, кнопка «УДАЛИТЬ ФОРМИРОВАНИЕ» гаснет;
+## затем строка становится обычной: карточка переезжает на своё место среди
+## плиток, остальные плитки строки проявляются. Вызывается из _on_picker_closed
+## (одновременно с возвратом прочих строк) и из _on_back_pressed, когда
+## раскрытая строка осталась без пикера.
 func _collapse_formation() -> void:
 	var formation_index: int = _expanded_formation_index
 	if formation_index < 0:
@@ -1211,9 +1237,10 @@ func _open_loadout(entry_index: int) -> void:
 	add_child(window)
 
 
-## Нажатие на занятую ячейку формирования: окно закачки юнита этой ячейки
-## (slot_index — номер ячейки, entry_index — индекс записи формирования).
-## Заголовок окна — название юнита этой ячейки.
+## Окно закачки юнита ячейки формирования (slot_index — номер ячейки,
+## entry_index — индекс записи формирования): открывается кнопкой «ЗАКАЧКА...»
+## пикера юнита (_on_unit_loadout_requested). Заголовок окна — название юнита
+## этой ячейки.
 func _open_cell_loadout(entry_index: int, slot_index: int) -> void:
 	if _animating:
 		return
@@ -1346,22 +1373,29 @@ func _slide_rows_back(section_code: String) -> void:
 
 
 ## Выдвинуть ячейки юнитов вправо из карточки: каждая стартует на месте
-## карточки и переезжает в свою позицию, проявляясь (задержка по индексу).
+## карточки (_card_from — позиция карточки до перестроения; если её нет, то из
+## card_tile) и переезжает в свою позицию, проявляясь (задержка по индексу).
+## На экране формирования карточки в строке нет, поэтому card_tile = null, а
+## старт берётся из _card_from; после запуска _card_from сбрасывается.
 func _slide_slots_out(card_tile: Control) -> void:
-	if card_tile == null:
-		return
+	var from_pos: Vector2 = _card_from
+	if from_pos == Vector2.INF and card_tile != null:
+		from_pos = card_tile.global_position
+	var has_origin: bool = from_pos != Vector2.INF
 	var slot_units: Array = _formation_units(_expanded_formation_index)
 	for slot_index in range(slot_units.size()):
 		var tile: Button = _rows_box.find_child("UnitSlotCell%d" % slot_index, true, false) as Button
 		if tile == null:
 			continue
 		var target_x: float = tile.position.x
-		tile.position.x += card_tile.global_position.x - tile.global_position.x
+		if has_origin == true:
+			tile.position.x += from_pos.x - tile.global_position.x
 		tile.modulate.a = 0.0
 		var t: Tween = tile.create_tween()
 		t.tween_interval(mini(slot_index, TILES_PER_ROW - 1) * ANIM_SLOT_STAGGER)
 		t.tween_property(tile, "position:x", target_x, ANIM_PANEL_TIME)
 		t.parallel().tween_property(tile, "modulate:a", 1.0, ANIM_PANEL_TIME)
+	_card_from = Vector2.INF
 
 
 ## Убрать ячейки юнитов влево в карточку и погасить (задержка по индексу).
@@ -1534,6 +1568,48 @@ func _first_empty_slot(entry_index: int, from_slot: int) -> int:
 		if str(units[slot_index]) == "":
 			return slot_index
 	return -1
+
+
+## Индекс следующей пустой ячейки после slot_index: сначала дальше по списку,
+## затем с начала, исключая саму slot_index; -1 — других пустых ячеек нет.
+func _next_empty_slot(entry_index: int, slot_index: int) -> int:
+	var units: Array = _formation_units(entry_index)
+	var count: int = units.size()
+	if count <= 1 or slot_index < 0 or slot_index >= count:
+		return -1
+	for step in range(1, count):
+		var index: int = (slot_index + step) % count
+		if str(units[index]) == "":
+			return index
+	return -1
+
+
+## Название формирования для заголовка строки на экране формирования:
+## «<название> №<номер>», если в ARMY_ROSTER.entries(0) несколько формирований
+## с тем же base_id (номер — порядок среди них, с 1); иначе — просто название.
+func _formation_row_title(entry_index: int) -> String:
+	var entries: Array[Dictionary] = ARMY_ROSTER.entries(0)
+	if entry_index < 0 or entry_index >= entries.size():
+		return ""
+	var entry: Dictionary = entries[entry_index]
+	var base_id: String = ""
+	if "base_id" in entry:
+		base_id = str(entry["base_id"])
+	var title: String = FORMATION_PICKER.formation_title(base_id)
+	var same_count: int = 0
+	var number: int = 0
+	for index in range(entries.size()):
+		var other: Dictionary = entries[index]
+		if _is_formation_entry(other) == false:
+			continue
+		if str(other.get("base_id", "")) != base_id:
+			continue
+		same_count += 1
+		if index <= entry_index:
+			number += 1
+	if same_count > 1:
+		return "%s №%d" % [title, number]
+	return title
 
 
 ## Индексы отрядов и формирований ростера (ARMY_ROSTER.entries(0)),

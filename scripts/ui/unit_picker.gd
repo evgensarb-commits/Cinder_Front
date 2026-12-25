@@ -28,9 +28,12 @@ extends Control
 ##     при view_radius_moving, иначе view_radius) и «Скрытность» (при stealth),
 ##     список оружия бойцов. Для юнита без карточки отряда (заглушка) — нули,
 ##     «Обзор: 0 м», «Скрытность: ×1», без оружия, строй не строится.
-## Внизу справа: [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ДОБАВИТЬ» шлёт picked(base_id)
-## и закрывается (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют
-## cancelled и закрываются. Начальный выбор — первая доступная карточка.
+## Внизу справа: [ЗАКАЧКА...] [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ЗАКАЧКА...»
+## (LoadoutButton) активна, только если в выбранной ячейке уже есть юнит
+## (cell_has_unit), и шлёт loadout_requested — окно закачки открывает
+## roster_editor.gd. «ДОБАВИТЬ» шлёт picked(base_id) и закрывается
+## (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют cancelled и
+## закрываются. Начальный выбор — первая доступная карточка.
 ##
 ## Поля side, section_code, section_title, side_title, weapons, limit_points,
 ## spent_points, candidates, squad_titles, unit_costs и unit_roles задаёт
@@ -45,6 +48,8 @@ const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 
 signal picked(base_id: String)
 signal cancelled
+## «ЗАКАЧКА...»: запрошено окно закачки юнита выбранной ячейки.
+signal loadout_requested
 
 const SIDE_PLAYER := 0
 ## Цвета сторон: Шварцвальден — цвет НСР, Пропатрия — свой (как в roster_setup.gd).
@@ -123,6 +128,9 @@ var squad_titles: Dictionary = {}
 var unit_costs: Dictionary = {}
 ## Роли юнитов (id -> роль): подпись под названием в правой панели.
 var unit_roles: Dictionary = {}
+## В выбранной ячейке формирования уже есть юнит: кнопка «ЗАКАЧКА...» активна,
+## только если true. Задаётся вызывающим (roster_editor.gd) до add_child.
+var cell_has_unit: bool = false
 
 var _cards_grid: GridContainer = null
 ## Блок карточек (левый верхний) и ряд кнопок (правый нижний): мышь над ними
@@ -199,13 +207,21 @@ func _build_ui() -> void:
 	_buttons_row.anchor_top = 1.0
 	_buttons_row.anchor_right = 1.0
 	_buttons_row.anchor_bottom = 1.0
-	_buttons_row.offset_left = -320.0
+	# Ряд из трёх кнопок ([ЗАКАЧКА...] [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]): ширина
+	# с запасом на все три.
+	_buttons_row.offset_left = -440.0
 	_buttons_row.offset_top = -48.0
 	_buttons_row.offset_right = -12.0
 	_buttons_row.offset_bottom = -12.0
 	_buttons_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_buttons_row)
 
+	var loadout_button := Button.new()
+	loadout_button.name = "LoadoutButton"
+	loadout_button.text = "ЗАКАЧКА..."
+	loadout_button.disabled = not cell_has_unit
+	loadout_button.pressed.connect(_on_loadout_pressed)
+	_buttons_row.add_child(loadout_button)
 	var cancel_button := Button.new()
 	cancel_button.name = "CancelButton"
 	cancel_button.text = "ЗАКРЫТЬ"
@@ -834,6 +850,14 @@ func _on_add_pressed() -> void:
 		return
 	picked.emit(_selected_base_id)
 	queue_free()
+
+
+## «ЗАКАЧКА...»: сообщить, что нужно окно закачки юнита этой ячейки.
+## Кнопка активна только при cell_has_unit; пикер остаётся открытым.
+func _on_loadout_pressed() -> void:
+	if cell_has_unit == false:
+		return
+	loadout_requested.emit()
 
 
 ## «ЗАКРЫТЬ»: сообщить cancelled и закрыться.
