@@ -359,9 +359,9 @@ func _battalion_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
 ## Надпись состояния выбора: что выбрано и что делать дальше.
 func _update_composition_label() -> void:
 	if _core_id.is_empty():
-		_composition_label.text = "Выберите основу (70 % лимитов)"
+		_composition_label.text = "Выберите основное подразделение"
 	elif _support_id.is_empty():
-		_composition_label.text = "Основа: %s. Выберите усиление (30 %% лимитов)" % battalion_title(_core_id)
+		_composition_label.text = "Основа: %s. Выберите усиление" % battalion_title(_core_id)
 	else:
 		_composition_label.text = "Основа: %s · Усиление: %s · Слоты: %s. Кликните бокс, чтобы начать заново" % [
 			battalion_title(_core_id),

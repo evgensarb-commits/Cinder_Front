@@ -3,7 +3,7 @@ extends Control
 ##
 ## Открывается из roster_editor.gd по «+» в строке раздела. Показывает карточки
 ## формирований из data/formations.json с section == section_code (взвод и рота
-## разведки): название, немецкий подзаголовок, строка-девиз, схема структуры
+## разведки): название, немецкий подзаголовок, схема структуры
 ## (StructureDiagram, _draw), число ячеек юнитов (unit_slots) и кнопка «ВЫБРАТЬ».
 ## «ВЫБРАТЬ» шлёт formation_chosen(id) и закрывает окно; «ОТМЕНА» и Esc шлют
 ## cancelled и закрывают. Открытие и закрытие — через SCREEN_ANIM (preload, без
@@ -309,7 +309,7 @@ func _build_ui() -> void:
 	_build_corners()
 
 
-## Карточка формирования: заголовок, подзаголовок, девиз, схема, стоимость и
+## Карточка формирования: заголовок, подзаголовок, схема, стоимость и
 ## «ВЫБРАТЬ». Панель помечена no_corners; уголки есть только у главного окна.
 func _build_card(formation: Dictionary) -> PanelContainer:
 	var formation_id: String = _string_field(formation, "id", "")
@@ -341,13 +341,6 @@ func _build_card(formation: Dictionary) -> PanelContainer:
 	subtitle_label.name = "SubtitleLabel"
 	subtitle_label.clip_text = true
 	box.add_child(subtitle_label)
-
-	var tagline_text: String = _string_field(formation, "tagline", "")
-	var tagline_label := _make_label(tagline_text, 11, TEXT_COLOR, true)
-	tagline_label.name = "TaglineLabel"
-	tagline_label.clip_text = true
-	tagline_label.tooltip_text = tagline_text
-	box.add_child(tagline_label)
 
 	var diagram := StructureDiagram.new()
 	diagram.name = "StructureDiagram"

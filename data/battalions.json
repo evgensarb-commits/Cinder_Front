@@ -1,40 +1,38 @@
 {
-  "_meta": { "note": "Батальоны боевого состава ростера (пока армия Шварцвальдена без Штурмового корпуса). Первый клик выбирает ОСНОВУ (70 % лимитов, набор спецюнитов), второй — УСИЛЕНИЕ (30 % лимитов). Можно выбрать один батальон дважды. title — подпись на боксе. slots — слоты формирований батальона: core (как основа) и support (как усиление), ключи — коды разделов, значения — число слотов. support_if_core — прибавка к слотам усиления ({id основы: {код раздела: число}}), если основа совпадает с указанным id батальона. slot_sections — порядок разделов в записи слотов через «/». slotted_sections — разделы, которые сейчас ограничены слотами (заполнены только они, остальные в записи — 0)." },
+  "_meta": { "note": "Батальоны боевого состава ростера (пока армия Шварцвальдена без Штурмового корпуса). Первый клик выбирает ОСНОВУ, второй — УСИЛЕНИЕ. Можно выбрать один батальон дважды. title — подпись на боксе. slots — слоты формирований батальона: core (как основа) и support (как усиление), ключи — коды разделов, значения — число слотов. support_if_core — прибавка к слотам усиления ({id основы: {код раздела: число}}), если основа совпадает с указанным id батальона. slot_sections — порядок разделов в записи слотов через «/». slotted_sections — разделы, которые сейчас ограничены слотами (заполнены только они, остальные в записи — 0)." },
   "battalions": [
     {
       "id": "sonder",
-      "title": "Sonderkommando (спецназ)",
+      "title": "Sonderkommando",
       "slots": { "core": { "recon": 2 }, "support": { "recon": 1 } }
     },
     {
       "id": "motshutzen",
-      "title": "Mot.-Schützen (мотострелки)",
+      "title": "Mot.-Schützen",
       "slots": { "core": { "recon": 1 }, "support": { "recon": 1 } }
     },
     {
       "id": "panzerinf",
-      "title": "Panzer-Inf. (механизированная пехота)",
+      "title": "Panzer-Inf.",
       "slots": { "core": { "recon": 1 }, "support": { "recon": 0 } },
       "support_if_core": { "panzer": { "recon": 1 } }
     },
     {
       "id": "panzer",
-      "title": "Panzer (танки)",
+      "title": "Panzer",
       "slots": { "core": { "recon": 0 }, "support": { "recon": 0 } }
     },
     {
       "id": "luftjager",
-      "title": "Luftjäger (ВДВ)",
+      "title": "Luftjäger",
       "slots": { "core": { "recon": 2 }, "support": { "recon": 1 } }
     },
     {
       "id": "artspez",
-      "title": "Art.-Spez. (саппорт)",
+      "title": "Art.-Spez.",
       "slots": { "core": { "recon": 1 }, "support": { "recon": 1 } }
     }
   ],
   "slot_sections": ["recon", "infantry", "support", "armor", "helicopters", "aircraft", "supply"],
-  "slotted_sections": ["recon"],
-  "core_share": 0.7,
-  "support_share": 0.3
+  "slotted_sections": ["recon"]
 }

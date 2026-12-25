@@ -1,14 +1,13 @@
 {
   "_meta": { "note": "Формирования для слотов ростера. kind: 'platoon' (взвод) или 'company' (рота). unit_slots — число ячеек юнитов в формировании. max_per_roster — предел таких формирований в ростере (0 — без предела); max_locked_text — причина блокировки при достижении предела; requires_battalions — id батальонов, хотя бы один из которых должен быть основой или усилением; requires_locked_text — причина блокировки, если условие не выполнено. Пока в разделах один юнит «заглушка» за 0 очков; транспорт и цены юнитов будут позже. Тексты — контент автора." },
   "formations": [
-    { "id": "recon_platoon", "section": "recon", "kind": "platoon", "title": "РАЗВЕДВЗВОД", "subtitle_de": "Aufklärungszug", "tagline": "Компактное формирование • Высокая скрытность • Детальный тюнинг", "unit_slots": 4 },
+    { "id": "recon_platoon", "section": "recon", "kind": "platoon", "title": "РАЗВЕДВЗВОД", "subtitle_de": "Aufklärungszug", "unit_slots": 4 },
     {
       "id": "recon_company",
       "section": "recon",
       "kind": "company",
       "title": "РАЗВЕДРОТА",
       "subtitle_de": "Aufklärungskompanie",
-      "tagline": "Крупное формирование • Массовый охват • Управление ИИ-офицером",
       "unit_slots": 12,
       "max_per_roster": 1,
       "max_locked_text": "Ваша кампфгруппа может включать только одну разведроту",
