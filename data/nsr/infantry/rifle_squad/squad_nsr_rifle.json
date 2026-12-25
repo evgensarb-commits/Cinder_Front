@@ -81,8 +81,8 @@
     0.28
   ],
   "soldiers": [
-    { "id": "sold_01", "name": "Боец 01", "rank": "placeholder", "role": "sergeant", "weapons": ["sg71", "ag71"] },
-    { "id": "sold_02", "name": "Боец 02", "rank": "placeholder", "role": "radio", "weapons": ["sg71"] },
+    { "id": "sold_01", "name": "Gruppenführer", "rank": "placeholder", "role": "sergeant", "weapons": ["sg71", "ag71"] },
+    { "id": "sold_02", "name": "Funker", "rank": "placeholder", "role": "radio", "weapons": ["sg71"] },
     { "id": "sold_03", "name": "MG-Schütze", "rank": "placeholder", "role": "mg_gunner", "weapons": ["mg71"] },
     { "id": "sold_04", "name": "Schütze", "rank": "placeholder", "role": "mg_assist", "weapons": ["sg71"] },
     { "id": "sold_05", "name": "Panzerjäger", "rank": "placeholder", "role": "rpg_gunner", "weapons": ["rpg_placeholder"] },
