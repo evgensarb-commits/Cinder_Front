@@ -1040,6 +1040,10 @@ func _open_unit_picker(entry_index: int, slot_index: int) -> void:
 		return
 	var picker: Node = UNIT_PICKER.new()
 	picker.set("side", 0)
+	# Запись формирования и номер ячейки: пикер пишет в entry позывной и
+	# транспорт (та же запись, что в ARMY_ROSTER.entries(0)).
+	picker.set("entry", entry)
+	picker.set("slot_index", slot_index)
 	picker.set("section_code", section_code)
 	picker.set("section_title", FORMATION_PICKER.formation_title(base_id))
 	picker.set("side_title", _roster_side_title())

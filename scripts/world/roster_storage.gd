@@ -6,10 +6,12 @@ extends RefCounted
 ## alliance/side — альянс и сторона ростера; core/support — основа и усиление
 ## боевого состава (id батальонов из data/battalions.json);
 ## player/enemy — массивы записей стороны ({"base_id": String, "loadout": Dictionary}).
-## Записи формирований — те же поля плюс "formation": true, "units": [String, ...]
-## и "loadouts": [Dictionary, ...]: массив "loadouts" (закачка юнита каждой ячейки)
-## хранится внутри записи формирования автоматически, как есть; пустой словарь или
-## отсутствие записи — штатная закачка юнита (RosterLoadout.default_loadout).
+## Записи формирований — те же поля плюс "formation": true, "units": [String, ...],
+## "loadouts": [Dictionary, ...], "callsigns": [String, ...] и "transports": [String, ...]:
+## массивы "loadouts" (закачка юнита каждой ячейки), "callsigns" (позывной, "" — не
+## задан) и "transports" (id транспорта, "" — пеший) хранятся внутри записи
+## формирования автоматически, как есть; пустой словарь или отсутствие записи
+## "loadouts" — штатная закачка юнита (RosterLoadout.default_loadout).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const DIR := "user://rosters"
@@ -63,7 +65,8 @@ static func save(name: String) -> bool:
 
 ## Прочитать файл ростера и заполнить ArmyRoster. false — файла нет или он не
 ## читается как JSON-словарь. Записи стороны без "base_id" и "loadout" пропускаются.
-## Поле "loadouts" записи формирования ("formation": true) переносится как есть.
+## Поля "loadouts", "callsigns" и "transports" записи формирования
+## ("formation": true) переносятся как есть.
 ## Старый файл с одним полем "kind" (без core/support): core и support —
 ## "motshutzen" / "motshutzen", значение kind не используется.
 static func load_into(name: String) -> bool:
@@ -163,8 +166,9 @@ static func _entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
 
 
 ## Отфильтровать записи стороны: только словари с "base_id" и "loadout".
-## Записи формирований ("formation": true) проходят так же; их "units" и "loadouts"
-## копируются вместе с записью (глубокая копия).
+## Записи формирований ("formation": true) проходят так же; запись может нести
+## "loadouts", "callsigns" и "transports" — они копируются вместе с записью
+## (глубокая копия).
 static func _entries_of(raw: Variant) -> Array:
 	var result: Array = []
 	if typeof(raw) != TYPE_ARRAY:

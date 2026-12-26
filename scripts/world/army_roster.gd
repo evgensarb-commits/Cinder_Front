@@ -8,10 +8,15 @@ extends RefCounted
 ## base_id — id карточки отряда в data/*.json, loadout — закачка слотов
 ## (см. RosterLoadout: primary / underbarrel / special).
 ## Запись формирования — {"base_id": String, "loadout": {}, "formation": true,
-## "units": [String, ...], "loadouts": [Dictionary, ...]}: base_id — id
-## формирования из data/formations.json, units — id юнитов ячеек ("" — пустая
-## ячейка), loadouts — закачка юнита каждой ячейки той же длины (пустой словарь
-## или отсутствие записи — штатная закачка юнита, RosterLoadout.default_loadout).
+## "units": [String, ...], "loadouts": [Dictionary, ...], "callsigns": [String, ...],
+## "transports": [String, ...]}: base_id — id формирования из
+## data/formations.json, units — id юнитов ячеек ("" — пустая ячейка), loadouts —
+## закачка юнита каждой ячейки той же длины (пустой словарь или отсутствие
+## записи — штатная закачка юнита, RosterLoadout.default_loadout), callsigns —
+## позывной юнита каждой ячейки ("" — позывной не задан), transports — id
+## транспорта юнита каждой ячейки ("" — пеший, без транспорта; варианты —
+## в data/formations.json, "transports"). Массивы "callsigns" и "transports"
+## необязательны и той же длины, что "units".
 ##
 ## Цена отряда — одно поле "cost" его карточки (unit_price), от закачки
 ## ячеек/отряда не зависит. Взаимозаменяемые пресеты закачки — позже.
@@ -128,6 +133,76 @@ static func set_formation_unit_loadout(entry: Dictionary, slot: int, loadout: Di
 	entry["loadouts"] = loadouts
 
 
+## Позывной юнита ячейки формирования: entry["callsigns"][slot], если это
+## строка; иначе "" (позывной не задан).
+static func formation_unit_callsign(entry: Dictionary, slot: int) -> String:
+	var raw_callsigns: Variant = entry.get("callsigns", [])
+	if typeof(raw_callsigns) != TYPE_ARRAY:
+		return ""
+	if slot < 0 or slot >= (raw_callsigns as Array).size():
+		return ""
+	var raw_callsign: Variant = (raw_callsigns as Array)[slot]
+	if typeof(raw_callsign) == TYPE_STRING:
+		return str(raw_callsign)
+	return ""
+
+
+## Записать позывной юнита ячейки формирования. "callsigns" дополняется пустыми
+## строками до длины "units" (и до slot+1). Отрицательный slot — ничего не меняется.
+static func set_formation_unit_callsign(entry: Dictionary, slot: int, callsign: String) -> void:
+	if slot < 0:
+		return
+	var units_len := 0
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) == TYPE_ARRAY:
+		units_len = (raw_units as Array).size()
+	var callsigns: Array = []
+	var raw_callsigns: Variant = entry.get("callsigns", [])
+	if typeof(raw_callsigns) == TYPE_ARRAY:
+		for value in (raw_callsigns as Array):
+			callsigns.append(value)
+	var length := maxi(units_len, slot + 1)
+	while callsigns.size() < length:
+		callsigns.append("")
+	callsigns[slot] = callsign
+	entry["callsigns"] = callsigns
+
+
+## Транспорт юнита ячейки формирования: entry["transports"][slot], если это
+## строка; иначе "" (пеший, без транспорта).
+static func formation_unit_transport(entry: Dictionary, slot: int) -> String:
+	var raw_transports: Variant = entry.get("transports", [])
+	if typeof(raw_transports) != TYPE_ARRAY:
+		return ""
+	if slot < 0 or slot >= (raw_transports as Array).size():
+		return ""
+	var raw_transport: Variant = (raw_transports as Array)[slot]
+	if typeof(raw_transport) == TYPE_STRING:
+		return str(raw_transport)
+	return ""
+
+
+## Записать транспорт юнита ячейки формирования. "transports" дополняется пустыми
+## строками до длины "units" (и до slot+1). Отрицательный slot — ничего не меняется.
+static func set_formation_unit_transport(entry: Dictionary, slot: int, transport_id: String) -> void:
+	if slot < 0:
+		return
+	var units_len := 0
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) == TYPE_ARRAY:
+		units_len = (raw_units as Array).size()
+	var transports: Array = []
+	var raw_transports: Variant = entry.get("transports", [])
+	if typeof(raw_transports) == TYPE_ARRAY:
+		for value in (raw_transports as Array):
+			transports.append(value)
+	var length := maxi(units_len, slot + 1)
+	while transports.size() < length:
+		transports.append("")
+	transports[slot] = transport_id
+	entry["transports"] = transports
+
+
 ## Очистить ячейку формирования: units[slot] = "" и loadouts[slot] = {}.
 ## Индекс вне массива "units" — ничего не меняется.
 static func clear_formation_unit(entry: Dictionary, slot: int) -> void:
@@ -163,6 +238,21 @@ static func formation_entry_cost(entry: Dictionary, _weapons: Dictionary) -> int
 			continue
 		total += unit_price(unit_id)
 	return total
+
+
+## Непустые id юнитов ячеек формирования (в порядке слотов). Нет массива "units"
+## или он не массив — пусто.
+static func formation_entry_units(entry: Dictionary) -> Array[String]:
+	var result: Array[String] = []
+	var raw_units: Variant = entry.get("units", [])
+	if typeof(raw_units) != TYPE_ARRAY:
+		return result
+	for value in (raw_units as Array):
+		var unit_id := str(value)
+		if unit_id.is_empty():
+			continue
+		result.append(unit_id)
+	return result
 
 
 # ==========================================================================
