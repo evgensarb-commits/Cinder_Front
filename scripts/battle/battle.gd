@@ -260,6 +260,7 @@ func _apply_dev_flags() -> void:
 	if DevFlags.borderless() and win != null:
 		win.mode = Window.MODE_FULLSCREEN
 		applied.append("window.mode=FULLSCREEN")
+	# Предел кадров по умолчанию не задан (project.godot: без run/max_fps); 60 ставит только dev-флаг CINDER_MAXFPS60.
 	if DevFlags.no_vsync():
 		# У Window в 4.7.2 нет свойства vsync_mode — через DisplayServer.
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
