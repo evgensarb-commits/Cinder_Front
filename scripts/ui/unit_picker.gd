@@ -1,82 +1,140 @@
 extends Control
 ## Встроенная под строку формирования панель выбора юнита (roster_editor.gd)
-## в стиле Wargame. Открывается кликом по ячейке формирования, закрывает
-## редактор только в пределах своего слота.
+## по референсу «Арсенал» (Wargame): отряд на весь экран, слева список юнитов
+## по батальонам, справа карточка юнита.
 ##
-## Разметка — три слоя поверх друг друга (не колонки):
+## Разметка — слои поверх друг друга (не колонки):
 ##   ФОН: 3D-вьювер ВСЕГО отряда в строю на весь прямоугольник панели. Построен
 ##     программно: SubViewportContainer (stretch) + SubViewport (own_world_3d,
-##     UPDATE_ALWAYS) + WorldEnvironment (тёмно-зелёный фон, ambient 0.6) +
-##     DirectionalLight3D + SquadRoot + Camera3D (перспектива, fov 50). Бойцы —
-##     заглушки-боксы 0.6×1.75×0.45 (как SOLDIER_SIZE в infantry_visual.gd) цвета
-##     стороны; строй по formation карточки (columns, spacing, rank_gap), центр
-##     строя в origin. ЛМБ-драг — вращение SquadRoot по Y, колесо — дистанция
-##     камеры ×(1 ± 0.1) в пределах [0.5×, 2×] исходной, R — сброс. Курсор
-##     захватывается только на время драга (как в army_painter.gd).
-##   СЛЕВА СВЕРХУ: заголовок раздела и сетка КАРТОЧЕК отрядов в CARD_COLUMNS (3)
-##     колонки, CARD_W × CARD_H = 96×60, с вертикальной прокруткой в пределах
-##     CARDS_BLOCK_HEIGHT. Карточка — Button без текста: цветной квадрат стороны
-##     40×25 сверху по центру, название (font_size 10, не длиннее 14 символов) и
-##     цена «<N> очк.» (font_size 9). Карточка, на которую не хватает очков (цена +
-##     потраченное > лимит), — disabled с текстом «не хватает очков». У выбранной
-##     карточки рамка 2 px ярко-зелёная, у остальных 1 px тусклая. base_id лежит
-##     в метаданных кнопки.
-##   СПРАВА СВЕРХУ: карточка юнита (только чтение, мышь пропускает к вьюверу) —
-##     название (font_size 18), под ним роль юнита (UnitRoleLabel, font_size 12,
-##     из unit_roles), квадрат стороны 64×40, строки характеристик из
-##     ARMY_ROSTER._base_def(base_id), среди них «Обзор» (в движении → в стойке
-##     при view_radius_moving, иначе view_radius) и «Скрытность» (при stealth),
-##     список оружия бойцов. Для юнита без карточки отряда (заглушка) — нули,
-##     «Обзор: 0 м», «Скрытность: ×1», без оружия, строй не строится.
-## Внизу справа: [ЗАКАЧКА...] [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]. «ЗАКАЧКА...»
-## (LoadoutButton) активна, только если в выбранной ячейке уже есть юнит
-## (cell_has_unit), и шлёт loadout_requested — окно закачки открывает
-## roster_editor.gd. «ДОБАВИТЬ» шлёт picked(base_id) и закрывается
-## (disabled-карточка — ничего не делает); «ЗАКРЫТЬ» / Esc шлют cancelled и
-## закрываются. Начальный выбор — первая доступная карточка.
+##     UPDATE_ALWAYS) + WorldEnvironment (пустыня: фон Color(0.72, 0.70, 0.64),
+##     туман 0.0035, ambient 0.6) + DirectionalLight3D + Ground (PlaneMesh
+##     400×400 на y=0, цвет песка) + SquadRoot + Camera3D (перспектива, fov 50).
+##     Бойцы — заглушки-боксы 0.6×1.75×0.45 (как SOLDIER_SIZE в
+##     infantry_visual.gd) цвета стороны; строй по formation карточки (columns,
+##     spacing, rank_gap), центр строя в origin. ЛМБ-драг — вращение SquadRoot
+##     по Y, колесо — дистанция камеры ×(1 ± 0.1) в пределах [0.5×, 2×]
+##     исходной, R — сброс. Курсор захватывается только на время драга (как в
+##     army_painter.gd). Мышь над левой или правой панелью отряд не вращает.
+##   СЛЕВА: панель «зелёное стекло» (PanelContainer, LEFT_WIDTH = 360, отступы
+##     12 px от краёв пикера, на всю высоту). Внутри VBox: заголовок раздела
+##     section_title (font_size 16) и прокручиваемый список: для каждого
+##     батальона из data/battalions.json заголовок группы (font_size 14) и
+##     GridContainer в CARD_COLUMNS (3) колонки карточек, затем группа «ПРОЧИЕ»
+##     для юнитов без requires_battalions. Карточка — Button без текста: цветной
+##     квадрат стороны 40×25 сверху по центру, название (font_size 10, не длиннее
+##     14 символов) и цена «<N> очк.» (font_size 9). Карточка, на которую не
+##     хватает очков (цена + потраченное > лимит), — disabled с текстом «не
+##     хватает очков». У выбранной карточки рамка 2 px ярко-зелёная, у остальных
+##     1 px тусклая. base_id лежит в метаданных кнопки.
+##   СПРАВА: такое же стекло (RIGHT_WIDTH = 460, на всю высоту) с прокруткой:
+##     название юнита (font_size 18), роль (font_size 12, из unit_roles), цена
+##     «<N> очк.» (font_size 14), кнопка «ВООРУЖЕНИЕ» (WeaponsButton, нажатие
+##     пока ничего не делает), таблица характеристик StatsGrid (3 колонки, 8
+##     блоков «Stat_<код>»: Состав, Здоровье, Мораль, Броня, Точность, Скорость,
+##     Обзор, Скрытность; только числа), заголовок «ОРУЖЕНИЕ» и строки оружия
+##     «<название> ×<число носителей>» (основное оружие — с наибольшим числом
+##     появлений — первым, остальные в порядке появления). Внизу — [ЗАКРЫТЬ]
+##     [ДОБАВИТЬ В РОСТЕР].
+## «ДОБАВИТЬ» шлёт picked(base_id) и закрывается (disabled-карточка — ничего не
+## делает); «ЗАКРЫТЬ» / Esc шлют cancelled и закрываются. Начальный выбор —
+## первая доступная карточка (если все недоступны — первая).
+##
+## Список пикер строит сам: все юниты из data/formations.json, у которых есть
+## карточка отряда (ARMY_ROSTER._base_def не пуста), доступные по
+## requires_battalions (пусто или пересекается с roster_core/roster_support),
+## сгруппированные по батальонам в порядке data/battalions.json. Юнит с
+## requires_battalions попадает в каждую группу своего батальона; юнит без
+## requires_battalions — в последнюю группу «ПРОЧИЕ».
 ##
 ## Поля side, section_code, section_title, side_title, weapons, limit_points,
-## spent_points, candidates, squad_titles, unit_costs и unit_roles задаёт
-## вызывающий (roster_editor.gd) ДО add_child. candidates — доступные юниты;
-## unit_costs — {id юнита: стоимость} (цена 0 показывается как «0 очк.»);
-## unit_roles — {id юнита: роль} (нет роли — пусто).
+## spent_points, unit_roles и unit_loadout задаёт вызывающий (roster_editor.gd)
+## ДО add_child. unit_roles — {id юнита: роль} (нет роли — пусто). Цена —
+## ARMY_ROSTER.unit_price. unit_loadout — закачка ячейки формирования ({} —
+## штатная закачка); при непустой закачке список оружия строится по
+## ROSTER_LOADOUT.build_definition, характеристики — по исходной карточке.
 ##
-## ArmyRoster / RosterLoadout подключаются preload-константами, а не class_name.
+## ArmyRoster, FormationPicker, RosterCreateDialog и RosterLoadout подключаются
+## preload-константами, а не class_name.
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
+const FORMATION_PICKER := preload("res://scripts/ui/formation_picker.gd")
+const ROSTER_CREATE_DIALOG := preload("res://scripts/ui/roster_create_dialog.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 
 signal picked(base_id: String)
 signal cancelled
-## «ЗАКАЧКА...»: запрошено окно закачки юнита выбранной ячейки.
-signal loadout_requested
 
 const SIDE_PLAYER := 0
 ## Цвета сторон: Шварцвальден — цвет НСР, Пропатрия — свой (как в roster_setup.gd).
 const SIDE_COLORS := [Color(0.36, 0.42, 0.28), Color(0.42, 0.28, 0.20)]
-## Плейсхолдер-«изображение» стороны: в карточке 40×25, в правой панели 64×40.
+## Плейсхолдер-«изображение» стороны в карточке (40×25).
 const CARD_ICON_W := 40
 const CARD_ICON_H := 25
-const FLAG_W := 64
-const FLAG_H := 40
-## Сетка карточек в левом верхнем углу: 3 колонки, карточка 96×60, зазор 6.
+## Панели «зелёное стекло»: ширина, отступ от краёв пикера, подложка, рамка,
+## внутренние поля и зазор VBox.
+const LEFT_WIDTH := 360.0
+const RIGHT_WIDTH := 460.0
+const PANEL_MARGIN := 12.0
+const PANEL_BG := Color(0.0, 0.07, 0.035, 0.72)
+const PANEL_BORDER := Color(0.4, 1.0, 0.6, 0.55)
+const PANEL_BORDER_WIDTH := 1
+const PANEL_PADDING := 12
+const PANEL_SEPARATION := 8
+## Сетка карточек в левой панели: 3 колонки, карточка 96×60, зазор 6.
 const CARD_COLUMNS := 3
 const CARD_W := 96
 const CARD_H := 60
 const CARD_GAP := 6
-## Ширина блока карточек с отступами по 12 px слева и справа от сетки.
-const CARDS_BLOCK_WIDTH := CARD_COLUMNS * CARD_W + (CARD_COLUMNS - 1) * CARD_GAP + 24
-const CARDS_BLOCK_HEIGHT := 300
-## Правая панель характеристик: ширина и высота блока.
-const RIGHT_WIDTH := 360
-const RIGHT_BLOCK_HEIGHT := 420
 const CARD_NAME_FONT_SIZE := 10
 const CARD_PRICE_FONT_SIZE := 9
+## Заголовки: раздела (слева), группы батальона, название юнита.
 const SECTION_TITLE_FONT_SIZE := 16
+const GROUP_TITLE_FONT_SIZE := 14
+const GROUP_TITLE_COLOR := Color(0.85, 1.0, 0.9)
+## Зазор между заголовком группы и её сеткой (и между группами).
+const GROUP_TITLE_SEPARATION := 6
 const TITLE_FONT_SIZE := 18
+const TITLE_COLOR := Color(0.85, 1.0, 0.9)
 ## Роль юнита под названием: шрифт и приглушённый цвет.
 const ROLE_FONT_SIZE := 12
 const ROLE_COLOR := Color(0.6, 0.8, 0.7)
+## Цена юнита в правой панели: шрифт и цвет.
+const PRICE_FONT_SIZE := 14
+const PRICE_COLOR := Color(0.784, 0.710, 0.376)
+## Таблица характеристик: 3 колонки, зазор 6, блоки-плитки.
+const STAT_COLUMNS := 3
+const STAT_GAP := 6
+const STAT_BG := Color(0.0, 0.05, 0.025, 0.8)
+const STAT_BORDER := Color(0.4, 1.0, 0.6, 0.4)
+const STAT_BORDER_WIDTH := 1
+const STAT_PADDING := 6
+const STAT_TITLE_FONT_SIZE := 9
+const STAT_TITLE_COLOR := Color(0.6, 0.8, 0.7)
+const STAT_VALUE_FONT_SIZE := 16
+const STAT_VALUE_COLOR := Color(0.55, 1.0, 0.75)
+## Блоки StatsGrid: [код блока, подпись] в порядке показа (8 блоков).
+const STATS := [
+	["count", "Состав"],
+	["hp", "Здоровье"],
+	["morale", "Мораль"],
+	["armor", "Броня"],
+	["accuracy", "Точность"],
+	["speed", "Скорость"],
+	["view", "Обзор"],
+	["stealth", "Скрытность"],
+]
+## Кнопка «ВООРУЖЕНИЕ» (нажатие пока ничего не делает) и список оружия.
+const WEAPONS_BUTTON_TEXT := "ВООРУЖЕНИЕ"
+const WEAPONS_BUTTON_TOOLTIP := "Экран изменения закачки — позже"
+const WEAPONS_TITLE_TEXT := "ОРУЖЕНИЕ"
+const WEAPONS_TITLE_FONT_SIZE := 12
+const WEAPON_FONT_SIZE := 11
+## Заголовок группы юнитов без requires_battalions.
+const OTHER_GROUP_TITLE := "ПРОЧИЕ"
+## Кнопки внизу правой панели.
+const CANCEL_TEXT := "ЗАКРЫТЬ"
+const ADD_TEXT := "ДОБАВИТЬ В РОСТЕР"
+const BUTTONS_SEPARATION := 12
 ## Подложки и рамки карточек: выбранная — 2 px ярко-зелёная, прочие — 1 px тусклая.
 const CARD_BG := Color(0.0, 0.05, 0.02, 0.72)
 const CARD_BG_HOVER := Color(0.06, 0.16, 0.09, 0.82)
@@ -85,10 +143,17 @@ const CARD_BORDER := Color(0.4, 1.0, 0.6, 0.35)
 const CARD_BORDER_DISABLED := Color(0.2, 0.5, 0.3, 0.6)
 const CARD_BORDER_WIDTH_SELECTED := 2
 const CARD_BORDER_WIDTH := 1
-## Вьювер отряда: бокс бойца (как SOLDIER_SIZE в infantry_visual.gd), фон, свет.
+## Вьювер отряда: пустыня, бокс бойца (как SOLDIER_SIZE в infantry_visual.gd),
+## фон/туман и свет.
 const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)
 const SOLDIER_ROUGHNESS := 0.95
-const VIEWER_BG := Color(0.02, 0.08, 0.04)
+const GROUND_SIZE := 400.0
+const GROUND_COLOR := Color(0.62, 0.56, 0.42)
+const GROUND_ROUGHNESS := 1.0
+const VIEWER_BG := Color(0.72, 0.70, 0.64)
+const VIEWER_FOG_LIGHT := Color(0.74, 0.71, 0.63)
+const VIEWER_FOG_DENSITY := 0.0035
+const VIEWER_FOG_SKY_AFFECT := 1.0
 const VIEWER_AMBIENT_ENERGY := 0.6
 const LIGHT_ROTATION_DEGREES := Vector3(-45.0, -35.0, 0.0)
 const LIGHT_ENERGY := 1.0
@@ -121,23 +186,20 @@ var side_title: String = ""
 var weapons: Dictionary = {}
 var limit_points: int = 0
 var spent_points: int = 0
-var candidates: Array[String] = []
-## Названия юнитов (id -> название): таблица для строк карточек и заголовка.
-var squad_titles: Dictionary = {}
-## Стоимость юнитов (id -> стоимость): цена в карточке и в правой панели.
-var unit_costs: Dictionary = {}
 ## Роли юнитов (id -> роль): подпись под названием в правой панели.
 var unit_roles: Dictionary = {}
-## В выбранной ячейке формирования уже есть юнит: кнопка «ЗАКАЧКА...» активна,
-## только если true. Задаётся вызывающим (roster_editor.gd) до add_child.
-var cell_has_unit: bool = false
+## Закачка ячейки формирования ({} — штатная закачка); задаёт roster_editor.gd.
+var unit_loadout: Dictionary = {}
 
-var _cards_grid: GridContainer = null
-## Блок карточек (левый верхний) и ряд кнопок (правый нижний): мышь над ними
-## не вращает отряд, а доходит до карточек и кнопок.
+## Левая панель со списком и правая панель с карточкой юнита: мышь над ними
+## не вращает отряд, а доходит до карточек, прокрутки и кнопок.
 var _cards_block: Control = null
-var _buttons_row: HBoxContainer = null
-## Карточки списка: base_id -> Button.
+var _right_block: Control = null
+## Список групп в левой панели (VBox внутри ScrollContainer): «заголовок + сетка».
+var _cards_list: VBoxContainer = null
+## Все карточки списка (юнит может повторяться в группах разных батальонов).
+var _card_nodes: Array = []
+## Карточки списка: base_id -> Button (первая карточка юнита).
 var _card_buttons: Dictionary = {}
 ## base_id отрядов, на которые не хватает очков (карточка disabled).
 var _disabled: Dictionary = {}
@@ -146,7 +208,12 @@ var _selected_base_id: String = ""
 var _title_label: Label = null
 ## Роль выбранного юнита под названием (текст — из unit_roles).
 var _role_label: Label = null
-var _card_box: VBoxContainer = null
+## Цена выбранного юнита.
+var _price_label: Label = null
+## Значения блоков характеристик: код блока -> Label (StatValue).
+var _stat_values: Dictionary = {}
+## Список оружия выбранного юнита (строки Weapon_<id>).
+var _weapons_list: VBoxContainer = null
 var _side_color: Color = SIDE_COLORS[0]
 
 ## Вьювер отряда: контейнер, корень строя и камера.
@@ -188,8 +255,7 @@ func _build_ui() -> void:
 	set_meta("no_corners", true)
 
 	# Слои поверх друг друга (не колонки): фон — 3D-вид на весь прямоугольник
-	# панели, поверх него — сетка карточек слева сверху, карточка отряда справа
-	# сверху и ряд кнопок справа снизу.
+	# панели, поверх него — левая панель со списком и правая с карточкой юнита.
 	var viewer := _build_viewer()
 	viewer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(viewer)
@@ -197,72 +263,60 @@ func _build_ui() -> void:
 	_cards_block = _build_cards_block()
 	add_child(_cards_block)
 
-	add_child(_build_right_block())
-
-	_buttons_row = HBoxContainer.new()
-	_buttons_row.name = "ButtonsRow"
-	_buttons_row.alignment = BoxContainer.ALIGNMENT_END
-	_buttons_row.add_theme_constant_override("separation", 12)
-	_buttons_row.anchor_left = 1.0
-	_buttons_row.anchor_top = 1.0
-	_buttons_row.anchor_right = 1.0
-	_buttons_row.anchor_bottom = 1.0
-	# Ряд из трёх кнопок ([ЗАКАЧКА...] [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР]): ширина
-	# с запасом на все три.
-	_buttons_row.offset_left = -440.0
-	_buttons_row.offset_top = -48.0
-	_buttons_row.offset_right = -12.0
-	_buttons_row.offset_bottom = -12.0
-	_buttons_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_buttons_row)
-
-	var loadout_button := Button.new()
-	loadout_button.name = "LoadoutButton"
-	loadout_button.text = "ЗАКАЧКА..."
-	loadout_button.disabled = not cell_has_unit
-	loadout_button.pressed.connect(_on_loadout_pressed)
-	_buttons_row.add_child(loadout_button)
-	var cancel_button := Button.new()
-	cancel_button.name = "CancelButton"
-	cancel_button.text = "ЗАКРЫТЬ"
-	cancel_button.pressed.connect(_on_cancel_pressed)
-	_buttons_row.add_child(cancel_button)
-	var add_button := Button.new()
-	add_button.name = "AddButton"
-	add_button.text = "ДОБАВИТЬ В РОСТЕР"
-	add_button.pressed.connect(_on_add_pressed)
-	_buttons_row.add_child(add_button)
+	_right_block = _build_right_block()
+	add_child(_right_block)
 
 
-## Левый верхний блок: заголовок раздела и сетка карточек отрядов в
-## CARD_COLUMNS колонок с вертикальной прокруткой. Стоит поверх 3D-вида;
-## карточки — кнопки, клики мимо них уходят в ScrollContainer.
+## Стиль панели «зелёное стекло»: тёмная подложка, рамка 1 px, углы 0,
+## внутренние поля PANEL_PADDING.
+func _glass_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = PANEL_BG
+	style.border_color = PANEL_BORDER
+	style.set_border_width_all(PANEL_BORDER_WIDTH)
+	style.set_corner_radius_all(0)
+	style.content_margin_left = float(PANEL_PADDING)
+	style.content_margin_right = float(PANEL_PADDING)
+	style.content_margin_top = float(PANEL_PADDING)
+	style.content_margin_bottom = float(PANEL_PADDING)
+	return style
+
+
+## Стиль блока характеристики: тёмная подложка, рамка 1 px, поля STAT_PADDING.
+func _stat_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = STAT_BG
+	style.border_color = STAT_BORDER
+	style.set_border_width_all(STAT_BORDER_WIDTH)
+	style.set_corner_radius_all(0)
+	style.content_margin_left = float(STAT_PADDING)
+	style.content_margin_right = float(STAT_PADDING)
+	style.content_margin_top = float(STAT_PADDING)
+	style.content_margin_bottom = float(STAT_PADDING)
+	return style
+
+
+## Левая панель на всю высоту: заголовок раздела и прокручиваемый список
+## «батальон -> сетка карточек». Стоит поверх 3D-вида; её прямоугольник мышь
+## не пропускает к вьюверу (_mouse_owns).
 func _build_cards_block() -> Control:
-	var block := Control.new()
-	block.name = "CardsBlock"
-	block.anchor_left = 0.0
-	block.anchor_top = 0.0
-	block.anchor_right = 0.0
-	block.anchor_bottom = 0.0
-	block.offset_left = 12.0
-	block.offset_top = 12.0
-	block.offset_right = CARDS_BLOCK_WIDTH + 12.0
-	block.offset_bottom = CARDS_BLOCK_HEIGHT + 12.0
-	block.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	# Отступы 12 слева/сверху/снизу; справа 0 — 12 px блока остаются под
-	# вертикальную полосу прокрутки, чтобы сетка 3×96 не сжималась.
-	var inner := _make_margin(12)
-	inner.name = "CardsMargin"
-	inner.add_theme_constant_override("margin_right", 0)
-	inner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	block.add_child(inner)
+	var panel := PanelContainer.new()
+	panel.name = "LeftPanel"
+	panel.set_meta("no_corners", true)
+	panel.add_theme_stylebox_override("panel", _glass_style())
+	panel.anchor_left = 0.0
+	panel.anchor_top = 0.0
+	panel.anchor_right = 0.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = PANEL_MARGIN
+	panel.offset_top = PANEL_MARGIN
+	panel.offset_right = LEFT_WIDTH + PANEL_MARGIN
+	panel.offset_bottom = -PANEL_MARGIN
 
 	var box := VBoxContainer.new()
-	box.name = "CardsBox"
-	box.add_theme_constant_override("separation", 8)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	inner.add_child(box)
+	box.name = "LeftBox"
+	box.add_theme_constant_override("separation", PANEL_SEPARATION)
+	panel.add_child(box)
 
 	var label := Label.new()
 	label.name = "SectionTitleLabel"
@@ -276,84 +330,147 @@ func _build_cards_block() -> Control:
 	scroll.name = "CardsScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	# Прокрутка только вертикальная: сетка карточек по ширине блока.
+	# Прокрутка только вертикальная: сетка карточек по ширине панели.
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	box.add_child(scroll)
 
-	_cards_grid = GridContainer.new()
-	_cards_grid.name = "CardsGrid"
-	_cards_grid.columns = CARD_COLUMNS
-	_cards_grid.add_theme_constant_override("h_separation", CARD_GAP)
-	_cards_grid.add_theme_constant_override("v_separation", CARD_GAP)
-	_cards_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_cards_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	scroll.add_child(_cards_grid)
-	return block
+	_cards_list = VBoxContainer.new()
+	_cards_list.name = "CardsList"
+	_cards_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cards_list.add_theme_constant_override("separation", GROUP_TITLE_SEPARATION)
+	scroll.add_child(_cards_list)
+	return panel
 
 
-## Правая верхняя панель: карточка юнита — название, квадрат стороны, строки
-## характеристик, список оружия. Только чтение: мышь пропускает к вьюверу
-## (mouse_filter IGNORE у контейнеров и Label).
+## Правая панель на всю высоту: карточка юнита в ScrollContainer — название,
+## роль, цена, кнопка «ВООРУЖЕНИЕ», таблица характеристик, список оружия,
+## нижний ряд [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР].
 func _build_right_block() -> Control:
-	var block := Control.new()
-	block.name = "RightBlock"
-	block.anchor_left = 1.0
-	block.anchor_top = 0.0
-	block.anchor_right = 1.0
-	block.anchor_bottom = 0.0
-	block.offset_left = -(RIGHT_WIDTH + 12.0)
-	block.offset_top = 12.0
-	block.offset_right = -12.0
-	block.offset_bottom = RIGHT_BLOCK_HEIGHT + 12.0
-	block.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
 	var panel := PanelContainer.new()
 	panel.name = "RightPanel"
 	panel.set_meta("no_corners", true)
-	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	block.add_child(panel)
+	panel.add_theme_stylebox_override("panel", _glass_style())
+	panel.anchor_left = 1.0
+	panel.anchor_top = 0.0
+	panel.anchor_right = 1.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = -(RIGHT_WIDTH + PANEL_MARGIN)
+	panel.offset_top = PANEL_MARGIN
+	panel.offset_right = -PANEL_MARGIN
+	panel.offset_bottom = -PANEL_MARGIN
 
-	var inner := _make_margin(12)
-	inner.name = "RightMargin"
-	panel.add_child(inner)
+	var scroll := ScrollContainer.new()
+	scroll.name = "RightScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
 
 	var box := VBoxContainer.new()
 	box.name = "RightBox"
-	box.add_theme_constant_override("separation", 8)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	inner.add_child(box)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", PANEL_SEPARATION)
+	scroll.add_child(box)
 
-	_title_label = Label.new()
-	_title_label.name = "SquadTitleLabel"
-	_title_label.add_theme_font_size_override("font_size", TITLE_FONT_SIZE)
-	_title_label.clip_text = true
-	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_label = _make_label("SquadTitleLabel", TITLE_FONT_SIZE, TITLE_COLOR)
 	box.add_child(_title_label)
 
-	_role_label = Label.new()
-	_role_label.name = "UnitRoleLabel"
-	_role_label.add_theme_font_size_override("font_size", ROLE_FONT_SIZE)
-	_role_label.add_theme_color_override("font_color", ROLE_COLOR)
-	_role_label.clip_text = true
-	_role_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_role_label = _make_label("UnitRoleLabel", ROLE_FONT_SIZE, ROLE_COLOR)
 	box.add_child(_role_label)
 
-	var side_image := TextureRect.new()
-	side_image.name = "SideImage"
-	side_image.custom_minimum_size = Vector2(FLAG_W, FLAG_H)
-	side_image.texture = _side_texture(FLAG_W, FLAG_H)
-	side_image.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	side_image.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(side_image)
+	_price_label = _make_label("PriceLabel", PRICE_FONT_SIZE, PRICE_COLOR)
+	box.add_child(_price_label)
 
-	_card_box = VBoxContainer.new()
-	_card_box.name = "CardBox"
-	_card_box.add_theme_constant_override("separation", 4)
-	_card_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_card_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(_card_box)
-	return block
+	# Кнопка-заглушка экрана изменения закачки: пока ничего не делает.
+	var weapons_button := Button.new()
+	weapons_button.name = "WeaponsButton"
+	weapons_button.text = WEAPONS_BUTTON_TEXT
+	weapons_button.tooltip_text = WEAPONS_BUTTON_TOOLTIP
+	box.add_child(weapons_button)
+
+	box.add_child(_build_stats_grid())
+
+	var weapons_title := _make_label("WeaponsTitle", WEAPONS_TITLE_FONT_SIZE, TITLE_COLOR)
+	weapons_title.text = WEAPONS_TITLE_TEXT
+	box.add_child(weapons_title)
+
+	_weapons_list = VBoxContainer.new()
+	_weapons_list.name = "WeaponsList"
+	_weapons_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weapons_list.add_theme_constant_override("separation", 2)
+	box.add_child(_weapons_list)
+
+	# Распорка: при короткой карточке прижимает кнопки к низу панели.
+	var spacer := Control.new()
+	spacer.name = "Spacer"
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(spacer)
+
+	var buttons := HBoxContainer.new()
+	buttons.name = "ButtonsRow"
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", BUTTONS_SEPARATION)
+	box.add_child(buttons)
+
+	var cancel_button := Button.new()
+	cancel_button.name = "CancelButton"
+	cancel_button.text = CANCEL_TEXT
+	cancel_button.pressed.connect(_on_cancel_pressed)
+	buttons.add_child(cancel_button)
+
+	var add_button := Button.new()
+	add_button.name = "AddButton"
+	add_button.text = ADD_TEXT
+	add_button.pressed.connect(_on_add_pressed)
+	buttons.add_child(add_button)
+	return panel
+
+
+## Таблица характеристик: 8 блоков «Stat_<код>» в STAT_COLUMNS колонок. Блок —
+## PanelContainer с VBox: заголовок (StatLabel) и значение (StatValue) по центру.
+func _build_stats_grid() -> GridContainer:
+	var grid := GridContainer.new()
+	grid.name = "StatsGrid"
+	grid.columns = STAT_COLUMNS
+	grid.add_theme_constant_override("h_separation", STAT_GAP)
+	grid.add_theme_constant_override("v_separation", STAT_GAP)
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for stat in STATS:
+		var code := str(stat[0])
+		var title := str(stat[1])
+		var block := PanelContainer.new()
+		block.name = "Stat_%s" % code
+		block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		block.add_theme_stylebox_override("panel", _stat_style())
+		grid.add_child(block)
+
+		var box := VBoxContainer.new()
+		box.name = "StatBox"
+		box.add_theme_constant_override("separation", 2)
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		block.add_child(box)
+
+		var title_label := Label.new()
+		title_label.name = "StatLabel"
+		title_label.text = title
+		title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		title_label.clip_text = true
+		title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		title_label.add_theme_font_size_override("font_size", STAT_TITLE_FONT_SIZE)
+		title_label.add_theme_color_override("font_color", STAT_TITLE_COLOR)
+		box.add_child(title_label)
+
+		var value_label := Label.new()
+		value_label.name = "StatValue"
+		value_label.text = "0"
+		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		value_label.clip_text = true
+		value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		value_label.add_theme_font_size_override("font_size", STAT_VALUE_FONT_SIZE)
+		value_label.add_theme_color_override("font_color", STAT_VALUE_COLOR)
+		box.add_child(value_label)
+		_stat_values[code] = value_label
+	return grid
 
 
 ## Фон панели: вьювер ВСЕГО отряда в строю — SubViewportContainer + собственный
@@ -387,6 +504,11 @@ func _build_viewer() -> SubViewportContainer:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(1.0, 1.0, 1.0, 1.0)
 	env.ambient_light_energy = VIEWER_AMBIENT_ENERGY
+	# Пустыня: светлый фон и лёгкий туман, смягчающий дальний план.
+	env.fog_enabled = true
+	env.fog_light_color = VIEWER_FOG_LIGHT
+	env.fog_density = VIEWER_FOG_DENSITY
+	env.fog_sky_affect = VIEWER_FOG_SKY_AFFECT
 	var world_env := WorldEnvironment.new()
 	world_env.name = "ViewerEnvironment"
 	world_env.environment = env
@@ -399,6 +521,19 @@ func _build_viewer() -> SubViewportContainer:
 	light.light_energy = LIGHT_ENERGY
 	light.shadow_enabled = false
 	viewport.add_child(light)
+
+	# Земля пустыни: плоскость 400×400 на y=0 (не вращается вместе с отрядом).
+	var ground_material := StandardMaterial3D.new()
+	ground_material.albedo_color = GROUND_COLOR
+	ground_material.roughness = GROUND_ROUGHNESS
+	var ground_mesh := PlaneMesh.new()
+	ground_mesh.size = Vector2(GROUND_SIZE, GROUND_SIZE)
+	ground_mesh.material = ground_material
+	var ground := MeshInstance3D.new()
+	ground.name = "Ground"
+	ground.mesh = ground_mesh
+	ground.position = Vector3(0.0, 0.0, 0.0)
+	viewport.add_child(ground)
 
 	_squad_root = Node3D.new()
 	_squad_root.name = "SquadRoot"
@@ -415,17 +550,6 @@ func _build_viewer() -> SubViewportContainer:
 	return container
 
 
-func _make_margin(padding: int) -> MarginContainer:
-	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", padding)
-	margin.add_theme_constant_override("margin_top", padding)
-	margin.add_theme_constant_override("margin_right", padding)
-	margin.add_theme_constant_override("margin_bottom", padding)
-	# Контейнеры панелей только оформление: мышь они не ловят.
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return margin
-
-
 ## Строка карточки — отдельный Label (многострочный текст не склеиваем в один).
 func _make_line(text: String) -> Label:
 	var label := Label.new()
@@ -435,10 +559,21 @@ func _make_line(text: String) -> Label:
 	return label
 
 
+## Label панели: имя узла, шрифт, цвет, обрезка, мышь пропускает.
+func _make_label(node_name: String, font_size: int, color: Color) -> Label:
+	var label := Label.new()
+	label.name = node_name
+	label.clip_text = true
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	return label
+
+
 ## Плейсхолдер-«изображение» стороны width×height: тёмная окантовка 2 px,
 ## светлая рамка 2 px, внутри цвет стороны (та же логика, что _side_icon
 ## в roster_setup.gd).
-func _side_texture(width: int = FLAG_W, height: int = FLAG_H) -> Texture2D:
+func _side_texture(width: int = CARD_ICON_W, height: int = CARD_ICON_H) -> Texture2D:
 	var image := Image.create_empty(width, height, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0.05, 0.08, 0.06))
 	image.fill_rect(Rect2i(2, 2, width - 4, height - 4), Color(0.85, 1.0, 0.9))
@@ -477,7 +612,7 @@ func _card_style(selected: bool, enabled: bool, hover: bool = false) -> StyleBox
 ## кнопки.
 func _make_card(base_id: String) -> Button:
 	var title := _squad_title(base_id)
-	var price: int = _unit_price(base_id)
+	var price: int = ARMY_ROSTER.unit_price(base_id)
 	var affordable: bool = price + spent_points <= limit_points
 	# В узкой карточке название сокращается: первые 13 символов + «…».
 	var card_title: String = title
@@ -535,33 +670,118 @@ func _make_card(base_id: String) -> Button:
 	return button
 
 
-## Заполнить список карточек: disabled при нехватке очков, начальный выбор —
-## первая доступная карточка (если все недоступны — первая).
+## Заполнить список: группы «батальон -> сетка карточек». disabled — при
+## нехватке очков, начальный выбор — первая доступная карточка (если все
+## недоступны — первая).
 func _fill_list() -> void:
-	if _cards_grid == null:
+	if _cards_list == null:
 		return
-	_clear_children(_cards_grid)
+	_clear_children(_cards_list)
+	_card_nodes.clear()
 	_card_buttons.clear()
 	_disabled.clear()
-	for base_id in candidates:
-		var card := _make_card(base_id)
-		card.pressed.connect(_on_card_pressed.bind(base_id))
-		_cards_grid.add_child(card)
-		_card_buttons[base_id] = card
-		if card.disabled:
-			_disabled[base_id] = true
-	var initial := ""
-	for base_id in candidates:
-		if not _disabled.has(base_id):
-			initial = base_id
-			break
-	if initial.is_empty() and not candidates.is_empty():
-		initial = candidates[0]
-	if initial.is_empty():
-		_title_label.text = ""
+	var groups: Array = _build_groups()
+	var first_available := ""
+	var first_any := ""
+	for group in groups:
+		var group_ids: Array = group["ids"]
+		if group_ids.is_empty():
+			continue
+		var group_key := str(group["key"])
+		var title_label := _make_label(
+			"Group_%s" % group_key, GROUP_TITLE_FONT_SIZE, GROUP_TITLE_COLOR
+		)
+		title_label.text = str(group["title"])
+		_cards_list.add_child(title_label)
+
+		var grid := GridContainer.new()
+		grid.name = "CardsGrid_%s" % group_key
+		grid.columns = CARD_COLUMNS
+		grid.add_theme_constant_override("h_separation", CARD_GAP)
+		grid.add_theme_constant_override("v_separation", CARD_GAP)
+		grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_cards_list.add_child(grid)
+
+		for id_value in group_ids:
+			var base_id := str(id_value)
+			var card := _make_card(base_id)
+			card.pressed.connect(_on_card_pressed.bind(base_id))
+			grid.add_child(card)
+			_card_nodes.append(card)
+			if not _card_buttons.has(base_id):
+				_card_buttons[base_id] = card
+			if first_any.is_empty():
+				first_any = base_id
+			if card.disabled:
+				_disabled[base_id] = true
+			elif first_available.is_empty():
+				first_available = base_id
+	if first_any.is_empty():
+		_reset_unit_card()
 		_update_card_styles()
 		return
+	var initial: String = first_available if first_available != "" else first_any
 	_select_candidate(initial)
+
+
+## Группы списка: батальоны в порядке data/battalions.json, затем «ПРОЧИЕ» для
+## юнитов без requires_battalions. В группу попадают только доступные юниты
+## (требования пусты или пересекаются с roster_core/roster_support) с карточкой
+## отряда. Возвращает массив {key, title, ids}; пустые группы не входят.
+func _build_groups() -> Array:
+	var order: Array[String] = []
+	var titles: Dictionary = {}
+	for entry in ROSTER_CREATE_DIALOG.load_battalions():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var battalion: Dictionary = entry
+		var battalion_id := str(battalion.get("id", ""))
+		if battalion_id.is_empty() or titles.has(battalion_id):
+			continue
+		titles[battalion_id] = str(battalion.get("title", battalion_id))
+		order.append(battalion_id)
+
+	var grouped: Dictionary = {}
+	var others: Array[String] = []
+	var seen: Dictionary = {}
+	for entry in FORMATION_PICKER.units_list():
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var unit: Dictionary = entry
+		var unit_id := str(unit.get("id", ""))
+		if unit_id.is_empty() or seen.has(unit_id):
+			continue
+		seen[unit_id] = true
+		# Юниты без карточки отряда (заглушки) в список не попадают.
+		if ARMY_ROSTER._base_def(unit_id).is_empty():
+			continue
+		var raw_requires: Variant = unit.get("requires_battalions", [])
+		var requires: Array = raw_requires if typeof(raw_requires) == TYPE_ARRAY else []
+		if requires.is_empty():
+			others.append(unit_id)
+			continue
+		if not (requires.has(ARMY_ROSTER.roster_core) or requires.has(ARMY_ROSTER.roster_support)):
+			continue
+		for battalion_id in order:
+			if not requires.has(battalion_id):
+				continue
+			if not grouped.has(battalion_id):
+				grouped[battalion_id] = []
+			var group_ids: Array = grouped[battalion_id]
+			group_ids.append(unit_id)
+
+	var result: Array = []
+	for battalion_id in order:
+		if not grouped.has(battalion_id):
+			continue
+		var ids: Array = grouped[battalion_id]
+		if ids.is_empty():
+			continue
+		result.append({"key": battalion_id, "title": titles[battalion_id], "ids": ids})
+	if not others.is_empty():
+		result.append({"key": "others", "title": OTHER_GROUP_TITLE, "ids": others})
+	return result
 
 
 func _on_card_pressed(base_id: String) -> void:
@@ -580,11 +800,13 @@ func _select_candidate(base_id: String) -> void:
 
 
 ## Обновить рамки карточек: выбранная — 2 px ярко-зелёная, остальные — 1 px.
+## Карточек у юнита может быть несколько (в группах разных батальонов).
 func _update_card_styles() -> void:
-	for base_id in _card_buttons:
-		var button: Button = _card_buttons[base_id]
+	for node in _card_nodes:
+		var button: Button = node as Button
 		if button == null or not is_instance_valid(button):
 			continue
+		var base_id := str(button.get_meta("base_id", ""))
 		var selected: bool = base_id == _selected_base_id
 		var enabled: bool = not _disabled.has(base_id)
 		button.add_theme_stylebox_override("normal", _card_style(selected, enabled, false))
@@ -593,64 +815,120 @@ func _update_card_styles() -> void:
 		button.add_theme_stylebox_override("disabled", _card_style(selected, false, false))
 
 
-## Обновить правую панель и строй в центре по base_id. Юнит без карточки отряда
-## (заглушка) показывает нули (обзор 0, скрытность ×1), без оружия и без строя.
+## Обновить правую панель и строй по base_id. Список оружия — по карточке с
+## закачкой ячейки (unit_loadout), характеристики — по исходной карточке.
 func _show_unit(base_id: String) -> void:
 	if base_id == "":
 		return
-	var definition: Dictionary = ARMY_ROSTER._base_def(base_id)
+	var base_definition: Dictionary = ARMY_ROSTER._base_def(base_id)
+	var definition: Dictionary = base_definition
+	if not unit_loadout.is_empty():
+		definition = ROSTER_LOADOUT.build_definition(base_id, unit_loadout, base_definition, weapons)
 	_title_label.text = _squad_title(base_id)
 	_role_label.text = str(unit_roles.get(base_id, ""))
-	_clear_card()
-	if definition.size() == 0:
-		_card_box.add_child(_make_line("Бойцов: 0"))
-		_card_box.add_child(_make_line("Здоровье: 0"))
-		_card_box.add_child(_make_line("Броня: 0"))
-		_card_box.add_child(_make_line("Точность: 0 %"))
-		_card_box.add_child(_make_line("Мораль: 0"))
-		_card_box.add_child(_make_line("Скорость: 0 м/с"))
-		_card_box.add_child(_make_line("Обзор: 0 м"))
-		_card_box.add_child(_make_line("Скрытность: ×1"))
-		_card_box.add_child(_make_line("Цена: %d очк." % _unit_price(base_id)))
-		_clear_squad()
-		return
-	var raw_soldiers: Variant = definition["soldiers"] if "soldiers" in definition else []
-	var soldiers: Array = raw_soldiers if typeof(raw_soldiers) == TYPE_ARRAY else []
-	_card_box.add_child(_make_line("Бойцов: %d" % soldiers.size()))
-	_card_box.add_child(_make_line("Здоровье: %s на бойца" % _format_value(_definition_value(definition, "soldier_hp"))))
-	_card_box.add_child(_make_line("Броня: %s" % _format_value(_definition_value(definition, "armor"))))
-	_card_box.add_child(_make_line("Точность: %s %%" % _format_value(_definition_value(definition, "base_accuracy"))))
-	_card_box.add_child(_make_line("Мораль: %s" % _format_value(_definition_value(definition, "morale"))))
-	_card_box.add_child(_make_line("Скорость: %s м/с" % _format_value(_definition_value(definition, "move_speed"))))
-	# Обзор: в движении → в стойке при view_radius_moving, иначе постоянный
-	# view_radius. Скрытность — множитель дальности обнаружения (если есть).
-	if "view_radius_moving" in definition:
-		_card_box.add_child(_make_line("Обзор: %s → %s м" % [
-			_format_value(definition["view_radius_moving"]),
-			_format_value(_definition_value(definition, "view_radius")),
-		]))
-	else:
-		_card_box.add_child(_make_line("Обзор: %s м" % _format_value(_definition_value(definition, "view_radius"))))
-	if "stealth" in definition:
-		_card_box.add_child(_make_line("Скрытность: ×%s" % _format_value(definition["stealth"])))
-	_card_box.add_child(_make_line("Цена: %d очк." % _unit_price(base_id)))
-	var weapons_title: Label = Label.new()
-	weapons_title.name = "WeaponsTitle"
-	weapons_title.text = "ВООРУЖЕНИЕ:"
-	weapons_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_card_box.add_child(weapons_title)
-	for weapon_id in _weapon_ids(soldiers):
-		var line: Label = _make_line(_weapon_title(weapon_id))
-		line.name = "Weapon_%s" % weapon_id
-		_card_box.add_child(line)
+	_price_label.text = "%d очк." % ARMY_ROSTER.unit_price(base_id)
+	_update_stats(base_definition)
+	_update_weapons(definition)
 	show_squad(base_id)
 
 
-## Очистить строй в центре (юнит без карточки отряда).
-func _clear_squad() -> void:
-	if _squad_root == null or is_instance_valid(_squad_root) == false:
+## Пустая карточка юнита (список пуст): нули и без оружия.
+func _reset_unit_card() -> void:
+	_title_label.text = ""
+	_role_label.text = ""
+	_price_label.text = ""
+	_update_stats({})
+	_clear_children(_weapons_list)
+	show_squad("")
+
+
+## Значения блоков характеристик из карточки отряда (нет поля — 0; скрытность
+## без поля — 1; обзор — максимум из view_radius и view_radius_moving).
+func _update_stats(definition: Dictionary) -> void:
+	for code in _stat_values:
+		var label: Label = _stat_values[code]
+		if label == null or not is_instance_valid(label):
+			continue
+		label.text = _format_value(_stat_value(str(code), definition))
+
+
+## Значение одной характеристики по коду блока (см. STATS).
+func _stat_value(code: String, definition: Dictionary) -> Variant:
+	match code:
+		"count":
+			var raw_soldiers: Variant = definition.get("soldiers", [])
+			if typeof(raw_soldiers) == TYPE_ARRAY:
+				return (raw_soldiers as Array).size()
+			return 0
+		"hp":
+			return _definition_value(definition, "soldier_hp")
+		"morale":
+			return _definition_value(definition, "morale")
+		"armor":
+			return _definition_value(definition, "armor")
+		"accuracy":
+			return _definition_value(definition, "base_accuracy")
+		"speed":
+			return _definition_value(definition, "move_speed")
+		"view":
+			var view := float(_definition_value(definition, "view_radius"))
+			if "view_radius_moving" in definition:
+				view = maxf(view, float(definition["view_radius_moving"]))
+			return view
+		"stealth":
+			if "stealth" in definition:
+				return definition["stealth"]
+			return 1
+	return 0
+
+
+## Строки оружия выбранного юнита: по одной на уникальный id из списков
+## "weapons" всех бойцов, «<название> ×<число носителей>». Первой — основное
+## оружие (id с наибольшим числом появлений; при равенстве — первый
+## встреченный), остальные — в порядке появления. Имена узлов Weapon_<id>.
+func _update_weapons(definition: Dictionary) -> void:
+	_clear_children(_weapons_list)
+	var raw_soldiers: Variant = definition.get("soldiers", [])
+	var soldiers: Array = raw_soldiers if typeof(raw_soldiers) == TYPE_ARRAY else []
+	# Порядок появления, число появлений во всех списках и число носителей.
+	var order: Array[String] = []
+	var occurrences: Dictionary = {}
+	var carriers: Dictionary = {}
+	for entry in soldiers:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var raw: Variant = (entry as Dictionary).get("weapons", [])
+		if typeof(raw) != TYPE_ARRAY:
+			continue
+		var seen: Dictionary = {}
+		for value in raw:
+			var weapon_id := str(value)
+			if weapon_id.is_empty():
+				continue
+			if not occurrences.has(weapon_id):
+				occurrences[weapon_id] = 0
+				carriers[weapon_id] = 0
+				order.append(weapon_id)
+			occurrences[weapon_id] = int(occurrences[weapon_id]) + 1
+			if not seen.has(weapon_id):
+				seen[weapon_id] = true
+				carriers[weapon_id] = int(carriers[weapon_id]) + 1
+	if order.is_empty():
 		return
-	_clear_children(_squad_root)
+	# Основное оружие: максимум появлений, при равенстве остаётся первый.
+	var primary: String = order[0]
+	for weapon_id in order:
+		if int(occurrences[weapon_id]) > int(occurrences[primary]):
+			primary = weapon_id
+	var sorted_ids: Array[String] = [primary]
+	for weapon_id in order:
+		if weapon_id != primary:
+			sorted_ids.append(weapon_id)
+	for weapon_id in sorted_ids:
+		var line := _make_line("%s ×%d" % [_weapon_title(weapon_id), int(carriers[weapon_id])])
+		line.name = "Weapon_%s" % weapon_id
+		line.add_theme_font_size_override("font_size", WEAPON_FONT_SIZE)
+		_weapons_list.add_child(line)
 
 
 ## Значение поля карточки отряда (нет поля — 0).
@@ -658,10 +936,6 @@ func _definition_value(definition: Dictionary, key: String) -> Variant:
 	if key in definition:
 		return definition[key]
 	return 0
-
-
-func _clear_card() -> void:
-	_clear_children(_card_box)
 
 
 func _clear_children(parent: Node) -> void:
@@ -815,10 +1089,9 @@ func _on_mouse_button(event: InputEventMouseButton) -> void:
 				get_viewport().set_input_as_handled()
 
 
-## Вьювер слушает мышь в пределах своего прямоугольника, кроме блока карточек
-## и кнопок: клики по карточкам и кнопкам «ЗАКРЫТЬ» / «ДОБАВИТЬ В РОСТЕР»
-## должны доходить до них. Правая панель мышь пропускает (IGNORE), поэтому
-## над ней отряд по-прежнему вращается.
+## Вьювер слушает мышь в пределах своего прямоугольника, кроме левой и правой
+## панелей: клики по карточкам, прокрутка списков и кнопки должны доходить до
+## панелей, а не вращать отряд.
 func _mouse_owns(event: InputEventMouseButton) -> bool:
 	if _viewport_container == null or not is_instance_valid(_viewport_container):
 		return false
@@ -827,11 +1100,9 @@ func _mouse_owns(event: InputEventMouseButton) -> bool:
 	if _cards_block != null and is_instance_valid(_cards_block):
 		if _cards_block.get_global_rect().has_point(event.position):
 			return false
-	if _buttons_row != null and is_instance_valid(_buttons_row):
-		for child in _buttons_row.get_children():
-			var button: Control = child as Control
-			if button != null and button.get_global_rect().has_point(event.position):
-				return false
+	if _right_block != null and is_instance_valid(_right_block):
+		if _right_block.get_global_rect().has_point(event.position):
+			return false
 	return true
 
 
@@ -852,14 +1123,6 @@ func _on_add_pressed() -> void:
 	queue_free()
 
 
-## «ЗАКАЧКА...»: сообщить, что нужно окно закачки юнита этой ячейки.
-## Кнопка активна только при cell_has_unit; пикер остаётся открытым.
-func _on_loadout_pressed() -> void:
-	if cell_has_unit == false:
-		return
-	loadout_requested.emit()
-
-
 ## «ЗАКРЫТЬ»: сообщить cancelled и закрыться.
 func _on_cancel_pressed() -> void:
 	cancelled.emit()
@@ -876,43 +1139,9 @@ func _unhandled_input(event: InputEvent) -> void:
 # ВСПОМОГАТЕЛЬНОЕ
 # ==========================================================================
 
-## Название отряда по base_id (таблица редактора; неизвестный id — сам id).
+## Название юнита по base_id (из data/formations.json).
 func _squad_title(base_id: String) -> String:
-	var title: Variant = squad_titles.get(base_id, base_id)
-	return str(title)
-
-
-## Цена юнита: из unit_costs (id -> стоимость), иначе — штатная цена отряда.
-## Для неизвестного id без unit_costs цена 0, RosterLoadout не вызывается.
-func _unit_price(base_id: String) -> int:
-	if base_id in unit_costs:
-		return int(unit_costs[base_id])
-	if ARMY_ROSTER._base_def(base_id).size() == 0:
-		return 0
-	return _squad_price(base_id)
-
-
-## Цена отряда в штатной закачке — как в списке редактора.
-func _squad_price(base_id: String) -> int:
-	var loadout := ROSTER_LOADOUT.default_loadout(base_id)
-	return ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), weapons)
-
-
-## Уникальные id оружия из списков "weapons" всех бойцов (в порядке появления).
-func _weapon_ids(soldiers: Array) -> Array[String]:
-	var result: Array[String] = []
-	for entry in soldiers:
-		if typeof(entry) != TYPE_DICTIONARY:
-			continue
-		var raw: Variant = (entry as Dictionary).get("weapons", [])
-		if typeof(raw) != TYPE_ARRAY:
-			continue
-		for value in raw:
-			var weapon_id := str(value)
-			if weapon_id.is_empty() or result.has(weapon_id):
-				continue
-			result.append(weapon_id)
-	return result
+	return FORMATION_PICKER.unit_title(base_id)
 
 
 ## Название оружия: поле name карточки; суффикс « (placeholder)» убран.

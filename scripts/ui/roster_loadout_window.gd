@@ -5,9 +5,9 @@ extends Control
 ## slot_index = -1) и из roster_editor.gd кликом по занятой ячейке формирования
 ## (slot_index >= 0 — номер ячейки entry["units"]). Работает с КОПИЕЙ закачки:
 ## «ГОТОВО» пишет её в запись ArmyRoster (запись отряда — entry["loadout"],
-## ячейка формирования — ARMY_ROSTER.set_formation_unit_loadout), только если
-## новая цена стороны не выходит за лимит (иначе сообщение, изменения не
-## сохраняются). Esc — закрыть без сохранения. Кнопка удаления: в ячейке —
+## ячейка формирования — ARMY_ROSTER.set_formation_unit_loadout). Цена отряда
+## от закачки не зависит, поэтому лимит при сохранении не проверяется.
+## Esc — закрыть без сохранения. Кнопка удаления: в ячейке —
 ## «УБРАТЬ ИЗ ЯЧЕЙКИ» (ARMY_ROSTER.clear_formation_unit), у отряда —
 ## «УДАЛИТЬ ОТРЯД».
 ##
@@ -16,7 +16,7 @@ extends Control
 ##   • СУБ-СЛОТ — underbarrel_by_primary[primary] («— нет —» — пусто);
 ##   • СПЕЦОРУЖИЕ — special_count слотов из special_pool (дубликаты разрешены);
 ##     подпись строки — «Слот N» и carrier_role выбранного оружия (если поле есть).
-## Цена и счётчик стороны считаются RosterLoadout.cost / ArmyRoster.total_cost.
+## Цена отряда — ArmyRoster.unit_price, счётчик стороны — ArmyRoster.total_cost.
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
@@ -35,7 +35,6 @@ var squad_title: String = ""
 
 var _base_id := ""
 var _loadout: Dictionary = {}
-var _original_price := 0
 
 var _primary_option: OptionButton = null
 var _underbarrel_option: OptionButton = null
@@ -47,7 +46,6 @@ var _underbarrel_ids: Array[String] = []
 var _special_ids: Array = []
 var _price_label: Label = null
 var _spent_label: Label = null
-var _message_label: Label = null
 
 
 func _ready() -> void:
@@ -83,7 +81,6 @@ func _ready() -> void:
 	if squad_title.is_empty():
 		squad_title = _base_id
 	_loadout = ROSTER_LOADOUT.sanitize(loadout, _base_id)
-	_original_price = ROSTER_LOADOUT.cost(_loadout, ARMY_ROSTER._base_def(_base_id), weapons)
 	_build_ui()
 	UISkin.decorate(self)
 	_refresh_primary_options()
@@ -179,12 +176,6 @@ func _build_ui() -> void:
 	_spent_label = Label.new()
 	_spent_label.name = "SpentLabel"
 	box.add_child(_spent_label)
-
-	_message_label = Label.new()
-	_message_label.name = "MessageLabel"
-	_message_label.visible = false
-	_message_label.add_theme_color_override("font_color", Color(1.0, 0.45, 0.35))
-	box.add_child(_message_label)
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "ButtonsRow"
@@ -325,18 +316,8 @@ func _on_special_selected(item_index: int, slot: int) -> void:
 # ==========================================================================
 
 func _refresh_totals() -> void:
-	_message_label.visible = false
-	_price_label.text = "Цена отряда: %d" % _current_price()
-	_spent_label.text = "Потрачено / лимит: %d / %d" % [_side_total(), ARMY_ROSTER.limit]
-
-
-func _current_price() -> int:
-	return ROSTER_LOADOUT.cost(_loadout, ARMY_ROSTER._base_def(_base_id), weapons)
-
-
-## Цена стороны с учётом новой закачки вместо старой.
-func _side_total() -> int:
-	return ARMY_ROSTER.total_cost(side, weapons) - _original_price + _current_price()
+	_price_label.text = "Цена отряда: %d" % ARMY_ROSTER.unit_price(_base_id)
+	_spent_label.text = "Потрачено / лимит: %d / %d" % [ARMY_ROSTER.total_cost(side, weapons), ARMY_ROSTER.limit]
 
 
 ## Кнопка удаления: в ячейке формирования — «УБРАТЬ ИЗ ЯЧЕЙКИ»
@@ -357,13 +338,6 @@ func _on_remove_pressed() -> void:
 
 
 func _on_done_pressed() -> void:
-	var total := _side_total()
-	if total > ARMY_ROSTER.limit:
-		_message_label.text = "Лимит превышен: %d / %d — изменения не сохранены" % [
-			total, ARMY_ROSTER.limit
-		]
-		_message_label.visible = true
-		return
 	var entries := ARMY_ROSTER.entries(side)
 	if entry_index < 0 or entry_index >= entries.size():
 		queue_free()

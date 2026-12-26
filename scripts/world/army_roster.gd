@@ -13,10 +13,15 @@ extends RefCounted
 ## ячейка), loadouts — закачка юнита каждой ячейки той же длины (пустой словарь
 ## или отсутствие записи — штатная закачка юнита, RosterLoadout.default_loadout).
 ##
+## Цена отряда — одно поле "cost" его карточки (unit_price), от закачки
+## ячеек/отряда не зависит. Взаимозаменяемые пресеты закачки — позже.
+##
 ## Числа баланса — только в data/*.json: здесь лишь лимит очков стороны (по
 ## постановке задачи) и штатный состав по умолчанию.
 
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
+## RosterCost: цена отряда по карточке (поле "cost").
+const ROSTER_COST := preload("res://scripts/data/roster_cost.gd")
 
 ## Лимит очков на сторону (общий на игрока и врага).
 static var limit: int = 5000
@@ -144,9 +149,9 @@ static func clear_formation_unit(entry: Dictionary, slot: int) -> void:
 	entry["loadouts"] = loadouts
 
 
-## Цена формирования: сумма по непустым ячейкам "units" —
-## RosterLoadout.cost(formation_unit_loadout(entry, i), карточка юнита, weapons).
-static func formation_entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
+## Цена формирования: сумма ARMY_ROSTER.unit_price по непустым ячейкам "units".
+## Закачка ячеек на цену не влияет.
+static func formation_entry_cost(entry: Dictionary, _weapons: Dictionary) -> int:
 	var total := 0
 	var raw_units: Variant = entry.get("units", [])
 	if typeof(raw_units) != TYPE_ARRAY:
@@ -156,7 +161,7 @@ static func formation_entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
 		var unit_id := str(units[index])
 		if unit_id.is_empty():
 			continue
-		total += ROSTER_LOADOUT.cost(formation_unit_loadout(entry, index), _base_def(unit_id), weapons)
+		total += unit_price(unit_id)
 	return total
 
 
@@ -164,20 +169,23 @@ static func formation_entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
 # ЦЕНА
 # ==========================================================================
 
-## Сумма цен записей стороны: для обычной записи —
-## RosterLoadout.cost(loadout, карточка отряда, weapons), для формирования —
-## formation_entry_cost(entry, weapons). weapons — результат
-## DataLoader.load_weapons(). Карточки читаются из тех же файлов, что и в бою.
-static func total_cost(side: int, weapons: Dictionary) -> int:
+## Цена отряда в очках ростера: поле "cost" его карточки (одно на карточку).
+## Закачка на цену не влияет: цена юнита неизменна.
+static func unit_price(base_id: String) -> int:
+	return ROSTER_COST.squad_cost_by_card(_base_def(base_id))
+
+
+## Сумма цен записей стороны: для обычной записи — unit_price(base_id), для
+## формирования — formation_entry_cost(entry, _weapons). _weapons оставлен для
+## совместимости вызовов: на цену закачка не влияет. Карточки читаются из тех
+## же файлов, что и в бою.
+static func total_cost(side: int, _weapons: Dictionary) -> int:
 	var total := 0
 	for entry in entries(side):
 		if is_formation_entry(entry):
-			total += formation_entry_cost(entry, weapons)
+			total += formation_entry_cost(entry, _weapons)
 			continue
-		var base_id := str(entry.get("base_id", ""))
-		var raw_loadout: Variant = entry.get("loadout", {})
-		var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-		total += ROSTER_LOADOUT.cost(loadout, _base_def(base_id), weapons)
+		total += unit_price(str(entry.get("base_id", "")))
 	return total
 
 

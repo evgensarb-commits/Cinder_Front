@@ -18,6 +18,8 @@ extends Control
 ## РЕДАКТИРОВАТЬ / двойному клику; «НАЗАД» просто закрывает экран.
 ##
 ## Отряды для добавления — по одному типу на сторону (в игре пока два отряда).
+## Цена отряда в списке — ArmyRoster.unit_price (поле "cost" карточки): закачка
+## на цену не влияет, взаимозаменяемые пресеты закачки — позже.
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
 const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
@@ -424,9 +426,7 @@ func _refresh_side() -> void:
 	var entries := ARMY_ROSTER.entries(_side)
 	for entry in entries:
 		var base_id := str(entry.get("base_id", ""))
-		var raw_loadout: Variant = entry.get("loadout", {})
-		var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-		var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+		var price := ARMY_ROSTER.unit_price(base_id)
 		_squad_list.add_item("%s — %d" % [_squad_title(base_id), price])
 	if keep >= 0 and keep < entries.size():
 		_squad_list.select(keep)
@@ -454,11 +454,10 @@ func _on_squad_selected(index: int) -> void:
 	_update_buttons()
 
 
-## Можно ли добавить отряд стороны: total_cost стороны + цена нового <= limit.
+## Можно ли добавить отряд стороны: total_cost стороны + unit_price нового <= limit.
 func _can_add_squad() -> bool:
 	var base_id: String = SIDE_SQUAD_IDS[_side]
-	var loadout := ROSTER_LOADOUT.default_loadout(base_id)
-	var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+	var price := ARMY_ROSTER.unit_price(base_id)
 	return ARMY_ROSTER.total_cost(_side, _weapons) + price <= ARMY_ROSTER.limit
 
 

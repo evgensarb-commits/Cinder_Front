@@ -16,7 +16,9 @@ extends Control
 ## TILES_PER_ROW колонок). Плитка — Button в ячейке-держателе (_wrap_tile),
 ## занимает 78 % её ширины и высоты и стоит по центру: занятая показывает
 ## отряд (два Label: название, цена), нажатие открывает окно закачки
-## (roster_loadout_window.gd). Запись формирования («formation»: true) показана
+## (roster_loadout_window.gd). Цена отряда — ArmyRoster.unit_price (поле "cost"
+## карточки): закачка на неё не влияет, взаимозаменяемые пресеты закачки — позже.
+## Запись формирования («formation»: true) показана
 ## сложенной карточкой (_make_formation_card): StackArt (стопка рамок с
 ## тактическим символом) и два Label — название и немецкое название; окно
 ## закачки отряда она не открывает. Пустая плитка — крупный ярко-зелёный «+» с
@@ -30,8 +32,9 @@ extends Control
 ## ФОРМИРОВАНИЕ». Пустая ячейка — «+», занятая — название юнита без цены; клик
 ## по любой ячейке (в том числе занятой) закрывает текущий пикер и открывает
 ## unit_picker.gd в слоте _picker_slot для этой ячейки; окно закачки по клику не
-## открывается (его открывает кнопка «ЗАКАЧКА...» пикера). В пикер юнита
-## попадают только кандидаты, прошедшие _unit_allowed (requires_battalions).
+## открывается. Пикер юнита сам показывает только юнитов, разрешённых
+## requires_battalions (основа/усиление ростера, как _unit_allowed), и
+## группирует их по батальонам.
 ## Командирская ячейка формирования (command_slot): пустая показывает «+» и
 ## звание командира (command_rank), занятая — название юнита и то же звание;
 ## подсказка обеих — «Командирский юнит: Gruppenführer заменяется на <звание>».
@@ -83,7 +86,6 @@ extends Control
 ## set("roster_name", имя).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
-const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const ROSTER_STORAGE := preload("res://scripts/world/roster_storage.gd")
 const ROSTER_LIMITS := preload("res://scripts/data/roster_limits.gd")
 const LOADOUT_WINDOW_SCRIPT := preload("res://scripts/ui/roster_loadout_window.gd")
@@ -769,12 +771,7 @@ func _refresh_grid() -> void:
 					cells.add_child(_wrap_tile(card))
 					section_buttons.append(card)
 				else:
-					var loadout: Dictionary = {}
-					if "loadout" in entry:
-						var raw_loadout: Variant = entry["loadout"]
-						if typeof(raw_loadout) == TYPE_DICTIONARY:
-							loadout = raw_loadout
-					var price: int = ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+					var price: int = ARMY_ROSTER.unit_price(base_id)
 					var cell: Button = _make_squad_cell(_squad_title(base_id), price)
 					cell.name = "SquadCell%d" % entry_index
 					cell.pressed.connect(_open_loadout.bind(entry_index))
@@ -1049,35 +1046,24 @@ func _open_unit_picker(entry_index: int, slot_index: int) -> void:
 	picker.set("weapons", _weapons)
 	picker.set("limit_points", ARMY_ROSTER.limit)
 	picker.set("spent_points", ARMY_ROSTER.total_cost(0, _weapons))
-	# Кандидаты — только юниты, разрешённые основе/усилению ростера
-	# (_unit_allowed). Названия и роли — только для них. Цена из unit_costs нужна
-	# лишь юнитам без карточки отряда: настоящим отрядам пикер считает цену сам.
-	var candidate_ids: Array[String] = []
-	for unit_id in FORMATION_PICKER.unit_ids():
-		if _unit_allowed(unit_id) == true:
-			candidate_ids.append(unit_id)
-	var all_titles: Dictionary = FORMATION_PICKER.unit_titles()
-	var all_costs: Dictionary = FORMATION_PICKER.unit_costs()
-	var squad_titles: Dictionary = {}
-	var unit_costs: Dictionary = {}
+	# Роли юнитов (id -> роль) для правой панели пикера: только доступные
+	# основе/усилению ростера (_unit_allowed). Список юнитов, цены и группировку
+	# по батальонам пикер строит сам.
 	var unit_roles: Dictionary = {}
-	for unit_id in candidate_ids:
-		squad_titles[unit_id] = all_titles.get(unit_id, unit_id)
-		if ARMY_ROSTER._base_def(unit_id).is_empty():
-			unit_costs[unit_id] = int(all_costs[unit_id])
+	for unit_id in FORMATION_PICKER.unit_ids():
+		if _unit_allowed(unit_id) == false:
+			continue
 		unit_roles[unit_id] = str(FORMATION_PICKER.unit_by_id(unit_id).get("role", ""))
-	picker.set("candidates", candidate_ids)
-	picker.set("squad_titles", squad_titles)
-	picker.set("unit_costs", unit_costs)
 	picker.set("unit_roles", unit_roles)
-	# Кнопка «ЗАКАЧКА...» активна, только если в выбранной ячейке уже есть юнит.
-	var units: Array = _formation_units(entry_index)
-	var cell_has_unit: bool = false
-	if slot_index >= 0 and slot_index < units.size():
-		cell_has_unit = str(units[slot_index]) != ""
-	picker.set("cell_has_unit", cell_has_unit)
+	# Закачка ячейки: для занятой ячейки — её закачка (ARMY_ROSTER), для пустой — {}.
+	var unit_loadout: Dictionary = {}
+	var raw_units: Variant = entry.get("units", [])
+	if slot_index >= 0 and typeof(raw_units) == TYPE_ARRAY \
+			and slot_index < (raw_units as Array).size() \
+			and str((raw_units as Array)[slot_index]) != "":
+		unit_loadout = ARMY_ROSTER.formation_unit_loadout(entry, slot_index)
+	picker.set("unit_loadout", unit_loadout)
 	picker.connect("picked", _on_unit_slot_picked.bind(entry_index, slot_index))
-	picker.connect("loadout_requested", _on_unit_loadout_requested.bind(entry_index, slot_index))
 	picker.connect("cancelled", _on_picker_closed)
 	picker.tree_exited.connect(_on_picker_closed.bind(picker))
 	_picker = picker
@@ -1089,9 +1075,9 @@ func _open_unit_picker(entry_index: int, slot_index: int) -> void:
 	pt.tween_property(picker, "modulate:a", 1.0, ANIM_PANEL_TIME)
 
 
-## «ЗАКАЧКА...» в пикере юнита: открыть окно закачки юнита этой ячейки
-## (roster_loadout_window.gd, slot_index = номер ячейки). Пикер остаётся
-## открытым под окном.
+## Открыть окно закачки юнита этой ячейки (roster_loadout_window.gd, slot_index
+## = номер ячейки). Пока не вызывается: кнопки «ЗАКАЧКА...» в пикере юнита
+## больше нет (экран изменения закачки — позже); оставлено на следующий шаг.
 func _on_unit_loadout_requested(entry_index: int, slot_index: int) -> void:
 	_open_cell_loadout(entry_index, slot_index)
 
@@ -1238,9 +1224,9 @@ func _open_loadout(entry_index: int) -> void:
 
 
 ## Окно закачки юнита ячейки формирования (slot_index — номер ячейки,
-## entry_index — индекс записи формирования): открывается кнопкой «ЗАКАЧКА...»
-## пикера юнита (_on_unit_loadout_requested). Заголовок окна — название юнита
-## этой ячейки.
+## entry_index — индекс записи формирования): открывается из
+## _on_unit_loadout_requested (пока не вызывается — кнопки «ЗАКАЧКА...» в
+## пикере юнита нет). Заголовок окна — название юнита этой ячейки.
 func _open_cell_loadout(entry_index: int, slot_index: int) -> void:
 	if _animating:
 		return
@@ -1631,13 +1617,13 @@ func _section_entry_indices(section_code: String) -> Array:
 
 
 ## Можно ли добавить отряд стороны: у стороны есть доступный отряд и
-## total_cost стороны + цена нового <= limit. Для сторон без отрядов — нельзя.
+## total_cost стороны + цена нового (unit_price) <= limit. Для сторон без
+## отрядов — нельзя.
 func _can_add_squad() -> bool:
 	var base_id := _side_squad_id()
 	if base_id.is_empty():
 		return false
-	var loadout := ROSTER_LOADOUT.default_loadout(base_id)
-	var price := ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), _weapons)
+	var price := ARMY_ROSTER.unit_price(base_id)
 	return ARMY_ROSTER.total_cost(0, _weapons) + price <= ARMY_ROSTER.limit
 
 

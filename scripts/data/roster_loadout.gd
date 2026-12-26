@@ -10,13 +10,8 @@ extends RefCounted
 ##
 ## Числа баланса — только в data/*.json; здесь лишь выбор из слотов и распределение
 ## оружия по бойцам. Роли (role) и общие роли (key_role) бойцов НЕ меняются.
-##
-## RosterCost подключается по пути (preload), а не по class_name: новый файл не
-## требует обновления глобального кэша классов Godot.
 
 const SLOTS_PATH := "res://data/roster_slots.json"
-## RosterCost: цена ствола по id (поле "cost" карточки оружия).
-const ROSTER_COST := preload("res://scripts/data/roster_cost.gd")
 ## LAW: один слот спецоружия выдаёт столько бойцов-носителей (каждому — свой LAW).
 const LAW_WEAPON := "propatria_law"
 const LAW_CARRIERS := 3
@@ -289,22 +284,9 @@ static func build_definition(base_id: String, loadout: Dictionary, base_def: Dic
 	return card
 
 
-## Цена отряда по закачке: cost_base карточки + cost(primary) + cost(underbarrel,
-## если не "") + сумма cost непустых слотов special (дубли считаются каждый раз).
+## Цена отряда — поле "cost" карточки; от закачки не зависит.
 static func cost(loadout: Dictionary, base_def: Dictionary, weapons: Dictionary) -> int:
-	var total := float(base_def.get("cost_base", 0))
-	total += float(ROSTER_COST.weapon_cost(str(loadout.get("primary", "")), weapons))
-	var underbarrel := str(loadout.get("underbarrel", ""))
-	if not underbarrel.is_empty():
-		total += float(ROSTER_COST.weapon_cost(underbarrel, weapons))
-	var special: Variant = loadout.get("special", [])
-	if typeof(special) == TYPE_ARRAY:
-		for value in special:
-			var weapon_id := str(value)
-			if weapon_id.is_empty():
-				continue
-			total += float(ROSTER_COST.weapon_cost(weapon_id, weapons))
-	return int(round(total))
+	return int(base_def.get("cost", 0))
 
 
 # ==========================================================================

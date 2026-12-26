@@ -21,7 +21,8 @@ extends Control
 ## Статические помощники (formation_title, formation_subtitle,
 ## formation_unit_slots, formation_command_slot, formation_command_rank,
 ## unit_ids, unit_titles, unit_costs, unit_title) читают тот же
-## data/formations.json — их использует roster_editor.gd.
+## data/formations.json — их использует roster_editor.gd. unit_titles и
+## unit_costs больше не используются пикером юнита (функции оставлены).
 
 signal formation_chosen(formation_id: String)
 signal cancelled
@@ -221,7 +222,7 @@ static func unit_ids() -> Array[String]:
 	return result
 
 
-## Таблица {id юнита: название} для unit_picker (поле squad_titles).
+## Таблица {id юнита: название}. Пикером юнита больше не используется.
 static func unit_titles() -> Dictionary:
 	var result: Dictionary = {}
 	for entry in units_list():
@@ -237,7 +238,7 @@ static func unit_titles() -> Dictionary:
 	return result
 
 
-## Таблица {id юнита: стоимость} для unit_picker (поле unit_costs).
+## Таблица {id юнита: стоимость}. Пикером юнита больше не используется.
 static func unit_costs() -> Dictionary:
 	var result: Dictionary = {}
 	for entry in units_list():

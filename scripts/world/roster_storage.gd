@@ -12,7 +12,6 @@ extends RefCounted
 ## отсутствие записи — штатная закачка юнита (RosterLoadout.default_loadout).
 
 const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
-const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const DIR := "user://rosters"
 const EXT := ".json"
 
@@ -113,7 +112,7 @@ static func load_into(name: String) -> bool:
 ## {"name": String (поле "name" файла), "alliance": String, "side": String
 ## (код стороны), "core": String, "support": String (основа и усиление —
 ## коды батальонов), "limit": int, "spent": int (сумма цен записей ОБЕИХ сторон:
-## RosterLoadout.cost по закачке отряда, для формирования —
+## ArmyRoster.unit_price для записи отряда, для формирования —
 ## ArmyRoster.formation_entry_cost по юнитам его ячеек)}. Нет полей alliance/side —
 ## значения по умолчанию "kasr" / "nsr_joint"; нет core/support — "motshutzen" /
 ## "motshutzen".
@@ -154,16 +153,13 @@ static func read_summary(name: String) -> Dictionary:
 	}
 
 
-## Цена одной записи отряда: RosterLoadout.cost(loadout, карточка отряда, weapons);
-## для записи формирования — ArmyRoster.formation_entry_cost (сумма по юнитам
-## его непустых ячеек).
+## Цена одной записи отряда: ArmyRoster.unit_price (поле "cost" карточки, закачка
+## не влияет); для записи формирования — ArmyRoster.formation_entry_cost (сумма
+## unit_price по юнитам его непустых ячеек).
 static func _entry_cost(entry: Dictionary, weapons: Dictionary) -> int:
 	if ARMY_ROSTER.is_formation_entry(entry):
 		return ARMY_ROSTER.formation_entry_cost(entry, weapons)
-	var base_id := str(entry.get("base_id", ""))
-	var raw_loadout: Variant = entry.get("loadout", {})
-	var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-	return ROSTER_LOADOUT.cost(loadout, ARMY_ROSTER._base_def(base_id), weapons)
+	return ARMY_ROSTER.unit_price(str(entry.get("base_id", "")))
 
 
 ## Отфильтровать записи стороны: только словари с "base_id" и "loadout".
