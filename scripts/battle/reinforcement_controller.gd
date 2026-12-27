@@ -1,13 +1,14 @@
 class_name ReinforcementController
 extends Node
-## UI-4/UI-5 + Юнит-1: «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — боевое стрелковое отделение для
-## выделения, приказов движения и проверки нижней панели HUD.
+## UI-4/UI-5 + Юнит-1: «ВЫЗОВ ПОДКРЕПЛЕНИЙ» — вызов отряда из каталога всех
+## отрядов игры (НСР и Пропатрия) для выделения, приказов движения и проверки
+## нижней панели HUD.
 ##
 ## Поток:
 ##   1) кнопка «ВЫЗОВ ПОДКРЕПЛЕНИЙ» (HUD, верх-право) → begin_placement();
 ##   2) игра на паузе (get_tree().paused = true), курсор — стрелка,
 ##      под курсором на земле (y=0) круг-превью (TorusMesh + диск);
-##   3) ЛКМ — отряд squad_nsr_rifle появляется в точке круга, пауза снимается,
+##   3) ЛКМ — выбранный отряд из каталога появляется в точке круга, пауза снимается,
 ##      отряд сразу выделяется (нижняя полоса UI-3 показывает его данные);
 ##      ПКМ / Esc — отмена.
 ##
@@ -47,8 +48,6 @@ extends Node
 ## его плитку в панели состава (режим группы). null — наведение ушло с отряда.
 signal hovered_squad_changed(squad)
 
-const ARMY_ROSTER := preload("res://scripts/world/army_roster.gd")
-const ROSTER_LOADOUT := preload("res://scripts/data/roster_loadout.gd")
 const SQUAD_DEF_ID := "squad_nsr_rifle"
 ## R1 — ВТОРАЯ КНОПКА: вражеский отряд — пехотное отделение Пропатрии
 ## (карточка data/propatria/infantry/rifle_squad.json), team="enemy" приходит
@@ -90,14 +89,19 @@ var _footprint_radius := InfantrySquad.DEFAULT_FOOTPRINT_RADIUS
 
 ## R1: карточка вражеского отряда (data/propatria/infantry/rifle_squad.json).
 var _enemy_squad_def: Dictionary = {}
-## РОСТЕР: очередь вызова на сторону — массив
-## {"definition": Dictionary, "label": String} (label — «<название> №<n>» для
-## суб-меню вызова). Заполняется в _init_deploy_queues() из ArmyRoster (собранный
-## ростер); сторона без собранных отрядов получает одну штатную карточку
-## (прежнее поведение).
+## ВЫЗОВ: очередь вызова на сторону — КАТАЛОГ всех отрядов игры: массив
+## {"definition": Dictionary, "label": String} (карточка — глубокая копия с полем
+## "team" стороны; label — название для суб-меню вызова). Заполняется в
+## _init_deploy_queues() из DataLoader.load_squads(): НСР (с подпапками), затем
+## Пропатрия. Ростер в очереди временно не участвует, лимита вызовов нет:
+## отряд после вызова из очереди НЕ удаляется.
 var _deploy_queue: Dictionary = {SIDE_PLAYER: [], SIDE_ENEMY: []}
-## РОСТЕР: индекс следующего невызванного отряда стороны.
+## ВЫЗОВ: позиция «следующего» элемента очереди. Всегда 0 — записи не расходуются.
 var _deploy_next: Dictionary = {SIDE_PLAYER: 0, SIDE_ENEMY: 0}
+## ВЫЗОВ: индекс записи очереди, которую поставит следующий спавн стороны;
+## ставит deploy_at (выбранная запись swap-ом переставляется на позицию
+## _deploy_next). Записи при спавне не удаляются.
+var _deploy_index: Dictionary = {SIDE_PLAYER: 0, SIDE_ENEMY: 0}
 ## Какая сторона ставится сейчас (SIDE_PLAYER/SIDE_ENEMY) — переключает кнопка.
 var _side := SIDE_PLAYER
 ## R1: директор боя — каждый заспавненный отряд регистрируется в нём.
@@ -242,51 +246,54 @@ func setup(
 ## в этой задаче новые не придумываются.
 const SQUAD_TITLES := {
 	"squad_nsr_rifle": "Стрелковое отделение НСР",
+	"rec_mot_aufklarer": "Mot.-Aufklärer",
 	"propatria_rifle_squad": "Пехотное отделение Пропатрии",
 }
 
 
-## РОСТЕР: подпись отряда в списке вызова — «<название> №<n>», где n — порядковый
-## номер отряда в очереди стороны (с 1). Названия — из SQUAD_TITLES; id без
-## названия показывается как есть.
-func _deploy_label(definition: Dictionary, number: int) -> String:
+## ВЫЗОВ: подпись отряда в списке вызова — просто «<название>» (вызов безлимитный,
+## нумерация экземпляров не нужна). Названия — из SQUAD_TITLES; id без названия
+## показывается как есть.
+func _deploy_label(definition: Dictionary) -> String:
 	var base_id := String(definition.get("id", ""))
-	var title := String(SQUAD_TITLES.get(base_id, base_id))
-	return "%s №%d" % [title, number]
+	return String(SQUAD_TITLES.get(base_id, base_id))
 
 
-## РОСТЕР: построить очередь вызова каждой стороны из ArmyRoster (собранный
-## ростер). Карточка отряда собирается из базовой по закачке: team — по стороне
-## (player/enemy). Ростер стороны пуст (экран сборки не открывался) — очередь
-## из ОДНОЙ штатной карточки стороны, чтобы игра работала и без сборки.
+## ВЫЗОВ: построить очередь вызова каждой стороны из КАТАЛОГА всех отрядов игры:
+## НСР (DataLoader.load_squads(), включая подпапки), затем Пропатрия
+## (DataLoader.load_squads(ENEMY_DATA_DIR)). Карточка — ГЛУБОКАЯ копия с полем
+## "team" стороны ("player"/"enemy"). Ростер временно не участвует; лимита
+## вызовов нет — записи из очереди не удаляются.
+## Порядок: НСР первыми; штатное стрелковое отделение НСР — первым в меню
+## (get_directories() на этой машине отдаёт подпапки по алфавиту, и без этого
+## Mot.-Aufklärer вставал бы раньше стрелков).
 func _init_deploy_queues() -> void:
-	ARMY_ROSTER.default_army()
-	var weapons := DataLoader.load_weapons()
 	for side in [SIDE_PLAYER, SIDE_ENEMY]:
 		var queue: Array = []
-		for entry in ARMY_ROSTER.entries(side):
-			var base_id := str(entry.get("base_id", ""))
-			var raw_loadout: Variant = entry.get("loadout", {})
-			var loadout: Dictionary = raw_loadout if typeof(raw_loadout) == TYPE_DICTIONARY else {}
-			var definition := ROSTER_LOADOUT.build_definition(
-				base_id, loadout, ARMY_ROSTER._base_def(base_id), weapons)
-			definition["team"] = "player" if side == SIDE_PLAYER else "enemy"
-			queue.append({
-				"definition": definition,
-				"label": _deploy_label(definition, queue.size() + 1),
-			})
-		if queue.is_empty():
-			var standard := _enemy_squad_def if side == SIDE_ENEMY else _squad_def
-			if not standard.is_empty():
+		var team := "player" if side == SIDE_PLAYER else "enemy"
+		for catalog in [
+				DataLoader.load_squads(),
+				DataLoader.load_squads(ENEMY_DATA_DIR),
+			]:
+			var ids: Array = (catalog as Dictionary).keys()
+			if (catalog as Dictionary).has(SQUAD_DEF_ID):
+				ids.erase(SQUAD_DEF_ID)
+				ids.push_front(SQUAD_DEF_ID)
+			for id in ids:
+				var raw: Variant = (catalog as Dictionary).get(id, {})
+				if typeof(raw) != TYPE_DICTIONARY:
+					continue
+				var definition: Dictionary = (raw as Dictionary).duplicate(true)
+				definition["team"] = team
 				queue.append({
-					"definition": standard,
-					"label": _deploy_label(standard, 1),
+					"definition": definition,
+					"label": _deploy_label(definition),
 				})
 		_deploy_queue[side] = queue
 		_deploy_next[side] = 0
-		print("[РОСТЕР] сторона %s: %d отрядов, стоимость %d из %d" % [
-			"игрок" if side == SIDE_PLAYER else "враг", queue.size(),
-			ARMY_ROSTER.total_cost(side, weapons), ARMY_ROSTER.limit])
+		_deploy_index[side] = 0
+		print("[ВЫЗОВ] сторона %s: %d типов отрядов" % [
+			"игрок" if side == SIDE_PLAYER else "враг", queue.size()])
 
 
 func _process(_delta: float) -> void:
@@ -509,39 +516,37 @@ func get_side() -> int:
 	return _side
 
 
-## РОСТЕР: переключить сторону вызова (только выбор стороны, режим вызова не
+## ВЫЗОВ: переключить сторону вызова (только выбор стороны, режим вызова не
 ## меняется; begin_player_placement/begin_enemy_placement ниже зовут begin_placement).
 func set_side(side: int) -> void:
 	_side = SIDE_ENEMY if side == SIDE_ENEMY else SIDE_PLAYER
 
 
-## РОСТЕР: есть ли у стороны невызванный отряд (очередь не исчерпана).
+## ВЫЗОВ: есть ли у стороны отряды в каталоге. Лимита вызовов нет — очередь не
+## расходуется, пока в каталоге есть карточки.
 func has_deployable(side: int) -> bool:
 	var queue: Array = _deploy_queue.get(side, [])
-	var next: int = int(_deploy_next.get(side, 0))
-	return next < queue.size()
+	return not queue.is_empty()
 
 
-## РОСТЕР: сколько отрядов стороны ещё не вызвано.
+## ВЫЗОВ: сколько типов отрядов в каталоге стороны (вызовы очередь не расходуют).
 func pending_count(side: int) -> int:
 	var queue: Array = _deploy_queue.get(side, [])
-	var next: int = int(_deploy_next.get(side, 0))
-	return maxi(queue.size() - next, 0)
+	return queue.size()
 
 
-## РОСТЕР: можно ли войти в режим вызова стороны (в очереди есть отряд).
+## ВЫЗОВ: можно ли войти в режим вызова стороны (в каталоге есть отряд).
 func can_begin_placement(side: int) -> bool:
 	return has_deployable(side)
 
 
-## РОСТЕР: список НЕВЫЗВАННЫХ отрядов стороны для суб-меню вызова —
-## [{"queue_index": int, "label": String}, ...] по порядку очереди от
-## _deploy_next[side] до конца. Отряды, вызванные ранее, в список не попадают.
+## ВЫЗОВ: список отрядов стороны для суб-меню вызова —
+## [{"queue_index": int, "label": String}, ...] по порядку очереди. Вызовы
+## записи НЕ удаляют, поэтому возвращаются ВСЕ записи каталога.
 func pending_entries(side: int) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var queue: Array = _deploy_queue.get(side, [])
-	var next: int = int(_deploy_next.get(side, 0))
-	for index in range(maxi(next, 0), queue.size()):
+	for index in range(queue.size()):
 		var entry: Variant = queue[index]
 		if typeof(entry) != TYPE_DICTIONARY:
 			continue
@@ -552,24 +557,41 @@ func pending_entries(side: int) -> Array[Dictionary]:
 	return result
 
 
-## РОСТЕР: вызвать ИМЕННО отряд с индексом queue_index очереди стороны.
-## false — индекса нет в очереди или отряд уже вызван (queue_index < _deploy_next).
-## Спавна здесь НЕТ: элемент с queue_index переставляется на позицию
-## _deploy_next[side] (swap внутри очереди), дальше работает обычный порядок —
-## при спавне по ЛКМ (_spawn_squad) в очередь берётся именно он. Сторона
-## ставится ДО begin_placement: её читает _spawn_squad. Возвращает результат
-## begin_placement() — true, если режим вызова начался.
+## ВЫЗОВ: выбрать ИМЕННО отряд с индексом queue_index очереди стороны для
+## следующего спавна. false — такого индекса нет. Спавна здесь НЕТ: выбранная
+## запись переставляется на позицию _deploy_next[side] (swap внутри очереди),
+## её позиция запоминается в _deploy_index — при спавне по ЛКМ (_spawn_squad)
+## берётся именно она. Запись НЕ удаляется и не расходуется: тот же индекс можно
+## выбирать снова без лимита. Сторона ставится ДО begin_placement: её читает
+## _spawn_squad. Возвращает результат begin_placement() — true, если режим
+## вызова начался.
 func deploy_at(side: int, queue_index: int) -> bool:
 	var queue: Array = _deploy_queue.get(side, [])
-	var next: int = int(_deploy_next.get(side, 0))
-	if queue_index < next or queue_index >= queue.size():
+	if queue_index < 0 or queue_index >= queue.size():
 		return false
+	var next: int = int(_deploy_next.get(side, 0))
 	if queue_index != next:
 		var chosen: Variant = queue[queue_index]
 		queue[queue_index] = queue[next]
 		queue[next] = chosen
+	_deploy_index[side] = next
 	set_side(side)
 	return begin_placement()
+
+
+## ВЫЗОВ: карточка, которую поставит следующий спавн стороны ({} — нет).
+func _next_deploy_definition(side: int) -> Dictionary:
+	var queue: Array = _deploy_queue.get(side, [])
+	var index: int = int(_deploy_index.get(side, 0))
+	if index < 0 or index >= queue.size():
+		return {}
+	var entry: Variant = queue[index]
+	if typeof(entry) != TYPE_DICTIONARY:
+		return {}
+	var raw: Variant = (entry as Dictionary).get("definition", {})
+	if typeof(raw) != TYPE_DICTIONARY:
+		return {}
+	return raw as Dictionary
 
 
 ## Команда, которой можно отдавать приказы: только своей стороне.
@@ -896,16 +918,14 @@ func toggle_placement() -> void:
 
 
 ## Войти в режим вызова: пауза, курсор-стрелка, круг под курсором.
-## РОСТЕР: очередь стороны исчерпана — режим не начинается.
+## ВЫЗОВ: в каталоге стороны нет отрядов или карточка выбранной записи пуста —
+## режим не начинается.
 func begin_placement() -> bool:
 	if _placing:
 		return true
 	if not has_deployable(_side):
-		print("[РОСТЕР] у стороны %s все отряды уже вызваны" % [
-			"враг" if _side == SIDE_ENEMY else "свой"])
 		return false
-	var definition := _enemy_squad_def if _side == SIDE_ENEMY else _squad_def
-	if definition.is_empty():
+	if _next_deploy_definition(_side).is_empty():
 		push_warning("[UI-4] данные отряда не загружены")
 		return false
 	if get_tree().paused:
@@ -1937,14 +1957,16 @@ func _finish_placement_at(point: Vector3) -> void:
 ## строит путь с клиренсом своего круга.
 ## R1: сторона берётся из _side — у врага своя карточка отряда Пропатрии;
 ## team определяется в setup через def.team ("enemy").
-## РОСТЕР: карточка берётся из очереди стороны (_deploy_queue) по индексу
-## _deploy_next; индекс сдвигается. Очередь исчерпана — спавна нет.
+## ВЫЗОВ: карточка берётся из КАТАЛОГА стороны (_deploy_queue) по индексу
+## _deploy_index (его ставит deploy_at; по умолчанию 0). Запись НЕ удаляется и
+## _deploy_next не сдвигается — один и тот же тип можно вызывать без лимита.
+## В отряд уходит ГЛУБОКАЯ копия карточки: карточка очереди не мутируется.
 ## Превью/число бойцов/радиус круга остаются по штатным карточкам (см. setup):
 ## смена оружия в закачке число бойцов отряда не меняет.
 func _spawn_squad(point: Vector3) -> InfantrySquad:
 	var queue: Array = _deploy_queue.get(_side, [])
-	var index: int = int(_deploy_next.get(_side, 0))
-	if index >= queue.size():
+	var index: int = int(_deploy_index.get(_side, 0))
+	if index < 0 or index >= queue.size():
 		return null
 	var entry: Variant = queue[index]
 	if typeof(entry) != TYPE_DICTIONARY:
@@ -1955,7 +1977,6 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 	var definition: Dictionary = raw_definition
 	if definition.is_empty():
 		return null
-	_deploy_next[_side] = index + 1
 	var margin := _footprint_radius
 	var x := point.x
 	var z := point.z
@@ -1971,7 +1992,7 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 	_spawn_count += 1
 	squad.name = "Squad_%d" % _spawn_count
 	_squads_root.add_child(squad)
-	squad.setup(definition, center, -1.0, _used_callsigns())
+	squad.setup(definition.duplicate(true), center, -1.0, _used_callsigns())
 	squad.grid = _grid
 	# МОРАЛЬ: отряду нужен список отрядов и размер карты для выбора цели
 	# ОТСТУПЛЕНИЯ (союзники в радиусе видимости, края карты).
@@ -1982,9 +2003,8 @@ func _spawn_squad(point: Vector3) -> InfantrySquad:
 	# R1: отряд попадает на учёт директора — тот раздаёт ему врагов и тикает огонь.
 	if _director != null:
 		_director.register_squad(squad)
-	print("[ЮНИТ-1] создан отряд '%s' (%d бойцов, team=%s) в (%.1f, %.1f) (отряд %d из %d)" % [
-		squad.squad_id, squad.get_soldier_count(), squad.team, x, z,
-		index + 1, queue.size()])
+	print("[ЮНИТ-1] создан отряд '%s' (%d бойцов, team=%s) в (%.1f, %.1f)" % [
+		squad.squad_id, squad.get_soldier_count(), squad.team, x, z])
 	return squad
 
 
