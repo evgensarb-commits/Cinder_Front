@@ -5,6 +5,8 @@ extends Node3D
 ## с шейдером post_process_blit.gdshader (uniform viewport_texture, БЕЗ
 ## hint_screen_texture). UI (HUD, CanvasLayer 10) рисуется ПОВЕРХ поста и
 ## постом не затрагивается. Внутреннее меню (пауза) и журнал живут в BattleHUD.
+## Сглаживание 3D-мира (MSAA/TAA) — Settings.anti_aliasing, применяется
+## к WorldViewport через Settings.apply_viewport_aa().
 
 @onready var world_viewport: SubViewport = $WorldViewport
 @onready var world_env: WorldEnvironment = $WorldViewport/WorldEnvironment
@@ -96,6 +98,9 @@ func _ready() -> void:
 			CAM_START_DISTANCE, CAM_START_PITCH, CAM_START_YAW])
 
 	_apply_video_settings()
+	# Сглаживание 3D-мира (MSAA/TAA) из Settings.anti_aliasing — после setup
+	# сцены; dev-флаги ниже (subview_low) могут отключить его для диагностики.
+	Settings.apply_viewport_aa(world_viewport)
 
 	# POST-BLIT: привязываем текстуру мира к шейдеру один раз (ресурс стабилен).
 	if post_rect != null:
@@ -412,6 +417,7 @@ func _unhandled_input(event: InputEvent) -> void:
 ##          рельеф тоже кастер. Стоимость ~+13 мс на целевом железе.
 ##   "off"  — тени выключены полностью.
 ## fog: отдельный тумблер Settings.fog (по умолчанию выкл.).
+## anti_aliasing: MSAA/TAA 3D-мира (Settings.apply_viewport_aa).
 func _apply_video_settings() -> void:
 	var shadows := "low"
 	var fog := false
@@ -434,6 +440,9 @@ func _apply_video_settings() -> void:
 	var env: Environment = world_env.environment
 	if env != null:
 		env.fog_enabled = fog
+
+	# Сглаживание 3D-мира (MSAA/TAA) — повторно на «Применить» из настроек.
+	Settings.apply_viewport_aa(world_viewport)
 
 
 ## Убрано по отзыву: дальнего грунта за краем карты больше нет — карта

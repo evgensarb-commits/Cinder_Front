@@ -2,12 +2,32 @@ extends Control
 ## Окно настроек (v1). Вкладка «Графика» реально применяет настройки,
 ## вкладки «Звук» и «Управление» — заглушки WIP.
 ## Color grading и film grain обязательны и тумблеров не имеют.
+## Рендерер (Forward+ / Compatibility) применяется только перезапуском игры;
+## сглаживание 3D (MSAA/TAA) применяется к Viewport через Settings.apply_viewport_aa().
 
 const TAB_TITLES := ["Графика", "Звук", "Управление"]
 const CUSTOM_PRESET_TITLE := "custom"
 ## CLEAN-1: значения теней в порядке пунктов OptionButton. "off" — из
 ## Settings.SHADOWS_OFF / пресета potato; раньше молча маппился в "low".
 const SHADOW_ITEMS := ["low", "high", "off"]
+
+## Рендерер: значения Settings.renderer в порядке пунктов OptionButton.
+const RENDERER_ITEMS := ["forward_plus", "gl_compatibility"]
+const RENDERER_TITLES := {
+	"forward_plus": "Forward+ (Vulkan)",
+	"gl_compatibility": "Compatibility (OpenGL)",
+}
+const RENDERER_TOOLTIP := "Применяется после перезапуска игры"
+## Сглаживание: подписи пунктов по значениям Settings.anti_aliasing
+## (порядок — Settings.AA_ITEMS, в конце «Выкл» / Settings.AA_OFF).
+const AA_TITLES := {
+	"msaa2": "MSAA 2×",
+	"msaa4": "MSAA 4×",
+	"msaa8": "MSAA 8×",
+	"taa": "TAA",
+	"off": "Выкл",
+}
+const TAA_TOOLTIP := "TAA: сглаживание в движении, слегка смягчает картинку"
 
 @onready var tabs: TabContainer = %Tabs
 @onready var preset_option: OptionButton = %PresetOption
@@ -28,6 +48,13 @@ var exclusive_fullscreen_check: CheckBox = null
 var ui_mode_row: HBoxContainer = null
 var ui_mode_option: OptionButton = null
 const UI_MODE_ITEMS := ["LEGACY", "MODERN"]
+## Рендерер и сглаживание 3D (создаются кодом).
+var renderer_row: HBoxContainer = null
+var renderer_option: OptionButton = null
+var aa_row: HBoxContainer = null
+var aa_option: OptionButton = null
+## Подтверждение смены рендерера (перезапуск игры), создаётся кодом.
+var renderer_confirm: AcceptDialog = null
 
 
 func _ready() -> void:
@@ -45,6 +72,7 @@ func _ready() -> void:
 
 	_build_window_controls()
 	_build_ui_mode_row()
+	_build_renderer_controls()
 	_sync_from_settings()
 
 	preset_option.item_selected.connect(_on_preset_selected)
@@ -54,6 +82,10 @@ func _ready() -> void:
 	scanlines_check.toggled.connect(_on_scanlines_toggled)
 	chromatic_check.toggled.connect(_on_chromatic_toggled)
 	vertex_snap_check.toggled.connect(_on_vertex_snap_toggled)
+	if renderer_option != null:
+		renderer_option.item_selected.connect(_on_renderer_selected)
+	if aa_option != null:
+		aa_option.item_selected.connect(_on_aa_selected)
 	if resolution_option != null:
 		resolution_option.item_selected.connect(_on_resolution_selected)
 	if exclusive_fullscreen_check != null:
@@ -137,6 +169,76 @@ func _build_ui_mode_row() -> void:
 		graphics_tab.move_child(ui_mode_row, anchor_index + 1)
 
 
+## Строки «РЕНДЕРЕР» и «СГЛАЖИВАНИЕ» в «Графике» сразу после пресета.
+## Создаются кодом, .tscn не правим.
+func _build_renderer_controls() -> void:
+	var graphics_tab := tabs.get_node_or_null("GraphicsTab") as VBoxContainer
+	if graphics_tab == null:
+		return
+
+	renderer_row = HBoxContainer.new()
+	renderer_row.name = "RendererRow"
+	renderer_row.add_theme_constant_override("separation", 12)
+
+	var renderer_label := Label.new()
+	renderer_label.name = "RendererLabel"
+	renderer_label.text = "РЕНДЕРЕР"
+	renderer_label.custom_minimum_size = Vector2(200, 0)
+	renderer_row.add_child(renderer_label)
+
+	renderer_option = OptionButton.new()
+	renderer_option.name = "RendererOption"
+	renderer_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	renderer_option.tooltip_text = RENDERER_TOOLTIP
+	for renderer_id in RENDERER_ITEMS:
+		renderer_option.add_item(String(RENDERER_TITLES.get(renderer_id, renderer_id)))
+	renderer_row.add_child(renderer_option)
+	graphics_tab.add_child(renderer_row)
+
+	aa_row = HBoxContainer.new()
+	aa_row.name = "AntiAliasingRow"
+	aa_row.add_theme_constant_override("separation", 12)
+
+	var aa_label := Label.new()
+	aa_label.name = "AntiAliasingLabel"
+	aa_label.text = "СГЛАЖИВАНИЕ"
+	aa_label.custom_minimum_size = Vector2(200, 0)
+	aa_row.add_child(aa_label)
+
+	aa_option = OptionButton.new()
+	aa_option.name = "AntiAliasingOption"
+	aa_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var aa_values := _aa_option_values()
+	for aa_id in aa_values:
+		aa_option.add_item(String(AA_TITLES.get(aa_id, aa_id)))
+	var taa_index := aa_values.find("taa")
+	if taa_index >= 0:
+		aa_option.set_item_tooltip(taa_index, TAA_TOOLTIP)
+	aa_row.add_child(aa_option)
+	graphics_tab.add_child(aa_row)
+
+	# Оба ряда — сразу после пресета (в начало вкладки «Графика»).
+	var preset_row := graphics_tab.get_node_or_null("PresetRow")
+	if preset_row != null:
+		var preset_index := preset_row.get_index()
+		graphics_tab.move_child(renderer_row, preset_index + 1)
+		graphics_tab.move_child(aa_row, preset_index + 2)
+
+
+## Значения пунктов «СГЛАЖИВАНИЕ»: Settings.AA_ITEMS, затем «Выкл» (AA_OFF).
+func _aa_option_values() -> Array:
+	var values: Array = Settings.AA_ITEMS.duplicate()
+	values.append(Settings.AA_OFF)
+	return values
+
+
+## Подсказка про TAA: у пункта списка и у контрола, когда TAA выбран.
+func _update_aa_tooltip() -> void:
+	if aa_option == null:
+		return
+	aa_option.tooltip_text = TAA_TOOLTIP if Settings.anti_aliasing == "taa" else ""
+
+
 func _on_ui_mode_selected(index: int) -> void:
 	if index < 0 or index >= UI_MODE_ITEMS.size():
 		return
@@ -168,6 +270,16 @@ func _sync_from_settings() -> void:
 		ui_mode_option.select(
 			0 if Settings.ui_mode == Settings.UI_MODE_LEGACY else 1
 		)
+	if renderer_option != null:
+		var renderer_index := RENDERER_ITEMS.find(Settings.renderer)
+		renderer_option.select(renderer_index if renderer_index >= 0 else 0)
+	if aa_option != null:
+		var aa_values := _aa_option_values()
+		var aa_index := aa_values.find(Settings.anti_aliasing)
+		if aa_index < 0:
+			aa_index = aa_values.find(Settings.AA_DEFAULT)
+		aa_option.select(aa_index)
+		_update_aa_tooltip()
 	_refresh_preset_selection()
 
 
@@ -218,6 +330,22 @@ func _on_shadows_selected(index: int) -> void:
 	_refresh_preset_selection()
 
 
+## Рендерер только запоминается: применяется перезапуском на «Применить».
+func _on_renderer_selected(index: int) -> void:
+	if index < 0 or index >= RENDERER_ITEMS.size():
+		return
+	Settings.renderer = String(RENDERER_ITEMS[index])
+
+
+func _on_aa_selected(index: int) -> void:
+	var aa_values := _aa_option_values()
+	if index < 0 or index >= aa_values.size():
+		return
+	Settings.anti_aliasing = String(aa_values[index])
+	_update_aa_tooltip()
+	_refresh_preset_selection()
+
+
 func _on_vignette_toggled(pressed: bool) -> void:
 	Settings.vignette = pressed
 
@@ -234,7 +362,8 @@ func _on_vertex_snap_toggled(pressed: bool) -> void:
 	Settings.vertex_snap = pressed
 
 
-## Разрешение применяется сразу, чтобы изменение окна было видно.
+## Разрешение применяется сразу, чтобы изменение окна было видно. Перезапуск
+## рендерера здесь не нужен: он подтверждается только на «Применить».
 func _on_resolution_selected(index: int) -> void:
 	if resolution_option == null:
 		return
@@ -244,18 +373,54 @@ func _on_resolution_selected(index: int) -> void:
 	var resolution: Vector2i = resolutions[index]
 	Settings.window_width = resolution.x
 	Settings.window_height = resolution.y
-	Settings.apply()
+	Settings.apply(false)
 
 
 ## Галочка эксклюзивного fullscreen; сохраняется на «Применить».
 func _on_exclusive_fullscreen_toggled(pressed: bool) -> void:
 	Settings.exclusive_fullscreen = pressed
-	Settings.apply()
+	Settings.apply(false)
 
 
 func _on_apply_pressed() -> void:
+	# Смена рендерера возможна только перезапуском — спрашиваем подтверждение.
+	if Settings.renderer != Settings.get_active_renderer():
+		_show_renderer_confirm()
+		return
 	Settings.apply()
 	Settings.save_settings()
+
+
+## Диалог подтверждения перезапуска для смены рендерера.
+func _show_renderer_confirm() -> void:
+	if renderer_confirm != null and renderer_confirm.visible:
+		return
+	if renderer_confirm == null:
+		renderer_confirm = AcceptDialog.new()
+		renderer_confirm.name = "RendererRestartDialog"
+		renderer_confirm.title = "Смена рендерера"
+		renderer_confirm.dialog_text = "Для смены рендерера игра перезапустится. Продолжить?"
+		renderer_confirm.ok_button_text = "ОК"
+		renderer_confirm.add_cancel_button("Отмена")
+		renderer_confirm.exclusive = true
+		renderer_confirm.theme = theme
+		renderer_confirm.confirmed.connect(_on_renderer_restart_confirmed)
+		renderer_confirm.canceled.connect(_on_renderer_restart_canceled)
+		add_child(renderer_confirm)
+	renderer_confirm.popup_centered()
+
+
+## «ОК»: сохраняем выбор до перезапуска (новый процесс читает settings.cfg)
+## и применяем — Settings.apply() перезапустит игру с новым рендерером.
+func _on_renderer_restart_confirmed() -> void:
+	Settings.save_settings()
+	Settings.apply()
+
+
+## «Отмена»: возвращаем в списке рендерер, с которым игра уже запущена.
+func _on_renderer_restart_canceled() -> void:
+	Settings.renderer = Settings.get_active_renderer()
+	_sync_from_settings()
 
 
 func _on_back_pressed() -> void:

@@ -1,60 +1,70 @@
 extends Control
 ## Встроенная под строку формирования панель выбора юнита (roster_editor.gd)
-## по референсу «Арсенал» (Wargame): экран юнита из трёх колонок — слева
-## список юнитов (и выдвижной столбец транспорта), в центре 3D-вьювер отряда,
-## справа карточка юнита.
+## по референсу «Арсенал» (Wargame): экран юнита из трёх панелей — слева
+## список юнитов (поверх него появляется столбец транспорта), в центре
+## 3D-вьювер отряда, справа карточка юнита.
 ##
-## Разметка — три колонки; ширины — доли ширины панели: LEFT_SHARE (1/5),
-## VIEWER_SHARE (3/5), RIGHT_SHARE (1/5); подложка панелей отступает от их краёв
-## на PANEL_MARGIN (expand-поля стиля, размер самой панели — ровно её доля):
-##   ВЬЮВЕР (центр, x от LEFT_SHARE до LEFT_SHARE + VIEWER_SHARE, на всю высоту):
+## Разметка — три панели на общих линиях: поля PANEL_MARGIN по краям пикера,
+## зазор GAP между панелями и окном просмотра; по вертикали все панели — на
+## всю высоту. Ширины — доли ширины без полей: LEFT_SHARE (1/5), VIEWER_SHARE
+## (3/5), RIGHT_SHARE (1/5).
+##   ВЬЮВЕР (центр, на всю высоту панели):
 ##     3D-вьювер ВСЕГО отряда в строю. Построен
 ##     программно: SubViewportContainer (stretch) + SubViewport (own_world_3d,
-##     UPDATE_ALWAYS) + WorldEnvironment (пустыня: фон Color(0.72, 0.70, 0.64),
-##     туман 0.0035, ambient 0.6) + DirectionalLight3D + Ground (PlaneMesh
-##     60×60 на y=0, цвет песка) + Scenery (дюны, камни, сухие кусты) + SquadRoot
-##     + Camera3D (перспектива, fov 50).
+##     UPDATE_ALWAYS) + WorldEnvironment (пустошь как в бою: небо
+##     sky_dunes.gdshader, ambient 0.45, туман по Settings.fog) + DirectionalLight3D
+##     (солнце и заполняющий свет как в battle.tscn) + Ground (Terrain — та же
+##     текстура пустоши, что в бою; сдвинут на -map_size/2, чтобы центр отряда
+##     был в центре карты) + SquadRoot + Camera3D (перспектива, fov 50, far 2500).
 ##     Бойцы — заглушки-боксы 0.6×1.75×0.45 (как SOLDIER_SIZE в
 ##     infantry_visual.gd) цвета стороны; строй по formation карточки (columns,
 ##     spacing, rank_gap), центр строя в origin. ЛМБ-драг — вращение SquadRoot
 ##     по Y, колесо — дистанция камеры ×(1 ± 0.1) в пределах [0.5×, 2×]
 ##     исходной, R — сброс. Курсор захватывается только на время драга (как в
 ##     army_painter.gd). Мышь над левой или правой панелью отряд не вращает.
-##   СЛЕВА (панель «зелёное стекло», x 0..LEFT_SHARE, на всю высоту): VBox:
-##     заголовок раздела section_title (font_size 12), затем ScrollContainer с
-##     HBox из ДВУХ столбцов. ПЕРВЫМ (слева) — столбец транспорта (VBox): по
-##     умолчанию скрыт (visible = false, modulate.a = 0); по клику на карточку
-##     юнита выдвигается за 0.2 с — tween modulate:a 0→1 и
-##     custom_minimum_size.x 0→40 % ширины левой колонки. Внутри — заголовок
-##     «ТРАНСПОРТ» (font_size 9) и кнопки вариантов (font_size 10, по одной в
-##     строке): «Пешее» (id "") первой, далее поле "transports" корня
-##     data/formations.json (FORMATION_PICKER.load_formations_data()). Нажатие
-##     пишет ARMY_ROSTER.set_formation_unit_transport(entry, slot_index, id),
-##     помечает выбранный вариант рамкой 2 px (по
-##     ARMY_ROSTER.formation_unit_transport) и показывает во вьювере: «Пешее»
-##     (id "") — снова отряд текущего выбранного юнита, иначе — транспорт.
-##     ВТОРЫМ (справа) — столбец юнитов: для каждого батальона из
-##     data/battalions.json заголовок группы (font_size 14) и GridContainer в
-##     CARD_COLUMNS (2) колонки карточек, затем группа «ПРОЧИЕ» для юнитов без
-##     requires_battalions. Карточка — Button без текста: цветной квадрат
-##     стороны 40×25 сверху по центру, название (font_size 10, не длиннее 14
-##     символов) и цена «<N> очк.» (font_size 9). Карточка, на которую не
+##   СЛЕВА (панель «зелёное стекло», на всю высоту): VBox:
+##     заголовок раздела section_title (font_size 12; не влезает — 10, без
+##     обрезки), затем ScrollContainer со списком юнитов по батальонам: для
+##     каждого батальона из data/battalions.json заголовок группы (font_size
+##     14, без обрезки) и GridContainer в CARD_COLUMNS (2) колонки карточек,
+##     затем группа «ПРОЧИЕ» для юнитов без requires_battalions. Карточка —
+##     Button без текста во всю половину сетки: цветной квадрат стороны 40×25
+##     сверху по центру, название (font_size 9; не влезает — 8, без обрезки и
+##     переносов) и цена «<N> очк.» (font_size 9). Карточка, на которую не
 ##     хватает очков (цена + потраченное > лимит), — disabled с текстом «не
 ##     хватает очков». У выбранной карточки рамка 2 px ярко-зелёная, у остальных
 ##     1 px тусклая. base_id лежит в метаданных кнопки. Клик по карточке: выбор
-##     юнита, выдвижение столбца транспорта и показ во вьювере отряда (или
+##     юнита, показ столбца транспорта и показ во вьювере отряда (или
 ##     транспорта, если ячейке задан транспорт); повторный клик по выбранной
 ##     карточке — снова показ (выбор транспорта и ствола не сбрасывается,
 ##     позывной не перекатывается).
-##     Под списком — нижняя зона левой колонки (синий блок) из трёх кнопок
-##     (font_size 10): «ОРУЖИЕ» (подсказка «Смена закачки — позже», нажатие
-##     ничего не делает), «АНАЛИЗ БРОНИ» (disabled, подсказка «Только у
-##     техники»), «ПОКРАСКА» (подсказка «Покраска — позже»).
-##   СПРАВА (такое же стекло, x от LEFT_SHARE + VIEWER_SHARE до 1) с прокруткой:
-##     строка 1 — «картинка юнита» UnitImage (Control высотой 90 px:
-##     заглушка-ColorRect цвета стороны потемнее с рамкой, поверх в правом
-##     верхнем углу — PriceLabel цены «<N> очк.»; подсказка «Изображение
-##     юнита — заглушка»);
+##     Под списком — нижняя зона левой колонки — такая же панель «зелёное
+##     стекло» с тремя кнопками столбцом во всю ширину (font_size 10, текст
+##     целиком): «ОРУЖИЕ» (подсказка «Смена закачки — позже», нажатие ничего не
+##     делает), «АНАЛИЗ БРОНИ» (disabled, подсказка «Только у техники»),
+##     «ПОКРАСКА» (подсказка «Покраска — позже»).
+##   СТОЛБЕЦ ТРАНСПОРТА (PanelContainer «TransportPanel» — отдельный ребёнок
+##     пикера, оверлей поверх левой части вьювера; левый край = правый край
+##     левой панели + GAP, ширина как у левой панели, на всю высоту):
+##     по умолчанию скрыт; по клику на карточку юнита появляется на своём месте
+##     с анимацией modulate:a 0→1 и сдвигом x от −20 px до 0 за 0.2 с. Внутри —
+##     заголовок «ТРАНСПОРТ» (font_size 9) и GridContainer в CARD_COLUMNS
+##     колонок — карточки того же размера и структуры, что карточки юнитов:
+##     «Пешее» (id "") первой
+##     с иконкой отряда, затем поле "transports" корня data/formations.json
+##     (FORMATION_PICKER.load_formations_data()) с серым квадратом; вместо цены —
+##     подпись «транспорт» (font_size 8, приглушённая). Нажатие пишет
+##     ARMY_ROSTER.set_formation_unit_transport(entry, slot_index, id),
+##     помечает выбранный вариант рамкой 2 px (по
+##     ARMY_ROSTER.formation_unit_transport) и показывает во вьювере: «Пешее»
+##     (id "") — снова отряд текущего выбранного юнита, иначе — транспорт.
+##     Клик вне столбца (в том числе по окну просмотра) и Esc скрывают его;
+##     список юнитов в левой панели при этом не сдвигается.
+##   СПРАВА (такое же стекло, на всю высоту) БЕЗ прокрутки — VBox:
+##     строка 1 — «картинка юнита» UnitImage (высота — по остатку панели, не
+##     меньше 70 px: заглушка-ColorRect цвета стороны потемнее с рамкой, поверх
+##     в правом верхнем углу с отступом 6 px — PriceLabel цены «<N> очк.»;
+##     подсказка «Изображение юнита — заглушка»);
 ##     строка 2 — позывной: LineEdit CallsignEdit (placeholder «Позывной»,
 ##     растягивается) и Button CallsignRoll «↻» (подсказка «Случайный
 ##     позывной», 32×32). При показе юнита поле заполняется сохранённым
@@ -63,22 +73,28 @@ extends Control
 ##     «↻» пишут ARMY_ROSTER.set_formation_unit_callsign(entry, slot_index, ...);
 ##     строки 3–5 — StatsGrid (3 колонки, 9 блоков «Stat_<код>»: Состав,
 ##     Здоровье, Мораль, Броня, Точность, Скорость, Обзор, Скрытность и пустая
-##     плитка Stat_empty; только числа);
+##     плитка Stat_empty; подписи без обрезки, только числа);
 ##     ниже — HBox из двух столбиков: слева WeaponBlocks (40 % ширины, VBox
 ##     кнопок WeaponBlock_<id>: заглушка-ствол 34×14 цвета
-##     Color(0.55, 1.0, 0.75, 0.35) и подпись названия шрифтом 8 с обрезкой;
+##     Color(0.55, 1.0, 0.75, 0.35) и подпись названия шрифтом 8 без обрезки;
 ##     выбранный блок — рамка 2 px яркая), справа WeaponStats (60 %, VBox: первой
 ##     строкой — название выбранного ствола, далее строки «<подпись>: <значение>»
-##     шрифтом 9). По умолчанию выбран
+##     шрифтом 9 без обрезки). По умолчанию выбран
 ##     первый ствол списка — основное оружие (самое многочисленное). Статы
 ##     ствола — поля карточки оружия, только те, что есть: «Носители» (число
 ##     носителей в отряде), «Калибр», «Очередь» (шт.), «Темп» (выстр./мин),
 ##     «Прицеливание» (с), «Пауза» (с), «Урон», «Пробитие», «Дальность» (м),
 ##     «Боезапас» (на бойца / на носителя); у ugl/rpg вместо «Очередь/Темп» —
 ##     «Взрыв» (м) и «Урон взрыва».
-##     Внизу — [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР].
+##     Если содержимое выше панели, _fit_right_panel после раскладки сначала
+##     уменьшает шрифты (значения 14→12, заголовки 9→8), затем скрывает строки
+##     статов оружия в порядке WEAPON_STAT_HIDE_ORDER («Темп», «Пауза»,
+##     «Прицеливание», «Очередь», «Боезапас»); если всё помещается — возвращает
+##     прежние шрифты и строки.
+##     Внизу — [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР] (текст целиком).
 ## «ДОБАВИТЬ» шлёт picked(base_id) и закрывается (disabled-карточка — ничего не
-## делает); «ЗАКРЫТЬ» / Esc шлют cancelled и закрываются. Начальный выбор —
+## делает); «ЗАКРЫТЬ» / Esc шлют cancelled и закрываются (Esc сначала скрывает
+## открытый столбец транспорта). Начальный выбор —
 ## первая доступная карточка (если все недоступны — первая); столбец
 ## транспорта при этом остаётся скрытым.
 ##
@@ -121,22 +137,29 @@ const CARD_ICON_H := 25
 const LEFT_SHARE := 0.2
 const VIEWER_SHARE := 0.6
 const RIGHT_SHARE := 0.2
+## Отступ панелей от краёв пикера (одинаковый для всех сторон) и зазор GAP
+## между левой панелью, окном просмотра и правой панелью (тоже одинаковый).
 const PANEL_MARGIN := 8.0
+const GAP := 8.0
 ## Панели «зелёное стекло»: подложка, рамка, внутренние поля и зазор VBox.
 const PANEL_BG := Color(0.0, 0.07, 0.035, 0.72)
 const PANEL_BORDER := Color(0.4, 1.0, 0.6, 0.55)
 const PANEL_BORDER_WIDTH := 1
 const PANEL_PADDING := 12
 const PANEL_SEPARATION := 8
-## Сетка карточек в левой панели: 2 колонки, карточка 96×60, зазор 6.
+## Сетка карточек в левой панели: 2 колонки, карточка не меньше 96×66 и во всю
+## половину сетки; название — шрифт 9 (не влезает — 8), цена — 9.
 const CARD_COLUMNS := 2
 const CARD_W := 96
-const CARD_H := 60
+const CARD_H := 66
 const CARD_GAP := 6
-const CARD_NAME_FONT_SIZE := 10
+const CARD_NAME_FONT_SIZE := 9
+const CARD_NAME_FONT_SIZE_COMPACT := 8
 const CARD_PRICE_FONT_SIZE := 9
-## Заголовки: раздела (слева) и группы батальона.
+## Заголовки: раздела (слева) и группы батальона. Заголовок раздела — 12
+## (не влезает — 10); заголовок группы — 14, без обрезки.
 const SECTION_TITLE_FONT_SIZE := 12
+const SECTION_TITLE_FONT_SIZE_COMPACT := 10
 const GROUP_TITLE_FONT_SIZE := 14
 const GROUP_TITLE_COLOR := Color(0.85, 1.0, 0.9)
 ## Зазор между заголовком группы и её сеткой (и между группами).
@@ -153,8 +176,11 @@ const STAT_BORDER := Color(0.4, 1.0, 0.6, 0.4)
 const STAT_BORDER_WIDTH := 1
 const STAT_PADDING := 6
 const STAT_TITLE_FONT_SIZE := 9
+const STAT_TITLE_FONT_SIZE_COMPACT := 8
 const STAT_TITLE_COLOR := Color(0.6, 0.8, 0.7)
-const STAT_VALUE_FONT_SIZE := 16
+## Значения таблицы: 14, при нехватке высоты — 12.
+const STAT_VALUE_FONT_SIZE := 14
+const STAT_VALUE_FONT_SIZE_COMPACT := 12
 const STAT_VALUE_COLOR := Color(0.55, 1.0, 0.75)
 ## Блоки StatsGrid: [код блока, подпись] в порядке показа (8 блоков).
 const STATS := [
@@ -167,23 +193,20 @@ const STATS := [
 	["view", "Обзор"],
 	["stealth", "Скрытность"],
 ]
-## Столбец транспорта в левой колонке: доля ширины левой колонки, время
-## выдвижения, минимальная ширина (уже — только с горизонтальной прокруткой),
-## заголовок, шрифты и зазор списка.
-const TRANSPORT_SHARE := 0.4
+## Столбец транспорта — оверлей поверх левой части окна просмотра: время
+## появления, начальный сдвиг по x, заголовок и подпись карточки транспорта.
 const TRANSPORT_ANIM_TIME := 0.2
-const TRANSPORT_MIN_WIDTH := 72.0
+const TRANSPORT_SLIDE := 20.0
 const TRANSPORT_TITLE_TEXT := "ТРАНСПОРТ"
 const TRANSPORT_TITLE_FONT_SIZE := 9
-const TRANSPORT_FONT_SIZE := 10
-const TRANSPORT_SEPARATION := 2
+const TRANSPORT_CARD_SUBTITLE_TEXT := "транспорт"
+const TRANSPORT_CARD_SUBTITLE_FONT_SIZE := 8
+const TRANSPORT_CARD_SUBTITLE_COLOR := Color(0.6, 0.8, 0.7)
+const TRANSPORT_ICON_COLOR := Color(0.45, 0.47, 0.45)
 ## Вариант «Пешее» (id "") — всегда первым в списке транспорта.
 const TRANSPORT_FOOT_TEXT := "Пешее"
-## Нижняя зона левой колонки (синий блок): подложка, рамка, поля, зазор и шрифт
-## трёх кнопок-заглушек.
-const ACTIONS_BG := Color(0.04, 0.09, 0.16, 0.78)
-const ACTIONS_BORDER := Color(0.35, 0.55, 0.9, 0.5)
-const ACTIONS_PADDING := 4
+## Нижняя зона левой колонки — та же панель «зелёное стекло», что у остальных;
+## три кнопки-заглушки стоят столбцом во всю ширину зоны (шрифт 10).
 const ACTIONS_SEPARATION := 4
 const ACTION_FONT_SIZE := 10
 const WEAPON_ACTION_NAME := "WeaponButton"
@@ -195,9 +218,9 @@ const ARMOR_ACTION_TOOLTIP := "Только у техники"
 const PAINT_ACTION_NAME := "PaintButton"
 const PAINT_ACTION_TEXT := "ПОКРАСКА"
 const PAINT_ACTION_TOOLTIP := "Покраска — позже"
-## «Картинка юнита» в правой колонке: высота, затемнение цвета стороны, рамка
-## и подсказка.
-const UNIT_IMAGE_HEIGHT := 90.0
+## «Картинка юнита» в правой колонке: минимальная высота (остальное — по
+## остатку высоты панели), затемнение цвета стороны, рамка и подсказка.
+const UNIT_IMAGE_HEIGHT := 70.0
 const UNIT_IMAGE_DARKEN := 0.35
 const UNIT_IMAGE_BORDER_COLOR := Color(0.4, 1.0, 0.6, 0.55)
 const UNIT_IMAGE_TOOLTIP := "Изображение юнита — заглушка"
@@ -214,7 +237,11 @@ const WEAPON_BARREL_SIZE := Vector2(34, 14)
 const WEAPON_BARREL_COLOR := Color(0.55, 1.0, 0.75, 0.35)
 const WEAPON_BLOCK_FONT_SIZE := 8
 const WEAPON_STAT_FONT_SIZE := 9
+const WEAPON_STAT_FONT_SIZE_COMPACT := 8
 const WEAPON_STAT_COLOR := Color(0.85, 1.0, 0.9)
+## Порядок скрытия строк статов оружия, когда правая панель не помещается по
+## высоте: сначала «Темп», «Пауза», «Прицеливание», затем «Очередь», «Боезапас».
+const WEAPON_STAT_HIDE_ORDER := ["rate", "pause", "aim", "burst", "ammo"]
 ## Имя девятой (пустой) плитки StatsGrid.
 const STAT_EMPTY_NAME := "Stat_empty"
 ## Заголовок группы юнитов без requires_battalions.
@@ -234,50 +261,38 @@ const CARD_BORDER := Color(0.4, 1.0, 0.6, 0.35)
 const CARD_BORDER_DISABLED := Color(0.2, 0.5, 0.3, 0.6)
 const CARD_BORDER_WIDTH_SELECTED := 2
 const CARD_BORDER_WIDTH := 1
-## Вьювер отряда: пустыня, бокс бойца (как SOLDIER_SIZE в infantry_visual.gd),
-## фон/туман и свет.
+## Вьювер отряда: пустошь из боя — земля Terrain (та же текстура, что в
+## battle.tscn), небо sky_dunes.gdshader, свет и туман как в бою; бокс бойца
+## (как SOLDIER_SIZE в infantry_visual.gd).
 const SOLDIER_SIZE := Vector3(0.6, 1.75, 0.45)
 const SOLDIER_ROUGHNESS := 0.95
-const GROUND_SIZE := 60.0
-const GROUND_COLOR := Color(0.62, 0.56, 0.42)
-const GROUND_ROUGHNESS := 1.0
-## Миниатюрная пустошь: детерминированные декорации (SCENERY_SEED) — дюны по
-## краям площадки, камни и сухие кусты; дети узла Scenery, не вращаются с отрядом.
-const SCENERY_SEED := 1977
-const DUNE_COLOR := Color(0.56, 0.50, 0.38)
-const DUNE_COUNT_MIN := 5
-const DUNE_COUNT_MAX := 7
-const DUNE_RADIUS_MIN := 18.0
-const DUNE_RADIUS_MAX := 26.0
-const DUNE_SCALE_X_MIN := 3.0
-const DUNE_SCALE_X_MAX := 6.0
-const DUNE_SCALE_Y_MIN := 0.6
-const DUNE_SCALE_Y_MAX := 1.2
-const DUNE_SCALE_Z_MIN := 2.0
-const DUNE_SCALE_Z_MAX := 4.0
-const ROCK_COLOR := Color(0.38, 0.35, 0.30)
-const ROCK_COUNT_MIN := 6
-const ROCK_COUNT_MAX := 9
-const ROCK_RADIUS_MIN := 8.0
-const ROCK_RADIUS_MAX := 24.0
-const ROCK_SCALE_MIN := 0.4
-const ROCK_SCALE_MAX := 1.6
-const BUSH_COLOR := Color(0.36, 0.28, 0.16)
-const BUSH_COUNT_MIN := 8
-const BUSH_COUNT_MAX := 12
-const BUSH_RADIUS_MIN := 6.0
-const BUSH_RADIUS_MAX := 26.0
-const BUSH_THICKNESS := 0.06
-const BUSH_LENGTH_MIN := 0.5
-const BUSH_LENGTH_MAX := 0.9
-const VIEWER_BG := Color(0.72, 0.70, 0.64)
-const VIEWER_FOG_LIGHT := Color(0.74, 0.71, 0.63)
-const VIEWER_FOG_DENSITY := 0.0035
-const VIEWER_FOG_SKY_AFFECT := 1.0
-const VIEWER_AMBIENT_ENERGY := 0.6
-const LIGHT_ROTATION_DEGREES := Vector3(-45.0, -35.0, 0.0)
-const LIGHT_ENERGY := 1.0
+## Небо пустоши: тот же шейдер и его параметры, что у Sky в battle.tscn.
+const VIEWER_SKY_SHADER := preload("res://assets/shaders/sky_dunes.gdshader")
+const VIEWER_SKY_TOP_COLOR := Color(0.35, 0.36, 0.37)
+const VIEWER_SKY_HORIZON_COLOR := Color(0.74, 0.70, 0.61)
+const VIEWER_SKY_GROUND_BOTTOM_COLOR := Color(0.68, 0.65, 0.57)
+const VIEWER_SKY_GROUND_HORIZON_COLOR := Color(0.74, 0.70, 0.61)
+const VIEWER_SKY_HORIZON_CURVE := 0.55
+const VIEWER_SKY_GROUND_CURVE := 0.35
+## Окружение как Environment_dunes в battle.tscn: ambient, тонемаппинг, туман
+## (включается по Settings.fog, как в battle.gd _apply_video_settings).
+const VIEWER_AMBIENT_COLOR := Color(0.66, 0.64, 0.58, 1.0)
+const VIEWER_AMBIENT_ENERGY := 0.45
+const VIEWER_TONEMAP_MODE := Environment.TONE_MAPPER_FILMIC
+const VIEWER_FOG_LIGHT := Color(0.72, 0.66, 0.54, 1.0)
+const VIEWER_FOG_LIGHT_ENERGY := 1.0
+const VIEWER_FOG_DENSITY := 0.00035
+const VIEWER_FOG_SKY_AFFECT := 0.15
+## Свет как в battle.tscn: солнце (Sun) и заполняющий свет (FillLight).
+const LIGHT_ROTATION_DEGREES := Vector3(-38.0, 40.0, 0.0)
+const LIGHT_COLOR := Color(1.0, 0.95, 0.86, 1.0)
+const LIGHT_ENERGY := 1.1
+const FILL_LIGHT_ROTATION_DEGREES := Vector3(-30.0, 130.0, 0.0)
+const FILL_LIGHT_COLOR := Color(0.72, 0.78, 0.9, 1.0)
+const FILL_LIGHT_ENERGY := 0.22
 const CAMERA_FOV := 50.0
+## Дальняя плоскость камеры: плоскость Terrain 2000×2000 не должна обрезаться.
+const CAMERA_FAR := 2500.0
 ## Камера смотрит на центр строя на высоте 0.9; дистанция зависит от размера строя
 ## и роста бойцов: max(6.0, 1.3 * max(width, depth, SOLDIER_SIZE.y * 2.0) + 4.0),
 ## чтобы отряд занимал по высоте около 60 % вьювера. Позиция = центр +
@@ -340,16 +355,30 @@ var _selected_base_id: String = ""
 var _shown_base_id: String = ""
 ## Цена выбранного юнита (Label в углу «картинки юнита»).
 var _price_label: Label = null
+## Заголовок раздела в левой панели: шрифт подбирается по её ширине.
+var _section_title_label: Label = null
+## Содержимое правой панели без прокрутки (VBox на всю высоту): по его
+## минимальной высоте подбираются шрифты и число видимых строк статов оружия.
+var _right_box: VBoxContainer = null
 ## Значения блоков характеристик: код блока -> Label (StatValue).
 var _stat_values: Dictionary = {}
+## Подписи блоков характеристик (StatLabel) — для подбора шрифта.
+var _stat_titles: Array = []
+## Строки статов выбранного оружия: ключ строки -> Label.
+var _weapon_stat_rows: Dictionary = {}
+## Счётчик запусков подгонки правой панели: старые await не должны её менять.
+var _fit_token: int = 0
 ## Поле позывного и защита от записи при программной установке текста.
 var _callsign_edit: LineEdit = null
 var _setting_callsign: bool = false
 ## Генератор случайных позывных.
 var _rng := RandomNumberGenerator.new()
-## Столбец транспорта (скрыт до клика по юниту) и его кнопки.
-var _transport_column: VBoxContainer = null
+## Столбец транспорта — оверлей поверх левой части вьювера (скрыт до клика по
+## юниту), его карточки, базовая x-координата и анимация появления.
+var _transport_panel: PanelContainer = null
 var _transport_buttons: Array = []
+var _transport_base_x: float = 0.0
+var _transport_tween: Tween = null
 ## Столбики оружия: блоки стволов и строки статов выбранного ствола.
 var _weapon_blocks: VBoxContainer = null
 var _weapon_stats: VBoxContainer = null
@@ -389,6 +418,12 @@ func _ready() -> void:
 	_rng.randomize()
 	_build_ui()
 	_fill_list()
+	# Панели стоят на общих линиях: x-координаты считаются от размера пикера
+	# (он задаётся слотом редактора уже после входа в дерево).
+	resized.connect(_on_resized)
+	_layout_panels.call_deferred()
+	_fit_texts.call_deferred()
+	_fit_right_panel.call_deferred()
 
 
 # ==========================================================================
@@ -399,13 +434,14 @@ func _build_ui() -> void:
 	# Панель встроена под строку раздела: уголки рамок этой панели не нужны.
 	set_meta("no_corners", true)
 
-	# Три колонки: слева список юнитов (с выдвижным столбцом транспорта), в
-	# центре — 3D-вьювер отряда, справа — карточка юнита. Ширины — доли ширины
-	# панели: LEFT_SHARE, VIEWER_SHARE, RIGHT_SHARE.
+	# Три панели на общих линиях: слева список юнитов, в центре — 3D-вьювер
+	# отряда, справа — карточка юнита. Ширины — доли LEFT_SHARE, VIEWER_SHARE,
+	# RIGHT_SHARE от ширины пикера без полей; x-координаты считает
+	# _layout_panels (поля PANEL_MARGIN и зазор GAP).
 	var viewer := _build_viewer()
-	viewer.anchor_left = LEFT_SHARE
+	viewer.anchor_left = 0.0
 	viewer.anchor_top = 0.0
-	viewer.anchor_right = LEFT_SHARE + VIEWER_SHARE
+	viewer.anchor_right = 0.0
 	viewer.anchor_bottom = 1.0
 	viewer.offset_left = 0.0
 	viewer.offset_top = 0.0
@@ -419,26 +455,25 @@ func _build_ui() -> void:
 	_right_block = _build_right_block()
 	add_child(_right_block)
 
+	# Столбец транспорта — отдельный ребёнок пикера (оверлей поверх левой части
+	# окна просмотра), а не часть левой панели: список юнитов не сдвигается.
+	_transport_panel = _build_transport_panel()
+	add_child(_transport_panel)
+
 
 ## Стиль панели «зелёное стекло»: тёмная подложка, рамка 1 px, углы 0,
-## внутренние поля PANEL_PADDING. Подложка и рамка отступают от краёв панели на
-## PANEL_MARGIN (отрицательные expand-поля), поэтому сама панель занимает ровно
-## свою долю ширины, а стекло стоит с зазором; поля содержимого — PANEL_PADDING
-## плюс тот же отступ.
+## внутренние поля PANEL_PADDING. Сам прямоугольник панели — это и есть видимое
+## стекло (expand-полей нет): края панелей стоят на общих вертикалях.
 func _glass_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = PANEL_BG
 	style.border_color = PANEL_BORDER
 	style.set_border_width_all(PANEL_BORDER_WIDTH)
 	style.set_corner_radius_all(0)
-	style.expand_margin_left = -PANEL_MARGIN
-	style.expand_margin_right = -PANEL_MARGIN
-	style.expand_margin_top = -PANEL_MARGIN
-	style.expand_margin_bottom = -PANEL_MARGIN
-	style.content_margin_left = float(PANEL_PADDING + PANEL_MARGIN)
-	style.content_margin_right = float(PANEL_PADDING + PANEL_MARGIN)
-	style.content_margin_top = float(PANEL_PADDING + PANEL_MARGIN)
-	style.content_margin_bottom = float(PANEL_PADDING + PANEL_MARGIN)
+	style.content_margin_left = float(PANEL_PADDING)
+	style.content_margin_right = float(PANEL_PADDING)
+	style.content_margin_top = float(PANEL_PADDING)
+	style.content_margin_bottom = float(PANEL_PADDING)
 	return style
 
 
@@ -456,21 +491,6 @@ func _stat_style() -> StyleBoxFlat:
 	return style
 
 
-## Стиль нижней зоны левой колонки (синий блок): тёмно-синяя подложка, синяя
-## рамка 1 px, внутренние поля ACTIONS_PADDING.
-func _actions_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = ACTIONS_BG
-	style.border_color = ACTIONS_BORDER
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(0)
-	style.content_margin_left = float(ACTIONS_PADDING)
-	style.content_margin_right = float(ACTIONS_PADDING)
-	style.content_margin_top = float(ACTIONS_PADDING)
-	style.content_margin_bottom = float(ACTIONS_PADDING)
-	return style
-
-
 ## Рамка «картинки юнита»: прозрачная подложка и рамка 1 px.
 func _image_frame_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
@@ -481,11 +501,11 @@ func _image_frame_style() -> StyleBoxFlat:
 	return style
 
 
-## Левая панель на всю высоту (доля LEFT_SHARE): заголовок раздела, затем
-## прокручиваемая строка из ДВУХ столбцов — транспорт (слева, скрыт до клика
-## по юниту) и список юнитов по батальонам (справа); под списком — нижняя зона
-## из трёх кнопок. Прямоугольник панели мышь не пропускает к вьюверу
-## (_mouse_owns).
+## Левая панель на всю высоту (доля LEFT_SHARE): заголовок раздела (целиком),
+## затем прокручиваемый список юнитов по батальонам; под списком — нижняя зона
+## из трёх кнопок в столбец. Столбец транспорта — отдельный оверлей пикера,
+## список юнитов он не сдвигает. Прямоугольник панели мышь не пропускает к
+## вьюверу (_mouse_owns).
 func _build_cards_block() -> Control:
 	var panel := PanelContainer.new()
 	panel.name = "LeftPanel"
@@ -493,7 +513,7 @@ func _build_cards_block() -> Control:
 	panel.add_theme_stylebox_override("panel", _glass_style())
 	panel.anchor_left = 0.0
 	panel.anchor_top = 0.0
-	panel.anchor_right = LEFT_SHARE
+	panel.anchor_right = 0.0
 	panel.anchor_bottom = 1.0
 	panel.offset_left = 0.0
 	panel.offset_top = 0.0
@@ -505,119 +525,200 @@ func _build_cards_block() -> Control:
 	box.add_theme_constant_override("separation", PANEL_SEPARATION)
 	panel.add_child(box)
 
-	# Заголовок раздела — над обоими столбцами, в том числе над юнитами.
-	var label := Label.new()
-	label.name = "SectionTitleLabel"
-	label.text = section_title
-	label.clip_text = true
-	label.add_theme_font_size_override("font_size", SECTION_TITLE_FONT_SIZE)
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(label)
+	# Заголовок раздела — над списком юнитов, целиком (без обрезки).
+	_section_title_label = _make_label(
+		"SectionTitleLabel", SECTION_TITLE_FONT_SIZE, TITLE_COLOR
+	)
+	_section_title_label.text = section_title
+	_section_title_label.clip_text = false
+	box.add_child(_section_title_label)
 
 	var scroll := ScrollContainer.new()
 	scroll.name = "CardsScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	# Прокрутка вертикальная всегда; горизонтальная — только если столбцы
-	# (транспорт + сетка карточек) не влезли по ширине.
+	# Прокрутка вертикальная всегда; горизонтальная — только если сетка
+	# карточек не влезла по ширине.
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	box.add_child(scroll)
-
-	# Столбцы: транспорт — ПЕРВЫМ (слева), список юнитов — вторым.
-	var columns := HBoxContainer.new()
-	columns.name = "LeftColumns"
-	columns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	columns.add_theme_constant_override("separation", CARD_GAP)
-	scroll.add_child(columns)
-
-	_transport_column = _build_transport_column()
-	columns.add_child(_transport_column)
 
 	_cards_list = VBoxContainer.new()
 	_cards_list.name = "CardsList"
 	_cards_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_cards_list.add_theme_constant_override("separation", GROUP_TITLE_SEPARATION)
-	columns.add_child(_cards_list)
+	scroll.add_child(_cards_list)
 
 	box.add_child(_build_left_actions())
 	return panel
 
 
-## Нижняя зона левой колонки (синий блок): «ОРУЖИЕ» (нажатие ничего не делает),
-## «АНАЛИЗ БРОНИ» (заглушка — disabled) и «ПОКРАСКА» (нажатие ничего не делает).
+## Нижняя зона левой колонки — та же панель «зелёное стекло», что у остальных
+## панелей: три кнопки столбцом во всю ширину. «ОРУЖИЕ» (нажатие ничего не
+## делает), «АНАЛИЗ БРОНИ» (заглушка — disabled), «ПОКРАСКА» (ничего не делает).
 func _build_left_actions() -> Control:
 	var panel := PanelContainer.new()
 	panel.name = "LeftActions"
 	panel.set_meta("no_corners", true)
-	panel.add_theme_stylebox_override("panel", _actions_style())
+	panel.add_theme_stylebox_override("panel", _glass_style())
 
-	var row := HBoxContainer.new()
-	row.name = "LeftActionsRow"
-	row.add_theme_constant_override("separation", ACTIONS_SEPARATION)
-	panel.add_child(row)
+	var column := VBoxContainer.new()
+	column.name = "LeftActionsBox"
+	column.add_theme_constant_override("separation", ACTIONS_SEPARATION)
+	panel.add_child(column)
 
-	row.add_child(_make_action_button(WEAPON_ACTION_NAME, WEAPON_ACTION_TEXT, WEAPON_ACTION_TOOLTIP))
+	column.add_child(_make_action_button(WEAPON_ACTION_NAME, WEAPON_ACTION_TEXT, WEAPON_ACTION_TOOLTIP))
 	var armor_button := _make_action_button(ARMOR_ACTION_NAME, ARMOR_ACTION_TEXT, ARMOR_ACTION_TOOLTIP)
 	armor_button.disabled = true
-	row.add_child(armor_button)
-	row.add_child(_make_action_button(PAINT_ACTION_NAME, PAINT_ACTION_TEXT, PAINT_ACTION_TOOLTIP))
+	column.add_child(armor_button)
+	column.add_child(_make_action_button(PAINT_ACTION_NAME, PAINT_ACTION_TEXT, PAINT_ACTION_TOOLTIP))
 	return panel
 
 
-## Кнопка нижней зоны левой колонки: шрифт ACTION_FONT_SIZE, подсказка, обрезка
-## текста, растягивается на свою долю ширины строки.
+## Кнопка нижней зоны левой колонки: шрифт ACTION_FONT_SIZE, растягивается на
+## всю ширину зоны, текст не обрезается (clip_text = false).
 func _make_action_button(node_name: String, text: String, tooltip: String) -> Button:
 	var button := Button.new()
 	button.name = node_name
 	button.text = text
 	button.tooltip_text = tooltip
-	button.clip_text = true
+	button.clip_text = false
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.add_theme_font_size_override("font_size", ACTION_FONT_SIZE)
 	return button
 
 
-## Столбец транспорта: скрыт по умолчанию (visible = false, modulate.a = 0).
-## Внутри — заголовок «ТРАНСПОРТ» и вертикальный список кнопок: первым «Пешее»
-## (id ""), затем варианты из поля "transports" корня data/formations.json.
-func _build_transport_column() -> VBoxContainer:
-	var column := VBoxContainer.new()
-	column.name = "TransportColumn"
-	column.visible = false
-	column.modulate.a = 0.0
-	column.custom_minimum_size = Vector2(0.0, 0.0)
-	column.clip_contents = true
-	column.add_theme_constant_override("separation", TRANSPORT_SEPARATION)
+## Столбец транспорта — отдельная панель «зелёное стекло» поверх левой части
+## окна просмотра: скрыт по умолчанию, заголовок «ТРАНСПОРТ», прокручиваемый
+## столбец карточек (GridContainer в CARD_COLUMNS колонок, как список юнитов):
+## первой «Пешее» (id ""), затем
+## варианты из поля "transports" корня data/formations.json.
+func _build_transport_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "TransportPanel"
+	panel.set_meta("no_corners", true)
+	panel.add_theme_stylebox_override("panel", _glass_style())
+	panel.anchor_left = 0.0
+	panel.anchor_top = 0.0
+	panel.anchor_right = 0.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = 0.0
+	panel.offset_top = 0.0
+	panel.offset_right = 0.0
+	panel.offset_bottom = 0.0
+	panel.visible = false
+	panel.modulate.a = 0.0
+	# Клики по оверлею не должны доходить до вьювера.
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var box := VBoxContainer.new()
+	box.name = "TransportBox"
+	box.add_theme_constant_override("separation", CARD_GAP)
+	panel.add_child(box)
 
 	var title := _make_label("TransportTitle", TRANSPORT_TITLE_FONT_SIZE, TITLE_COLOR)
 	title.text = TRANSPORT_TITLE_TEXT
-	column.add_child(title)
+	title.clip_text = false
+	box.add_child(title)
+
+	var scroll := ScrollContainer.new()
+	scroll.name = "TransportScroll"
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+
+	var grid := GridContainer.new()
+	grid.name = "TransportGrid"
+	grid.columns = CARD_COLUMNS
+	grid.add_theme_constant_override("h_separation", CARD_GAP)
+	grid.add_theme_constant_override("v_separation", CARD_GAP)
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(grid)
 
 	_transport_buttons.clear()
-	for option in _transport_list():
+	for option in _transport_options():
 		if typeof(option) != TYPE_DICTIONARY:
 			continue
 		var transport: Dictionary = option
 		var transport_id := str(transport.get("id", ""))
 		var transport_title := str(transport.get("title", transport_id))
-		var button := Button.new()
-		button.name = "Transport_foot" if transport_id.is_empty() else ("Transport_%s" % transport_id)
-		button.text = transport_title
-		button.tooltip_text = transport_title
-		button.clip_text = true
-		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.add_theme_font_size_override("font_size", TRANSPORT_FONT_SIZE)
-		button.set_meta("transport_id", transport_id)
-		button.pressed.connect(_on_transport_pressed.bind(transport_id))
-		column.add_child(button)
-		_transport_buttons.append(button)
-	return column
+		var card := _make_transport_card(transport_id, transport_title)
+		card.pressed.connect(_on_transport_pressed.bind(transport_id))
+		grid.add_child(card)
+		_transport_buttons.append(card)
+	_update_transport_styles()
+	return panel
+
+
+## Карточка транспорта: того же размера и структуры, что карточка юнита
+## (CARD_W×CARD_H): иконка 40×25 (у «Пешее» — иконка отряда, у транспорта —
+## серый квадрат), название (шрифт 9, не влезает — 8) и вместо цены подпись
+## «транспорт» (шрифт 8, приглушённая); у «Пешее» подпись пустая.
+func _make_transport_card(transport_id: String, title: String) -> Button:
+	var button := Button.new()
+	button.name = "Transport_foot" if transport_id.is_empty() else ("Transport_%s" % transport_id)
+	button.text = ""
+	button.custom_minimum_size = Vector2(CARD_W, CARD_H)
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.tooltip_text = title
+	button.set_meta("transport_id", transport_id)
+	button.add_theme_stylebox_override("normal", _card_style(false, true, false))
+	button.add_theme_stylebox_override("hover", _card_style(false, true, true))
+	button.add_theme_stylebox_override("pressed", _card_style(false, true, true))
+
+	var content := VBoxContainer.new()
+	content.name = "TransportCardContent"
+	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	content.alignment = BoxContainer.ALIGNMENT_CENTER
+	content.add_theme_constant_override("separation", 2)
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button.add_child(content)
+
+	if transport_id.is_empty():
+		var foot_icon := TextureRect.new()
+		foot_icon.name = "SideIcon"
+		foot_icon.custom_minimum_size = Vector2(CARD_ICON_W, CARD_ICON_H)
+		foot_icon.texture = _side_texture(CARD_ICON_W, CARD_ICON_H)
+		foot_icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		foot_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		foot_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		content.add_child(foot_icon)
+	else:
+		var transport_icon := ColorRect.new()
+		transport_icon.name = "TransportIcon"
+		transport_icon.color = TRANSPORT_ICON_COLOR
+		transport_icon.custom_minimum_size = Vector2(CARD_ICON_W, CARD_ICON_H)
+		transport_icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		transport_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		transport_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		content.add_child(transport_icon)
+
+	var name_label := Label.new()
+	name_label.name = "NameLabel"
+	name_label.text = title
+	name_label.clip_text = false
+	name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_label.add_theme_font_size_override("font_size", CARD_NAME_FONT_SIZE)
+	content.add_child(name_label)
+
+	var subtitle := Label.new()
+	subtitle.name = "SubtitleLabel"
+	subtitle.text = "" if transport_id.is_empty() else TRANSPORT_CARD_SUBTITLE_TEXT
+	subtitle.clip_text = false
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	subtitle.add_theme_font_size_override("font_size", TRANSPORT_CARD_SUBTITLE_FONT_SIZE)
+	subtitle.add_theme_color_override("font_color", TRANSPORT_CARD_SUBTITLE_COLOR)
+	content.add_child(subtitle)
+	return button
 
 
 ## Варианты транспорта: «Пешее» (id "") первым, затем записи поля "transports"
 ## корня data/formations.json ({"id", "title"}). Пустой id и повторы из файла
 ## пропускаются. Массив словарей {"id", "title"}.
-func _transport_list() -> Array:
+func _transport_options() -> Array:
 	var result: Array = [{"id": "", "title": TRANSPORT_FOOT_TEXT}]
 	var seen: Dictionary = {"": true}
 	var data: Dictionary = FORMATION_PICKER.load_formations_data()
@@ -638,53 +739,264 @@ func _transport_list() -> Array:
 	return result
 
 
-## Минимальная ширина сетки юнитов: CARD_COLUMNS карточек CARD_W и зазоры
-## CARD_GAP между ними.
-func _units_min_width() -> float:
-	return float(CARD_COLUMNS) * float(CARD_W) + float(CARD_COLUMNS - 1) * float(CARD_GAP)
-
-
-## Выдвинуть столбец транспорта слева от списка юнитов (по клику на карточку
-## юнита): visible = true, tween modulate:a 0→1 и custom_minimum_size.x
-## 0→TRANSPORT_SHARE (40 %) ширины левой колонки (или остатка, чтобы сетка
-## юнитов в две колонки влезла) за TRANSPORT_ANIM_TIME. Уже открытый столбец не
-## трогается.
-func _reveal_transport() -> void:
-	if _transport_column == null or not is_instance_valid(_transport_column):
+## Показать столбец транспорта на его месте: modulate.a 0→1 и сдвиг
+## x от −TRANSPORT_SLIDE до 0 за TRANSPORT_ANIM_TIME. Открытый не трогается.
+func _show_transport_panel() -> void:
+	if _transport_panel == null or not is_instance_valid(_transport_panel):
 		return
-	if _transport_column.visible:
+	if _transport_panel.visible:
 		return
-	# Ширина до выдвижения: список юнитов один занимает всю левую колонку.
-	var base_width: float = _cards_list.size.x if _cards_list != null else 0.0
-	if base_width <= 0.0 and _cards_block != null:
-		# Панель занимает всю левую долю, а содержимое — с полями стекла.
-		base_width = maxf(
-			_cards_block.size.x - 2.0 * (float(PANEL_PADDING) + PANEL_MARGIN), 0.0
-		)
-	if base_width <= 0.0:
-		# Раскладка ещё не посчитана — оценка по ширине всей панели пикера.
-		base_width = maxf(
-			size.x * LEFT_SHARE - 2.0 * PANEL_MARGIN - 2.0 * float(PANEL_PADDING), 0.0
-		)
-	var target_width: float = base_width * TRANSPORT_SHARE
-	# Если сетка юнитов в две колонки ещё влезает, транспорт ужимается до
-	# остатка колонки (1 px запаса от округления), иначе появилась бы
-	# горизонтальная прокрутка. Слишком узкая колонка — транспорт остаётся
-	# 40 %, список прокручивается по ширине.
-	var fit_width: float = base_width - float(CARD_GAP) - _units_min_width() - 1.0
-	if fit_width >= target_width:
-		pass
-	elif fit_width >= TRANSPORT_MIN_WIDTH:
-		target_width = fit_width
-	_transport_column.custom_minimum_size = Vector2(0.0, 0.0)
-	_transport_column.modulate.a = 0.0
-	_transport_column.visible = true
-	var tween := _transport_column.create_tween()
-	tween.set_parallel(true)
-	tween.tween_property(_transport_column, "modulate:a", 1.0, TRANSPORT_ANIM_TIME)
-	tween.tween_property(
-		_transport_column, "custom_minimum_size:x", target_width, TRANSPORT_ANIM_TIME
+	_layout_panels()
+	if _transport_tween != null and _transport_tween.is_valid():
+		_transport_tween.kill()
+	_transport_panel.position.x = _transport_base_x - TRANSPORT_SLIDE
+	_transport_panel.modulate.a = 0.0
+	_transport_panel.visible = true
+	_transport_tween = _transport_panel.create_tween()
+	_transport_tween.set_parallel(true)
+	_transport_tween.tween_property(
+		_transport_panel, "modulate:a", 1.0, TRANSPORT_ANIM_TIME
 	)
+	_transport_tween.tween_property(
+		_transport_panel, "position:x", _transport_base_x, TRANSPORT_ANIM_TIME
+	)
+	# Названия карточек транспорта подбираются после первой раскладки панели.
+	_fit_texts()
+
+
+## Скрыть столбец транспорта (клик вне него или Esc).
+func _hide_transport_panel() -> void:
+	if _transport_panel == null or not is_instance_valid(_transport_panel):
+		return
+	if _transport_tween != null and _transport_tween.is_valid():
+		_transport_tween.kill()
+	_transport_tween = null
+	_transport_panel.visible = false
+	_transport_panel.modulate.a = 0.0
+	_transport_panel.position.x = _transport_base_x
+
+
+## Открыт ли столбец транспорта (Esc сначала закрывает его, затем пикер).
+func _is_transport_open() -> bool:
+	if _transport_panel == null or not is_instance_valid(_transport_panel):
+		return false
+	return _transport_panel.visible
+
+
+## Лежит ли точка над карточкой юнита левого списка (такой клик не скрывает
+## столбец транспорта: карточка снова показывает отряд и не мигает оверлеем).
+func _point_over_unit_card(position: Vector2) -> bool:
+	for node in _card_nodes:
+		var card := node as Button
+		if card == null or not is_instance_valid(card):
+			continue
+		if card.get_global_rect().has_point(position):
+			return true
+	return false
+
+
+## Разложить панели на общих линиях: поля PANEL_MARGIN по краям пикера, зазор
+## GAP между левой панелью, окном просмотра и правой панелью; по вертикали все
+## три — от верхней до нижней линии пикера. Доли ширины — LEFT_SHARE,
+## VIEWER_SHARE, RIGHT_SHARE от ширины без полей.
+func _layout_panels() -> void:
+	var width: float = size.x
+	if width <= 0.0:
+		return
+	var span: float = maxf(width - 2.0 * PANEL_MARGIN, 0.0)
+	var left_width: float = span * LEFT_SHARE
+	var viewer_width: float = span * VIEWER_SHARE
+	var left_right: float = PANEL_MARGIN + left_width
+	var viewer_left: float = left_right + GAP
+	var viewer_right: float = viewer_left + viewer_width
+	# Правая панель прижата к правому полю; её ширина — RIGHT_SHARE без двух
+	# зазоров GAP (зазоры занимают промежутки слева и справа от окна).
+	var right_width: float = maxf(span * RIGHT_SHARE - 2.0 * GAP, 0.0)
+	var right_left: float = width - PANEL_MARGIN - right_width
+	right_left = maxf(right_left, viewer_right + GAP)
+	_place_panel_x(_cards_block, PANEL_MARGIN, left_right)
+	_place_panel_x(_viewport_container, viewer_left, viewer_right)
+	_place_panel_x(_right_block, right_left, width - PANEL_MARGIN)
+	# Столбец транспорта: левый край = правый край левой панели + GAP, ширина —
+	# как у левой панели (закрывает левую часть окна просмотра).
+	_transport_base_x = viewer_left
+	_place_panel_x(_transport_panel, viewer_left, viewer_left + left_width)
+
+
+## Поставить панель по x; по вертикали панели растянуты на всю высоту пикера
+## (anchor_top = 0, anchor_bottom = 1, offset_top = offset_bottom = 0).
+func _place_panel_x(control: Control, left: float, right: float) -> void:
+	if control == null or not is_instance_valid(control):
+		return
+	control.anchor_left = 0.0
+	control.anchor_right = 0.0
+	control.offset_left = left
+	control.offset_right = maxf(right, left)
+
+
+## Размер пикера изменился: пересчитать раскладку и подгонку текстов.
+func _on_resized() -> void:
+	_layout_panels()
+	_fit_texts()
+	_fit_right_panel()
+
+
+## Подобрать шрифты заголовков и названий карточек по фактической ширине:
+## section_title — 12 (не влезает — 10), название карточки — 9 (не влезает —
+## 8). Полный текст показывается всегда (clip_text = false), autowrap выключен.
+func _fit_texts() -> void:
+	if not is_inside_tree():
+		return
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	var left_width: float = _left_content_width()
+	if _section_title_label != null and is_instance_valid(_section_title_label):
+		var title_size: int = SECTION_TITLE_FONT_SIZE
+		if left_width > 0.0 and _text_width(_section_title_label, title_size) > left_width + 0.5:
+			title_size = SECTION_TITLE_FONT_SIZE_COMPACT
+		_section_title_label.add_theme_font_size_override("font_size", title_size)
+	for node in _card_nodes:
+		_fit_card_name(node as Button)
+	for node in _transport_buttons:
+		_fit_card_name(node as Button)
+
+
+## Название карточки: шрифт 9, если текст не влезает в ширину карточки — 8.
+func _fit_card_name(card: Button) -> void:
+	if card == null or not is_instance_valid(card):
+		return
+	var label := card.find_child("NameLabel", true, false) as Label
+	if label == null or not is_instance_valid(label):
+		return
+	# Содержимое карточки лежит на весь её прямоугольник; оставляем только
+	# запас под рамку 2 px.
+	var content_width: float = maxf(card.size.x - 4.0, 0.0)
+	if content_width <= 0.0:
+		return
+	var font_size: int = CARD_NAME_FONT_SIZE
+	if _text_width(label, font_size) > content_width + 0.5:
+		font_size = CARD_NAME_FONT_SIZE_COMPACT
+	label.add_theme_font_size_override("font_size", font_size)
+
+
+## Ширина текста Label заданным шрифтом (подбор размера без обрезки).
+func _text_width(label: Label, font_size: int) -> float:
+	var font: Font = label.get_theme_font("font")
+	if font == null:
+		return 0.0
+	return font.get_string_size(
+		label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size
+	).x
+
+
+## Ширина содержимого левой панели (панель минус внутренние поля стекла).
+func _left_content_width() -> float:
+	if _cards_block == null or not is_instance_valid(_cards_block):
+		return 0.0
+	return maxf(_cards_block.size.x - 2.0 * float(PANEL_PADDING), 0.0)
+
+
+## Подогнать правую панель под высоту: после раскладки (await process_frame)
+## измерить высоту содержимого; если она больше панели — уменьшить шрифты
+## (значения 14→12, заголовки 9→8, статы оружия 9→8), затем скрывать строки
+## статов оружия в порядке WEAPON_STAT_HIDE_ORDER; если всё помещается —
+## вернуть шрифты и строки (прокрутки в правой панели нет).
+func _fit_right_panel() -> void:
+	_fit_token += 1
+	var token: int = _fit_token
+	if _right_box == null or not is_instance_valid(_right_box):
+		return
+	_apply_right_font_step(0)
+	_apply_weapon_rows_visible(0)
+	if not is_inside_tree():
+		return
+	await get_tree().process_frame
+	if token != _fit_token or not is_inside_tree():
+		return
+	# Компактные шрифты — при нехватке высоты ИЛИ ширины (подписи не обрезаются,
+	# поэтому широкий текст не должен распирать панель).
+	if _right_panel_overflows() or _right_panel_overflows_width():
+		_apply_right_font_step(1)
+		await get_tree().process_frame
+		if token != _fit_token or not is_inside_tree():
+			return
+	var hidden: int = 0
+	while _right_panel_overflows() and hidden < WEAPON_STAT_HIDE_ORDER.size():
+		hidden += 1
+		_apply_weapon_rows_visible(hidden)
+		await get_tree().process_frame
+		if token != _fit_token or not is_inside_tree():
+			return
+
+
+## Шрифты правой панели: 0 — обычные, 1 — компактные.
+func _apply_right_font_step(step: int) -> void:
+	var title_size: int = STAT_TITLE_FONT_SIZE if step == 0 else STAT_TITLE_FONT_SIZE_COMPACT
+	var value_size: int = STAT_VALUE_FONT_SIZE if step == 0 else STAT_VALUE_FONT_SIZE_COMPACT
+	var weapon_size: int = WEAPON_STAT_FONT_SIZE if step == 0 else WEAPON_STAT_FONT_SIZE_COMPACT
+	for node in _stat_titles:
+		var title_label := node as Label
+		if title_label == null or not is_instance_valid(title_label):
+			continue
+		title_label.add_theme_font_size_override("font_size", title_size)
+	for code in _stat_values:
+		var value_label := _stat_values[code] as Label
+		if value_label == null or not is_instance_valid(value_label):
+			continue
+		value_label.add_theme_font_size_override("font_size", value_size)
+	for key in _weapon_stat_rows:
+		var stat_label := _weapon_stat_rows[key] as Label
+		if stat_label == null or not is_instance_valid(stat_label):
+			continue
+		stat_label.add_theme_font_size_override("font_size", weapon_size)
+
+
+## Показать все строки статов (hidden_count = 0) или скрыть первые
+## hidden_count строк из WEAPON_STAT_HIDE_ORDER.
+func _apply_weapon_rows_visible(hidden_count: int) -> void:
+	for index in range(WEAPON_STAT_HIDE_ORDER.size()):
+		var key := str(WEAPON_STAT_HIDE_ORDER[index])
+		if not _weapon_stat_rows.has(key):
+			continue
+		var row := _weapon_stat_rows[key] as Label
+		if row == null or not is_instance_valid(row):
+			continue
+		row.visible = index >= hidden_count
+
+
+## Не помещается ли содержимое правой панели по высоте (панель занимает всю
+## высоту пикера, поэтому доступная высота — высота пикера без полей стекла).
+func _right_panel_overflows() -> bool:
+	if _right_box == null or not is_instance_valid(_right_box):
+		return false
+	var available: float = maxf(size.y - 2.0 * float(PANEL_PADDING), 0.0)
+	if available <= 0.0:
+		return false
+	return _right_box.get_combined_minimum_size().y > available + 0.5
+
+
+## Не шире ли содержимое правой панели, чем её рассчитанная ширина: широкие
+## подписи без обрезки не должны распирать панель.
+func _right_panel_overflows_width() -> bool:
+	if _right_box == null or not is_instance_valid(_right_box):
+		return false
+	var planned_width: float = _planned_right_width()
+	if planned_width <= 0.0:
+		return false
+	var available: float = maxf(planned_width - 2.0 * float(PANEL_PADDING), 0.0)
+	return _right_box.get_combined_minimum_size().x > available + 0.5
+
+
+## Рассчитанная ширина правой панели (по тем же долям, что в _layout_panels):
+## правый край — W − PANEL_MARGIN, ширина — RIGHT_SHARE от W − 2·PANEL_MARGIN
+## минус два зазора GAP (их занимают промежутки слева и справа от окна).
+func _planned_right_width() -> float:
+	var width: float = size.x
+	if width <= 0.0:
+		return 0.0
+	var span: float = maxf(width - 2.0 * PANEL_MARGIN, 0.0)
+	return maxf(span * RIGHT_SHARE - 2.0 * GAP, 0.0)
 
 
 ## Нажатие на вариант транспорта: записать id в ячейку формирования, пометить
@@ -716,47 +1028,38 @@ func _update_transport_styles() -> void:
 		button.add_theme_stylebox_override("disabled", _card_style(selected, false, false))
 
 
-## Правая колонка на всю высоту (доля RIGHT_SHARE, x от LEFT_SHARE +
-## VIEWER_SHARE до 1): в ScrollContainer — «картинка юнита» с ценой, позывной,
-## таблица характеристик, столбики оружия (блоки стволов и статы выбранного
-## ствола); внизу — [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР].
+## Правая колонка на всю высоту (доля RIGHT_SHARE): БЕЗ прокрутки — VBox на всю
+## высоту панели: «картинка юнита» с ценой (занимает остаток высоты, минимум
+## UNIT_IMAGE_HEIGHT), позывной, таблица характеристик, столбики оружия (блоки
+## стволов и статы выбранного ствола); внизу — [ЗАКРЫТЬ] [ДОБАВИТЬ В РОСТЕР].
+## Если содержимое не помещается, _fit_right_panel уменьшает шрифты и скрывает
+## часть строк статов оружия.
 func _build_right_block() -> Control:
 	var panel := PanelContainer.new()
 	panel.name = "RightPanel"
 	panel.set_meta("no_corners", true)
 	panel.add_theme_stylebox_override("panel", _glass_style())
-	panel.anchor_left = 1.0 - RIGHT_SHARE
+	panel.anchor_left = 0.0
 	panel.anchor_top = 0.0
-	panel.anchor_right = 1.0
+	panel.anchor_right = 0.0
 	panel.anchor_bottom = 1.0
 	panel.offset_left = 0.0
 	panel.offset_top = 0.0
 	panel.offset_right = 0.0
 	panel.offset_bottom = 0.0
 
-	var scroll := ScrollContainer.new()
-	scroll.name = "RightScroll"
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	panel.add_child(scroll)
-
 	var box := VBoxContainer.new()
 	box.name = "RightBox"
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", PANEL_SEPARATION)
-	scroll.add_child(box)
+	panel.add_child(box)
+	_right_box = box
 
 	box.add_child(_build_unit_image())
 	box.add_child(_build_callsign_row())
 	box.add_child(_build_stats_grid())
 	box.add_child(_build_weapon_columns())
-
-	# Распорка: при короткой карточке прижимает кнопки к низу панели.
-	var spacer := Control.new()
-	spacer.name = "Spacer"
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(spacer)
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "ButtonsRow"
@@ -767,6 +1070,7 @@ func _build_right_block() -> Control:
 	var cancel_button := Button.new()
 	cancel_button.name = "CancelButton"
 	cancel_button.text = CANCEL_TEXT
+	cancel_button.clip_text = false
 	cancel_button.add_theme_font_size_override("font_size", BOTTOM_BUTTON_FONT_SIZE)
 	cancel_button.pressed.connect(_on_cancel_pressed)
 	buttons.add_child(cancel_button)
@@ -774,23 +1078,25 @@ func _build_right_block() -> Control:
 	var add_button := Button.new()
 	add_button.name = "AddButton"
 	add_button.text = ADD_TEXT
+	add_button.clip_text = false
 	add_button.add_theme_font_size_override("font_size", BOTTOM_BUTTON_FONT_SIZE)
 	add_button.pressed.connect(_on_add_pressed)
 	buttons.add_child(add_button)
 	return panel
 
 
-## Строка 1 правой колонки — «картинка юнита»: Control высотой UNIT_IMAGE_HEIGHT
-## с заглушкой-ColorRect цвета стороны (потемнее) и рамкой; поверх в правом
-## верхнем углу — цена «<N> очк.» (PriceLabel). Подсказка — UNIT_IMAGE_TOOLTIP.
+## Строка 1 правой колонки — «картинка юнита»: Control с заглушкой-ColorRect
+## цвета стороны (потемнее) и рамкой; высота — по остатку панели, но не меньше
+## UNIT_IMAGE_HEIGHT. В правом верхнем углу с отступом 6 px — цена «<N> очк.»
+## (PriceLabel). Подсказка — UNIT_IMAGE_TOOLTIP.
 func _build_unit_image() -> Control:
 	var image := Control.new()
 	image.name = "UnitImage"
 	image.custom_minimum_size = Vector2(0.0, UNIT_IMAGE_HEIGHT)
 	image.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	image.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	image.tooltip_text = UNIT_IMAGE_TOOLTIP
-	# PASS: подсказка работает, а колесо мыши над «картинкой» прокручивает
-	# правую колонку (событие не обработано и уходит родителю).
+	# PASS: подсказка работает, событие уходит родителю.
 	image.mouse_filter = Control.MOUSE_FILTER_PASS
 
 	var fill := ColorRect.new()
@@ -810,14 +1116,15 @@ func _build_unit_image() -> Control:
 	_price_label = _make_label("PriceLabel", PRICE_FONT_SIZE, PRICE_COLOR)
 	_price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_price_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_price_label.clip_text = false
 	_price_label.anchor_left = 1.0
 	_price_label.anchor_top = 0.0
 	_price_label.anchor_right = 1.0
 	_price_label.anchor_bottom = 0.0
 	_price_label.offset_left = -160.0
 	_price_label.offset_right = -6.0
-	_price_label.offset_top = 4.0
-	_price_label.offset_bottom = 26.0
+	_price_label.offset_top = 6.0
+	_price_label.offset_bottom = 28.0
 	image.add_child(_price_label)
 	return image
 
@@ -903,11 +1210,14 @@ func _build_stats_grid() -> GridContainer:
 		title_label.name = "StatLabel"
 		title_label.text = title
 		title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		title_label.clip_text = true
+		# Подпись не обрезается: при нехватке ширины шрифт уменьшает
+		# _apply_right_font_step.
+		title_label.clip_text = false
 		title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		title_label.add_theme_font_size_override("font_size", STAT_TITLE_FONT_SIZE)
 		title_label.add_theme_color_override("font_color", STAT_TITLE_COLOR)
 		box.add_child(title_label)
+		_stat_titles.append(title_label)
 
 		var value_label := Label.new()
 		value_label.name = "StatValue"
@@ -931,6 +1241,8 @@ func _build_stats_grid() -> GridContainer:
 
 ## Фон панели: вьювер ВСЕГО отряда в строю — SubViewportContainer + собственный
 ## мир. Занимает весь прямоугольник панели (первый ребёнок, PRESET_FULL_RECT).
+## Фон — пустошь как в бою: земля Terrain, небо sky_dunes.gdshader, свет и
+## туман по Settings.fog (параметры — из battle.tscn).
 func _build_viewer() -> SubViewportContainer:
 	var container := SubViewportContainer.new()
 	container.name = "ViewerContainer"
@@ -954,15 +1266,34 @@ func _build_viewer() -> SubViewportContainer:
 	viewport.use_taa = false
 	container.add_child(viewport)
 
+	# Небо пустоши — как в battle.tscn: Sky с ShaderMaterial sky_dunes.gdshader.
+	var sky_material := ShaderMaterial.new()
+	sky_material.shader = VIEWER_SKY_SHADER
+	sky_material.set_shader_parameter("top_color", VIEWER_SKY_TOP_COLOR)
+	sky_material.set_shader_parameter("horizon_color", VIEWER_SKY_HORIZON_COLOR)
+	sky_material.set_shader_parameter("ground_bottom_color", VIEWER_SKY_GROUND_BOTTOM_COLOR)
+	sky_material.set_shader_parameter("ground_horizon_color", VIEWER_SKY_GROUND_HORIZON_COLOR)
+	sky_material.set_shader_parameter("horizon_curve", VIEWER_SKY_HORIZON_CURVE)
+	sky_material.set_shader_parameter("ground_curve", VIEWER_SKY_GROUND_CURVE)
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = VIEWER_BG
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(1.0, 1.0, 1.0, 1.0)
+	env.ambient_light_color = VIEWER_AMBIENT_COLOR
 	env.ambient_light_energy = VIEWER_AMBIENT_ENERGY
-	# Пустыня: светлый фон и лёгкий туман, смягчающий дальний план.
-	env.fog_enabled = true
+	env.tonemap_mode = VIEWER_TONEMAP_MODE
+	# Туман — по настройке Settings.fog (как в battle.gd _apply_video_settings):
+	# параметры те же, что у Environment_dunes в battle.tscn.
+	var fog_enabled := false
+	var settings := get_node_or_null("/root/Settings")
+	if settings != null and "fog" in settings:
+		fog_enabled = bool(settings.fog)
+	env.fog_enabled = fog_enabled
 	env.fog_light_color = VIEWER_FOG_LIGHT
+	env.fog_light_energy = VIEWER_FOG_LIGHT_ENERGY
 	env.fog_density = VIEWER_FOG_DENSITY
 	env.fog_sky_affect = VIEWER_FOG_SKY_AFFECT
 	var world_env := WorldEnvironment.new()
@@ -970,34 +1301,33 @@ func _build_viewer() -> SubViewportContainer:
 	world_env.environment = env
 	viewport.add_child(world_env)
 
+	# Свет как в бою (battle.tscn / battle.gd): солнце и заполняющий свет.
 	var light := DirectionalLight3D.new()
 	light.name = "ViewerLight"
 	light.rotation_degrees = LIGHT_ROTATION_DEGREES
-	light.light_color = Color(1.0, 1.0, 1.0, 1.0)
+	light.light_color = LIGHT_COLOR
 	light.light_energy = LIGHT_ENERGY
 	light.shadow_enabled = false
 	viewport.add_child(light)
 
-	# Земля пустыни: миниатюрная площадка 60×60 на y=0 (не вращается вместе
-	# с отрядом).
-	var ground_material := StandardMaterial3D.new()
-	ground_material.albedo_color = GROUND_COLOR
-	ground_material.roughness = GROUND_ROUGHNESS
-	var ground_mesh := PlaneMesh.new()
-	ground_mesh.size = Vector2(GROUND_SIZE, GROUND_SIZE)
-	ground_mesh.material = ground_material
-	var ground := MeshInstance3D.new()
-	ground.name = "Ground"
-	ground.mesh = ground_mesh
-	ground.position = Vector3(0.0, 0.0, 0.0)
-	viewport.add_child(ground)
+	var fill_light := DirectionalLight3D.new()
+	fill_light.name = "ViewerFillLight"
+	fill_light.rotation_degrees = FILL_LIGHT_ROTATION_DEGREES
+	fill_light.light_color = FILL_LIGHT_COLOR
+	fill_light.light_energy = FILL_LIGHT_ENERGY
+	fill_light.shadow_enabled = false
+	viewport.add_child(fill_light)
 
-	# Миниатюрная пустошь: дюны, камни и сухие кусты — дети Scenery, вне
-	# SquadRoot, поэтому не вращаются вместе с отрядом.
-	var scenery := Node3D.new()
-	scenery.name = "Scenery"
-	viewport.add_child(scenery)
-	_build_scenery(scenery)
+	# Земля пустоши — узел Terrain, как в battle.tscn: та же процедурная текстура.
+	# Плоскость Terrain идёт от (0,0) до (map_size, map_size), поэтому узел
+	# сдвинут так, чтобы центр отряда (origin) был в центре карты; Ground —
+	# вне SquadRoot и с отрядом не вращается.
+	var ground := Terrain.new()
+	ground.name = "Ground"
+	ground.position = Vector3(
+		-Terrain.DEFAULT_MAP_SIZE * 0.5, 0.0, -Terrain.DEFAULT_MAP_SIZE * 0.5
+	)
+	viewport.add_child(ground)
 
 	_squad_root = Node3D.new()
 	_squad_root.name = "SquadRoot"
@@ -1007,101 +1337,11 @@ func _build_viewer() -> SubViewportContainer:
 	_camera.name = "ViewerCamera"
 	_camera.fov = CAMERA_FOV
 	_camera.near = 0.1
-	_camera.far = 200.0
+	_camera.far = CAMERA_FAR
 	viewport.add_child(_camera)
 	_camera.current = true
 	_apply_view()
 	return container
-
-
-## Детерминированная миниатюрная пустошь вокруг площадки: сплюснутые дюны по
-## краям, камни и перекрещенные сухие кусты. Все узлы — дети Scenery; seed
-## фиксирован (SCENERY_SEED), чтобы картинка не менялась при повторном открытии.
-func _build_scenery(scenery: Node3D) -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = SCENERY_SEED
-
-	# Дюны: сплюснутые сферы по краям площадки (радиус 18–26 м от центра).
-	var dune_material := StandardMaterial3D.new()
-	dune_material.albedo_color = DUNE_COLOR
-	dune_material.roughness = GROUND_ROUGHNESS
-	var dune_mesh := SphereMesh.new()
-	dune_mesh.radius = 0.5
-	dune_mesh.height = 1.0
-	dune_mesh.material = dune_material
-	var dune_count := rng.randi_range(DUNE_COUNT_MIN, DUNE_COUNT_MAX)
-	for index in range(dune_count):
-		var dune_scale := Vector3(
-			rng.randf_range(DUNE_SCALE_X_MIN, DUNE_SCALE_X_MAX),
-			rng.randf_range(DUNE_SCALE_Y_MIN, DUNE_SCALE_Y_MAX),
-			rng.randf_range(DUNE_SCALE_Z_MIN, DUNE_SCALE_Z_MAX)
-		)
-		var dune := MeshInstance3D.new()
-		dune.name = "Dune_%d" % (index + 1)
-		dune.mesh = dune_mesh
-		dune.material_override = dune_material
-		dune.scale = dune_scale
-		dune.position = _scenery_position(rng, DUNE_RADIUS_MIN, DUNE_RADIUS_MAX, dune_scale.y * 0.5)
-		scenery.add_child(dune)
-
-	# Камни: боксы 0.4–1.6 м со случайным поворотом в радиусе 8–24 м (не ближе
-	# 6 м к отряду в центре).
-	var rock_material := StandardMaterial3D.new()
-	rock_material.albedo_color = ROCK_COLOR
-	rock_material.roughness = GROUND_ROUGHNESS
-	var rock_mesh := BoxMesh.new()
-	rock_mesh.size = Vector3.ONE
-	rock_mesh.material = rock_material
-	var rock_count := rng.randi_range(ROCK_COUNT_MIN, ROCK_COUNT_MAX)
-	for index in range(rock_count):
-		var rock_scale := Vector3(
-			rng.randf_range(ROCK_SCALE_MIN, ROCK_SCALE_MAX),
-			rng.randf_range(ROCK_SCALE_MIN, ROCK_SCALE_MAX),
-			rng.randf_range(ROCK_SCALE_MIN, ROCK_SCALE_MAX)
-		)
-		var rock := MeshInstance3D.new()
-		rock.name = "Rock_%d" % (index + 1)
-		rock.mesh = rock_mesh
-		rock.material_override = rock_material
-		rock.scale = rock_scale
-		rock.rotation_degrees = Vector3(
-			rng.randf_range(-18.0, 18.0),
-			rng.randf_range(0.0, 360.0),
-			rng.randf_range(-18.0, 18.0)
-		)
-		rock.position = _scenery_position(rng, ROCK_RADIUS_MIN, ROCK_RADIUS_MAX, rock_scale.y * 0.5)
-		scenery.add_child(rock)
-
-	# Сухие кусты: два перекрещенных вертикальных тонких бокса (толщина 0.06,
-	# длина 0.5–0.9 м) в радиусе 6–26 м.
-	var bush_material := StandardMaterial3D.new()
-	bush_material.albedo_color = BUSH_COLOR
-	bush_material.roughness = GROUND_ROUGHNESS
-	var bush_count := rng.randi_range(BUSH_COUNT_MIN, BUSH_COUNT_MAX)
-	for index in range(bush_count):
-		var bush_position := _scenery_position(rng, BUSH_RADIUS_MIN, BUSH_RADIUS_MAX, 0.0)
-		var bush_yaw := rng.randf_range(0.0, 90.0)
-		for part in range(2):
-			var stick_length := rng.randf_range(BUSH_LENGTH_MIN, BUSH_LENGTH_MAX)
-			var bush_mesh := BoxMesh.new()
-			bush_mesh.size = Vector3(BUSH_THICKNESS, stick_length, BUSH_THICKNESS)
-			bush_mesh.material = bush_material
-			var stick := MeshInstance3D.new()
-			stick.name = "Bush_%d_%d" % [index + 1, part + 1]
-			stick.mesh = bush_mesh
-			stick.material_override = bush_material
-			stick.position = bush_position + Vector3(0.0, stick_length * 0.5, 0.0)
-			stick.rotation_degrees = Vector3(0.0, bush_yaw + 90.0 * float(part), 0.0)
-			scenery.add_child(stick)
-
-
-## Случайная точка на кольце [min_radius, max_radius] вокруг центра площадки.
-func _scenery_position(
-	rng: RandomNumberGenerator, min_radius: float, max_radius: float, y: float
-) -> Vector3:
-	var angle := rng.randf_range(0.0, TAU)
-	var radius := rng.randf_range(min_radius, max_radius)
-	return Vector3(cos(angle) * radius, y, sin(angle) * radius)
 
 
 ## Строка карточки — отдельный Label (многострочный текст не склеиваем в один).
@@ -1159,26 +1399,22 @@ func _card_style(selected: bool, enabled: bool, hover: bool = false) -> StyleBox
 # КАРТОЧКИ, СПИСОК И КАРТОЧКА ОТРЯДА
 # ==========================================================================
 
-## Карточка отряда: компактная Button CARD_W×CARD_H без текста, как плитка
-## Wargame. Внутри — VBoxContainer на всю кнопку: сверху по центру цветной
-## квадрат стороны CARD_ICON_W×CARD_ICON_H, под ним название (font_size 10,
-## не длиннее 14 символов), внизу цена (font_size 9). base_id — в метаданных
-## кнопки.
+## Карточка отряда: Button CARD_W×CARD_H (по ширине — вся половина сетки) без
+## текста, как плитка Wargame. Внутри — VBoxContainer на всю кнопку: сверху по
+## центру цветной квадрат стороны CARD_ICON_W×CARD_ICON_H, под ним название
+## (font_size 9, не влезает — 8, без обрезки и переносов), внизу цена
+## (font_size 9). base_id — в метаданных кнопки.
 func _make_card(base_id: String) -> Button:
 	var title := _squad_title(base_id)
 	var price: int = ARMY_ROSTER.unit_price(base_id)
 	var affordable: bool = price + spent_points <= limit_points
-	# В узкой карточке название сокращается: первые 13 символов + «…».
-	var card_title: String = title
-	if card_title.length() > 14:
-		card_title = card_title.substr(0, 13) + "…"
 
 	var button := Button.new()
 	button.name = "Card_%s" % base_id
 	button.text = ""
 	button.custom_minimum_size = Vector2(CARD_W, CARD_H)
-	# Карточка держит свой размер CARD_W×CARD_H и не растягивается по сетке.
-	button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	# Карточка занимает всю ширину своей половины сетки (2 колонки).
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.tooltip_text = "%s — %d очк." % [title, price]
 	button.disabled = not affordable
 	button.set_meta("base_id", base_id)
@@ -1206,8 +1442,9 @@ func _make_card(base_id: String) -> Button:
 
 	var name_label := Label.new()
 	name_label.name = "NameLabel"
-	name_label.text = card_title
-	name_label.clip_text = true
+	name_label.text = title
+	name_label.clip_text = false
+	name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	name_label.add_theme_font_size_override("font_size", CARD_NAME_FONT_SIZE)
@@ -1246,6 +1483,8 @@ func _fill_list() -> void:
 			"Group_%s" % group_key, GROUP_TITLE_FONT_SIZE, GROUP_TITLE_COLOR
 		)
 		title_label.text = str(group["title"])
+		# Заголовок группы — целиком, без обрезки.
+		title_label.clip_text = false
 		_cards_list.add_child(title_label)
 
 		var grid := GridContainer.new()
@@ -1274,9 +1513,11 @@ func _fill_list() -> void:
 	if first_any.is_empty():
 		_reset_unit_card()
 		_update_card_styles()
+		_fit_texts()
 		return
 	var initial: String = first_available if first_available != "" else first_any
 	_select_candidate(initial)
+	_fit_texts()
 
 
 ## Группы списка: батальоны в порядке data/battalions.json, затем «ПРОЧИЕ» для
@@ -1341,10 +1582,11 @@ func _build_groups() -> Array:
 func _on_card_pressed(base_id: String) -> void:
 	if _disabled.has(base_id):
 		return
-	# Выбор юнита (с обновлением карточки и вьювера) и выдвижение столбца
-	# транспорта; повторный клик по выбранной карточке снова обновляет окно.
+	# Выбор юнита (с обновлением карточки и вьювера) и показ столбца
+	# транспорта на его месте (оверлей); повторный клик по карточке снова
+	# показывает отряд.
 	_select_candidate(base_id)
-	_reveal_transport()
+	_show_transport_panel()
 
 
 ## Выбрать карточку: обновить рамки, правую панель и вьювер (отряд или
@@ -1401,6 +1643,8 @@ func _show_unit(base_id: String) -> void:
 		show_squad(base_id)
 	else:
 		show_transport()
+	# Правая панель без прокрутки: подогнать шрифты и видимые строки статов.
+	_fit_right_panel()
 
 
 ## Пустая карточка юнита (список пуст): пустые поля, нули и без оружия.
@@ -1414,7 +1658,9 @@ func _reset_unit_card() -> void:
 	_clear_children(_weapon_blocks)
 	_weapon_block_buttons.clear()
 	_clear_children(_weapon_stats)
+	_weapon_stat_rows.clear()
 	show_squad("")
+	_fit_right_panel()
 
 
 ## Значения блоков характеристик из карточки отряда (нет поля — 0; скрытность
@@ -1633,7 +1879,7 @@ func _make_weapon_block(weapon_id: String) -> Button:
 	var caption := Label.new()
 	caption.name = "WeaponBlockLabel"
 	caption.text = _weapon_title(weapon_id)
-	caption.clip_text = true
+	caption.clip_text = false
 	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	caption.add_theme_font_size_override("font_size", WEAPON_BLOCK_FONT_SIZE)
@@ -1661,6 +1907,7 @@ func _on_weapon_block_pressed(weapon_id: String) -> void:
 	_selected_weapon_id = weapon_id
 	_update_weapon_block_styles()
 	_update_weapon_stats(weapon_id)
+	_fit_right_panel()
 
 
 ## Статы выбранного ствола в «WeaponStats»: первая строка — название ствола,
@@ -1670,14 +1917,17 @@ func _on_weapon_block_pressed(weapon_id: String) -> void:
 ## взрыва».
 func _update_weapon_stats(weapon_id: String) -> void:
 	_clear_children(_weapon_stats)
+	_weapon_stat_rows.clear()
 	if weapon_id.is_empty():
 		return
 	# Первая строка — название выбранного ствола.
 	var title_row := _make_line(_weapon_title(weapon_id))
 	title_row.name = "WeaponStat_title"
+	title_row.clip_text = false
 	title_row.add_theme_font_size_override("font_size", WEAPON_STAT_FONT_SIZE)
 	title_row.add_theme_color_override("font_color", WEAPON_STAT_COLOR)
 	_weapon_stats.add_child(title_row)
+	_weapon_stat_rows["title"] = title_row
 	var card: Dictionary = {}
 	var raw: Variant = weapons.get(weapon_id, {})
 	if typeof(raw) == TYPE_DICTIONARY:
@@ -1731,13 +1981,16 @@ func _update_weapon_stats(weapon_id: String) -> void:
 		)
 
 
-## Строка стата ствола: «<подпись>: <значение>», шрифт WEAPON_STAT_FONT_SIZE.
+## Строка стата ствола: «<подпись>: <значение>», шрифт WEAPON_STAT_FONT_SIZE,
+## без обрезки (при нехватке высоты строка скрывается _fit_right_panel).
 func _add_weapon_stat_row(key: String, title: String, value: String) -> void:
 	var row := _make_line("%s: %s" % [title, value])
 	row.name = "WeaponStat_%s" % key
+	row.clip_text = false
 	row.add_theme_font_size_override("font_size", WEAPON_STAT_FONT_SIZE)
 	row.add_theme_color_override("font_color", WEAPON_STAT_COLOR)
 	_weapon_stats.add_child(row)
+	_weapon_stat_rows[key] = row
 
 
 ## Значение поля карточки отряда (нет поля — 0).
@@ -1919,12 +2172,36 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key := event as InputEventKey
 		if key.pressed and not key.echo:
+			# Esc сначала закрывает столбец транспорта (если он открыт), иначе
+			# закрывает пикер.
+			if key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_ESCAPE:
+				if _is_transport_open():
+					_hide_transport_panel()
+				else:
+					_on_cancel_pressed()
+				get_viewport().set_input_as_handled()
+				return
 			if key.keycode == KEY_R or key.physical_keycode == KEY_R:
 				get_viewport().set_input_as_handled()
 				_reset_view()
 		return
 	if event is InputEventMouseButton:
-		_on_mouse_button(event as InputEventMouseButton)
+		var mouse := event as InputEventMouseButton
+		if _is_transport_open():
+			var over_panel: bool = _transport_panel.get_global_rect().has_point(mouse.position)
+			# Клик по карточке юнита — не «вне»: она снова показывает отряд и
+			# оставляет столбец открытым (без мигания при смене юнита).
+			var over_card: bool = _point_over_unit_card(mouse.position)
+			if mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT \
+					and not over_panel and not over_card:
+				# Клик вне столбца (в том числе по окну просмотра) скрывает его;
+				# клик дальше обрабатывает GUI, вьювер отряд не вращает.
+				_hide_transport_panel()
+				return
+			if over_panel:
+				# Клик по столбцу обрабатывают его карточки; вьювер не трогаем.
+				return
+		_on_mouse_button(mouse)
 		return
 	if event is InputEventMouseMotion and _dragging:
 		var motion := event as InputEventMouseMotion
